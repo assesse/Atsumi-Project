@@ -150,17 +150,25 @@ export function runSearchFixture(input: SearchRequest): SearchFixtureResult {
   return { request, items: galleries.map(toSummary) };
 }
 
-export function searchFixturePage(result: SearchFixtureResult, page: number, omittedIds?: readonly GallerySummary["id"][]): GalleryPage {
+export function searchFixturePage(
+  result: SearchFixtureResult,
+  page: number,
+  omittedIds?: readonly GallerySummary["id"][],
+  pageSizeOverride?: number,
+): GalleryPage {
   const hidden = omittedIds?.length ? new Set(omittedIds) : null;
   const items = hidden ? result.items.filter(item => !hidden.has(item.id)) : result.items;
+  const pageSize = pageSizeOverride && Number.isInteger(pageSizeOverride) && pageSizeOverride >= 1
+    ? pageSizeOverride
+    : result.request.pageSize;
   const totalPages = items.length === 0
     ? 0
-    : Math.ceil(items.length / result.request.pageSize);
-  const offset = Math.max(0, page - 1) * result.request.pageSize;
+    : Math.ceil(items.length / pageSize);
+  const offset = Math.max(0, page - 1) * pageSize;
   return {
     page,
     totalPages,
-    items: items.slice(offset, offset + result.request.pageSize),
+    items: items.slice(offset, offset + pageSize),
   };
 }
 

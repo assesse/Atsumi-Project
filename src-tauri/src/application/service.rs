@@ -388,6 +388,7 @@ impl ApplicationService {
         query_id: String,
         page: u32,
         mut omitted_ids: Vec<u64>,
+        page_size: Option<u32>,
         cancellation: &crate::thumbnail::CancellationToken,
     ) -> Result<GalleryPage, ApplicationError> {
         let query_id = query_id.trim();
@@ -400,12 +401,17 @@ impl ApplicationService {
         if page == 0 {
             return Err(ValidationError::new("page", "must be one-based").into());
         }
+        if let Some(size) = page_size {
+            if !(1..=200).contains(&size) {
+                return Err(ValidationError::new("pageSize", "must be between 1 and 200").into());
+            }
+        }
 
         omitted_ids.sort_unstable();
         omitted_ids.dedup();
         let result = self
             .search_repository()?
-            .search_page_get_cancellable(query_id, page, &omitted_ids, cancellation)?
+            .search_page_get_cancellable(query_id, page, &omitted_ids, page_size, cancellation)?
             .ok_or_else(|| ApplicationError::QueryNotFound(query_id.to_owned()))?;
         let is_out_of_range = if result.total_pages == 0 {
             page != 1

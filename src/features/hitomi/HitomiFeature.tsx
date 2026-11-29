@@ -218,8 +218,11 @@ type ExploreContext = {
 };
 
 const maximumExploreContexts = 64;
-const getExploreSearchPage = (queryId: string, page: number, requestId: string, omittedIds?: readonly GalleryId[]) =>
-  omittedIds?.length ? backend.searchPageGet(queryId, page, requestId, omittedIds) : backend.searchPageGet(queryId, page, requestId);
+const getExploreSearchPage = (
+  queryId: string, page: number, requestId: string, omittedIds?: readonly GalleryId[], pageSize?: number,
+) => pageSize !== undefined
+  ? backend.searchPageGet(queryId, page, requestId, omittedIds, pageSize)
+  : omittedIds?.length ? backend.searchPageGet(queryId, page, requestId, omittedIds) : backend.searchPageGet(queryId, page, requestId);
 const submitExploreQuery = (request: SearchRequest, omittedIds: readonly GalleryId[]) =>
   omittedIds.length ? backend.searchSubmit(request, omittedIds) : backend.searchSubmit(request);
 
@@ -626,8 +629,15 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   const maximumColumns = settingsPreview?.maxColumns ?? settings.maxColumns;
   const previewWidth = settingsPreview?.previewWidth ?? settings.previewWidth;
   const [galleryColumns, setGalleryColumns] = useState(1);
+  const [exploreColumns, setExploreColumns] = useState(1);
   const [artistFolderColumns, setArtistFolderColumns] = useState(1);
+  const [galleryViewportMeasured, setGalleryViewportMeasured] = useState(false);
   const hitomiPageSize = alignPageSizeToColumns(settings.explorePageSize, galleryColumns, 200);
+  const explorePageSize = alignPageSizeToColumns(settings.explorePageSize, exploreColumns, 200);
+  const explorePageSizeRef = useRef(explorePageSize);
+  explorePageSizeRef.current = explorePageSize;
+  const galleryViewportMeasuredRef = useRef(galleryViewportMeasured);
+  galleryViewportMeasuredRef.current = galleryViewportMeasured;
 
 
   useEffect(() => () => {
@@ -851,26 +861,31 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     const loading=context.query;
     publish();
     try {
-      let result=resume.queryId ? await getExploreSearchPage(resume.queryId,resume.page,`restore-${context.id}`,omitted) : null;
+      const alignedPageSize = galleryViewportMeasuredRef.current ? explorePageSizeRef.current : undefined;
+      const effectiveRequest = alignedPageSize !== undefined
+        ? { ...context.request, pageSize: alignedPageSize }
+        : context.request;
+      context.request = effectiveRequest;
+      let result=resume.queryId ? await getExploreSearchPage(resume.queryId,resume.page,`restore-${context.id}`,omitted,alignedPageSize) : null;
       let queryId=resume.queryId;
       if (!result || (!result.ok && result.error.code==="QUERY_NOT_FOUND")) {
-        const submitted=await submitExploreQuery(context.request,omitted);
+        const submitted=await submitExploreQuery(effectiveRequest,omitted);
         if (!submitted.ok) result=submitted;
         else {
           queryId=submitted.data.queryId;
-          result=resume.page > 1 ? await getExploreSearchPage(queryId, resume.page, `restore-${context.id}`,omitted) : { ok:true,data:submitted.data.firstPage };
+          result=resume.page > 1 ? await getExploreSearchPage(queryId, resume.page, `restore-${context.id}`,omitted,alignedPageSize) : { ok:true,data:submitted.data.firstPage };
         }
       }
       if (lifetime!==exploreLifetime.current || exploreContexts.current.get(context.id)!==context || context.query!==loading) return;
       if (!result.ok && result.error.code === "VALIDATION_ERROR" && resume.page > 1 && queryId) {
-        result = await getExploreSearchPage(queryId, 1, `restore-${context.id}`, omitted);
+        result = await getExploreSearchPage(queryId, 1, `restore-${context.id}`, omitted, alignedPageSize);
         if (lifetime!==exploreLifetime.current || exploreContexts.current.get(context.id)!==context || context.query!==loading) return;
         context.scrollTop=0;
       }
       if (!result.ok) { context.query={ ...context.query,phase:"error",error:result.error,pendingPage:null }; publish(); return; }
       context.query={ ...initialGalleryQueryState,phase:"ready",queryId,page:result.data };
       context.exploreIds=result.data.items.map((item)=>item.id);
-      context.session.start(queryId!,result.data,omitted); context.session.recordScroll(result.data.page,context.scrollTop);
+      context.session.start(queryId!,result.data,omitted,effectiveRequest.pageSize); context.session.recordScroll(result.data.page,context.scrollTop);
       if (activeExploreContextIdRef.current!==context.id) context.session.park();
       setGalleries((current)=>mergeGalleryPage(current,result.data).galleries);
       if (activeExploreContextIdRef.current === context.id && uiRef.current.view === "explore") {
@@ -1404,22 +1419,28 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     if (!viewport) return;
     let lastColumns = "";
     const update = () => {
-      const detailColumns = resolveGalleryColumns(viewport.clientWidth, maximumColumns, previewWidth);
-      const next = currentGalleryDisplayMode === "compact"
-        ? resolveCompactGalleryColumns(viewport.clientWidth, previewWidth)
-        : detailColumns;
-      const columnsKey = `${next}:${detailColumns}`;
+      const style = window.getComputedStyle(viewport);
+      const paddingX = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+      const contentWidth = Math.max(0, viewport.clientWidth - paddingX);
+      const detailColumns = resolveGalleryColumns(contentWidth, maximumColumns, previewWidth);
+      const compactColumns = resolveCompactGalleryColumns(contentWidth, previewWidth);
+      const next = currentGalleryDisplayMode === "compact" ? compactColumns : detailColumns;
+      const nextExplore = ui.displayMode.explore === "compact" ? compactColumns : detailColumns;
+      const measured = contentWidth > 0;
+      const columnsKey = `${next}:${nextExplore}:${detailColumns}:${measured ? 1 : 0}`;
       if (columnsKey === lastColumns) return;
       lastColumns = columnsKey;
       setGalleryColumns((current) => current === next ? current : next);
+      setExploreColumns((current) => current === nextExplore ? current : nextExplore);
       setArtistFolderColumns((current) => current === detailColumns ? current : detailColumns);
+      if (measured) setGalleryViewportMeasured(true);
     };
     update();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(update);
     observer.observe(viewport);
     return () => observer.disconnect();
-  }, [active, currentGalleryDisplayMode, maximumColumns, previewWidth, settingsLoading]);
+  }, [active, currentGalleryDisplayMode, ui.displayMode.explore, maximumColumns, previewWidth, settingsLoading]);
 
   useEffect(() => {
     let disposed = false;
@@ -1641,7 +1662,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       target.query = ready;
       target.exploreIds = resultIds;
       target.scrollTop = 0;
-      target.session.start(result.data.queryId, result.data.firstPage, omitted);
+      target.session.start(result.data.queryId, result.data.firstPage, omitted, request.pageSize);
       publishExploreContext(target);
       setGalleries((current) => mergeGalleryPage(current, result.data.firstPage).galleries);
       if (activeExploreContextIdRef.current === target.id && uiRef.current.view === "explore") {
@@ -3320,7 +3341,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         excludeTags: [],
         languages: ui.search.explore.languages,
         sort: ui.exploreSort,
-        pageSize: hitomiPageSize,
+        pageSize: explorePageSize,
       }
       : {
         text: target.displayToken,
@@ -3328,7 +3349,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         excludeTags: [],
         languages: ui.search.explore.languages,
         sort: ui.exploreSort,
-        pageSize: hitomiPageSize,
+        pageSize: explorePageSize,
       };
     if (!kind && !target.displayToken) return;
 
@@ -3337,7 +3358,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     }
   }, [
     startExploreSearch,
-    hitomiPageSize,
+    explorePageSize,
     ui.exploreSort,
     ui.search.explore.languages,
   ]);
@@ -3866,14 +3887,14 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   }, [duplicateRun?.state, hydrateDuplicateSnapshot, showToast]);
 
   const loadExplorePage = useCallback(async (
-    page: number, visibility?: { ids: readonly GalleryId[]; source: "filter" | "library" },
+    page: number, visibility?: { ids: readonly GalleryId[]; pageSize?: number; source: "filter" | "library" | "layout" },
   ) => {
     const contextId = activeExploreContextIdRef.current;
     const context = contextId ? exploreContexts.current.get(contextId) : undefined;
     const currentQuery = queryRef.current;
     if (!context || !currentQuery.queryId || page < 1) return;
 
-    const background = visibility?.source === "library";
+    const background = visibility?.source === "library" || visibility?.source === "layout";
     const ownsViewport = () => activeExploreContextIdRef.current === contextId && uiRef.current.view === "explore";
     if (currentQuery.page && ownsViewport() && galleryViewport.current && exploreRestoreFrame.current === null) {
       context.scrollTop = galleryViewport.current.scrollTop;
@@ -3897,7 +3918,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
 
     const isCurrent = () => exploreContexts.current.get(context.id) === context && context.query === pending;
     let result = visibility
-      ? await context.session.openWithVisibility(currentQuery.queryId, page, visibility.ids, background)
+      ? await context.session.openWithVisibility(currentQuery.queryId, page, visibility.ids, background, visibility.pageSize)
       : await context.session.open(page);
     if (page > 1 && result.status === "failed" && isCurrent() && (result.error.code === "PAGE_OUT_OF_RANGE"
       || (result.error.code === "VALIDATION_ERROR" && result.error.details?.field === "page"))) {
@@ -3936,16 +3957,23 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     if (ui.view !== "explore" || !context || !query.queryId || !query.page || query.phase === "error") return;
     const choiceChanged = context.visibilityChoice !== undefined && context.visibilityChoice !== visibilityChoice;
     context.visibilityChoice = visibilityChoice;
-    if (context.session.matchesVisibility(omittedIds)) return;
+    const targetPageSize = galleryViewportMeasured ? explorePageSize : undefined;
+    if (context.session.matchesVisibility(omittedIds, targetPageSize)) return;
+    const layoutOnlyChange = targetPageSize !== undefined && context.session.matchesVisibility(omittedIds);
     if (!choiceChanged) {
       if (query.phase === "loading-page" || context.refreshingVisibility === query) return;
       // The saved library streams in batches. Refill once after hydration.
-      if (downloadsLoading && (!exploreVisibility.completed || !exploreVisibility.duplicate)) return;
+      if (!layoutOnlyChange && downloadsLoading && (!exploreVisibility.completed || !exploreVisibility.duplicate)) return;
+    }
+    if (targetPageSize !== undefined && context.request && context.request.pageSize !== targetPageSize) {
+      context.request = { ...context.request, pageSize: targetPageSize };
     }
     void loadExplorePage(choiceChanged ? 1 : query.page.page, {
-      ids: omittedIds, source: choiceChanged ? "filter" : "library",
+      ids: omittedIds,
+      pageSize: targetPageSize,
+      source: choiceChanged ? "filter" : layoutOnlyChange ? "layout" : "library",
     });
-  }, [activeExploreContextId, ui.view, query, visibilityChoice, exploreVisibility, downloadsLoading, omittedIds, loadExplorePage]);
+  }, [activeExploreContextId, ui.view, query, visibilityChoice, exploreVisibility, downloadsLoading, omittedIds, galleryViewportMeasured, explorePageSize, loadExplorePage]);
 
   const requestTagSuggestions = useCallback((query: string, namespace?: TagNamespace) => {
     const sequence = ++tagSuggestionSequence.current;
@@ -4266,7 +4294,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         showToast("새로고침할 검색 결과가 없습니다. 먼저 검색해 주세요.");
         return;
       }
-      startExploreSearch(context.request, { displayValue: context.displayValue, label: context.label, replace: true });
+      startExploreSearch({ ...context.request, pageSize: explorePageSize }, { displayValue: context.displayValue, label: context.label, replace: true });
       return;
     }
     if (ui.view === "auto-find") {
@@ -4274,7 +4302,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       return;
     }
     setDownloadsRefresh((current) => current + 1);
-  }, [hydrateAutoFind, showToast, startExploreSearch, ui.view]);
+  }, [explorePageSize, hydrateAutoFind, showToast, startExploreSearch, ui.view]);
   const allVisibleGroupsCollapsed = groupedStorageKeys.length > 0
     && groupedStorageKeys.every((key) => visibleCollapsedGroupKeys.has(key));
   const toggleGroupCollapsed = useCallback((key: string) => {
@@ -4702,7 +4730,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
                   excludeTags: [],
                   languages: [...ui.search.explore.languages],
                   sort: ui.exploreSort,
-                  pageSize: hitomiPageSize,
+                  pageSize: explorePageSize,
                 }, { displayValue, label: displayValue || "전체 탐색" });
                 return;
               }
@@ -4713,7 +4741,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
               if (ui.view === "explore" && suggestion.request) {
                 startExploreSearch({
                   ...suggestion.request,
-                  pageSize: hitomiPageSize,
+                  pageSize: explorePageSize,
                 }, { displayValue: value, label: value || "전체 탐색", background: options?.background });
                 return;
               } else if (ui.view === "explore") {
@@ -4723,7 +4751,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
                   excludeTags: [],
                   languages: [...ui.search.explore.languages],
                   sort: ui.exploreSort,
-                  pageSize: hitomiPageSize,
+                  pageSize: explorePageSize,
                 }, { displayValue: value, label: value || "전체 탐색", background: options?.background });
                 return;
               }
@@ -4964,7 +4992,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
               <div className="empty-state" role="alert"><FluentIcon glyph="\uE7BA" /><h2>검색 결과를 불러오지 못했습니다</h2><p>{query.error.message}</p><button type="button" className="text-button" onClick={() => {
                 const activeId = activeExploreContextIdRef.current;
                 const context = activeId ? exploreContexts.current.get(activeId) : undefined;
-                if (context?.request) startExploreSearch(context.request, { displayValue: context.displayValue, label: context.label, replace: true });
+                if (context?.request) startExploreSearch({ ...context.request, pageSize: explorePageSize }, { displayValue: context.displayValue, label: context.label, replace: true });
               }}>다시 시도</button></div>
             ) : ui.view === "downloads" && downloadsError && !visible.length ? (
               <div className="empty-state" role="alert"><FluentIcon glyph="\uE7BA" /><h2>다운로드 목록을 불러오지 못했습니다</h2><p>{downloadsError}</p><button type="button" className="text-button" onClick={() => setDownloadsRefresh((value) => value + 1)}>다시 시도</button></div>

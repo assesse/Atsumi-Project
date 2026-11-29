@@ -165,12 +165,18 @@ impl SearchRepository for FixtureSearchRepository {
         query_id: &str,
         page: u32,
         omitted_ids: &[u64],
+        page_size: Option<u32>,
         cancellation: &crate::thumbnail::CancellationToken,
     ) -> Result<Option<GalleryPage>, RepositoryError> {
         if cancellation.is_cancelled() {
             return Err(crate::source::SourceContractError::cancelled().into());
         }
-        let request = self.queries()?.get(query_id).cloned();
+        let request = self.queries()?.get(query_id).cloned().map(|mut req| {
+            if let Some(size) = page_size {
+                req.page_size = size;
+            }
+            req
+        });
         let result = request.map(|request| self.page_for(&request, page, omitted_ids));
         if cancellation.is_cancelled() {
             return Err(crate::source::SourceContractError::cancelled().into());

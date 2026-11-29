@@ -86,7 +86,7 @@ pub trait SearchRepository: Send + Sync {
         let mut submission = self.search_submit(request)?;
         if !omitted_ids.is_empty() {
             submission.first_page = self.search_page_get_cancellable(
-                &submission.query_id, 1, omitted_ids, &crate::thumbnail::CancellationToken::new(),
+                &submission.query_id, 1, omitted_ids, None, &crate::thumbnail::CancellationToken::new(),
             )?.ok_or_else(|| RepositoryError::Other("submitted query expired".into()))?;
         }
         Ok(submission)
@@ -103,10 +103,11 @@ pub trait SearchRepository: Send + Sync {
         query_id: &str,
         page: u32,
         omitted_ids: &[u64],
+        page_size: Option<u32>,
         cancellation: &crate::thumbnail::CancellationToken,
     ) -> Result<Option<GalleryPage>, RepositoryError> {
-        if !omitted_ids.is_empty() {
-            return Err(RepositoryError::Other("search visibility is unsupported by this repository".into()));
+        if !omitted_ids.is_empty() || page_size.is_some() {
+            return Err(RepositoryError::Other("search visibility or page size override is unsupported by this repository".into()));
         }
         if cancellation.is_cancelled() {
             return Err(RepositoryError::Source(
@@ -184,6 +185,9 @@ pub struct AutoFindSourceResult {
     /// Complete current artist/language membership after the stable history
     /// floor, before the incremental metadata-fetch floor.
     pub matching_ids: Vec<crate::domain::GalleryId>,
+    /// Complete current artist/language membership BEFORE history and incremental
+    /// cutoffs, used to detect retroactively re-tagged works below the history floor.
+    pub all_language_ids: Vec<crate::domain::GalleryId>,
     /// Highest gallery ID currently present in the artist/language
     /// intersection before the incremental cutoff is applied. A completed
     /// refresh may promote this value to its durable per-artist checkpoint.
@@ -285,6 +289,31 @@ pub trait AutomationRepository: Send + Sync {
         policy_version: u32,
         full_rescan_max_age_days: Option<u32>,
     ) -> Result<Vec<AutoFindIncrementalCheckpoint>, RepositoryError>;
+
+    /// Returns previously observed gallery IDs for this favorite, or `None` if no
+    /// baseline has been recorded yet.
+    fn auto_find_seen_ids(
+        &self,
+        target: &FavoriteKey,
+    ) -> Result<Option<std::collections::HashSet<GalleryId>>, RepositoryError>;
+
+    /// Records observed gallery IDs for this favorite. When `replace` is true,
+    /// replaces the stored snapshot; when false, unions newly inspected IDs into
+    /// the existing baseline without overwriting unobserved older IDs.
+    fn auto_find_seen_record(
+        &self,
+        target: &FavoriteKey,
+        gallery_ids: &[GalleryId],
+        replace: bool,
+    ) -> Result<(), RepositoryError>;
+
+    /// Returns currently pending candidate IDs per `(namespace, artist)` from the
+    /// latest completed/interrupted baseline so already-surfaced retroactive
+    /// discoveries remain visible across repeated full refreshes until acted on.
+    fn auto_find_pending_ids_by_target(
+        &self,
+        targets: &[FavoriteKey],
+    ) -> Result<std::collections::BTreeMap<(crate::domain::FavoriteNamespace, String), std::collections::HashSet<GalleryId>>, RepositoryError>;
 
     fn auto_find_cached_candidates(
         &self,

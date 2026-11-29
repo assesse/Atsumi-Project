@@ -11,6 +11,7 @@ pub(super) struct CatalogPage {
     pub title_evidence: Option<Field>,
     pub codes: Vec<Field>,
     pub sale: Vec<Field>,
+    pub creators: Vec<Field>,
     pub links: Vec<String>,
     pub relations: Vec<(String, &'static str)>,
     pub kind: &'static str,
@@ -73,7 +74,7 @@ fn own_item(scope: &Selection<'_>, node: &Selection<'_>) -> bool {
     false
 }
 fn link(page: &mut CatalogPage, base: &Url, raw: &str, relation: &'static str) {
-    if page.links.len() >= 4 {
+    if page.links.len() >= 8 {
         page.limited = true;
         return;
     }
@@ -135,6 +136,8 @@ fn offers(page: &mut CatalogPage, value: &Value, path: &str, base: &Url) {
         }
         for (key, label) in [
             ("price", "판매 가격"),
+            ("lowPrice", "최저 판매가"),
+            ("highPrice", "최고 판매가"),
             ("priceCurrency", "통화"),
             ("availability", "판매 상태"),
         ] {
@@ -161,14 +164,13 @@ fn detail_label(label: &str) -> Option<&'static str> {
         .collect::<String>()
         .to_ascii_lowercase();
     match normalized.as_str() {
-        "品番" | "製品番号" | "型番" | "メーカー品番" | "メーカー型番" | "품번" | "제품번호"
-        | "mpn" => Some("품번"),
+        "品番" | "製品番号" | "型番" | "メーカー品番" | "メーカー型番" | "配信品番"
+        | "dmm品番" | "품번" | "제품번호" | "mpn" => Some("품번"),
         "商品番号" | "商品コード" | "製品コード" | "sku" | "상품번호" | "상품코드" | "商品id"
         | "製品id" | "상품id" | "제품코드" | "productcode" | "productid" | "itemnumber"
         | "itemcode" | "productnumber" => Some("상품 번호"),
-        "作品番号" | "作品コード" | "작품번호" | "카탈로그번호" | "catalognumber" => {
-            Some("작품 번호")
-        }
+        "作品番号" | "作品コード" | "作品id" | "rjコード" | "rj番号" | "작품번호" | "작품코드"
+        | "작품id" | "카탈로그번호" | "catalognumber" => Some("작품 번호"),
         "isbn" | "isbn13" | "isbn-13" | "isbn10" | "isbn-10" => Some("ISBN"),
         "jan" | "janコード" => Some("JAN"),
         "ean" | "ean-13" => Some("EAN"),
@@ -176,6 +178,200 @@ fn detail_label(label: &str) -> Option<&'static str> {
         "asin" => Some("ASIN"),
         "gtin" => Some("GTIN"),
         _ => None,
+    }
+}
+fn creator_detail_label(label: &str) -> Option<&'static str> {
+    let normalized = label
+        .trim()
+        .trim_end_matches([':', '：'])
+        .split_whitespace()
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match normalized.as_str() {
+        "artist" | "artists" | "author" | "authors" | "creator" | "creators" | "illustrator"
+        | "mangaka" | "drawnby" | "作者" | "作家" | "著者" | "絵師" | "イラスト"
+        | "イラストレーター" | "原画" | "漫画" | "作画" | "著者名" | "作家名" | "작가"
+        | "원작자" | "저자" | "그림" | "일러스트" | "일러스트레이터" | "아티스트" => {
+            Some("원작자")
+        }
+        "group" | "groups" | "circle" | "circles" | "doujincircle" | "studio" | "brand"
+        | "publisher" | "imprint" | "サークル" | "サークル名" | "グループ" | "ブランド"
+        | "レーベル" | "メーカー" | "出版社" | "그룹" | "서클" | "동인서클" | "서클명"
+        | "브랜드" | "출판사" => Some("그룹·서클"),
+        _ => None,
+    }
+}
+fn clean_creator_name(raw: &str) -> Option<String> {
+    let (mut text, cut) = tidy(raw, 128);
+    if cut {
+        return None;
+    }
+    // Strip trailing tag count patterns like "artist (123)" or "artist 1.2K".
+    if let Some(open) = text.rfind('(') {
+        if text.ends_with(')') {
+            let inside = text[open + 1..text.len() - 1].trim();
+            if !inside.is_empty()
+                && inside
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, ',' | '.' | 'k' | 'K' | 'm' | 'M' | '+'))
+            {
+                text.truncate(open);
+                text = text.trim().to_owned();
+            }
+        }
+    }
+    let parts = text.split_whitespace().collect::<Vec<_>>();
+    if parts.len() >= 2 {
+        let last = parts[parts.len() - 1];
+        if last.chars().any(|c| c.is_ascii_digit())
+            && last
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, ',' | '.' | 'k' | 'K' | 'm' | 'M' | '+'))
+        {
+            text = parts[..parts.len() - 1].join(" ");
+        }
+    }
+    let trimmed = text
+        .trim()
+        .trim_matches(|c: char| matches!(c, ':' | '：' | ',' | '、' | ';' | '|' | '/'))
+        .trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 80 {
+        return None;
+    }
+    if !trimmed.chars().any(|c| c.is_alphanumeric())
+        || trimmed
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, ',' | '.' | ' ' | '-' | '+' | '?' | '(' | ')'))
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "unknown"
+            | "n/a"
+            | "none"
+            | "various"
+            | "original"
+            | "artist"
+            | "artists"
+            | "author"
+            | "authors"
+            | "creator"
+            | "creators"
+            | "group"
+            | "groups"
+            | "circle"
+            | "circles"
+            | "all artists"
+            | "all groups"
+            | "all circles"
+            | "more"
+            | "view all"
+            | "see all"
+            | "unknown_artist"
+            | "unknown artist"
+            | "artist_request"
+            | "artist request"
+            | "banned_artist"
+            | "third-party_edit"
+            | "sound_warning"
+            | "commission"
+            | "paid_reward_available"
+            | "conditional_dnp"
+            | "official_art"
+            | "없음"
+            | "不明"
+            | "複数"
+            | "その他"
+            | "詳細"
+            | "もっと見る"
+            | "サークル"
+            | "グループ"
+            | "作家"
+            | "作者"
+    ) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+fn push_creator(page: &mut CatalogPage, label: &str, raw: &str, source: &str) {
+    let Some(value) = clean_creator_name(raw) else {
+        return;
+    };
+    let key = value.to_ascii_lowercase();
+    if page
+        .creators
+        .iter()
+        .any(|v| v.label == label && v.value.to_ascii_lowercase() == key)
+    {
+        return;
+    }
+    if page.creators.len() >= 16 {
+        page.limited = true;
+        return;
+    }
+    page.creators.push(Field {
+        label: label.into(),
+        value,
+        source: source.into(),
+    });
+}
+fn extract_json_creators(page: &mut CatalogPage, value: &Value, label: &str, path: &str) {
+    let items: Vec<&Value> = value
+        .as_array()
+        .map(|arr| arr.iter().take(8).collect())
+        .unwrap_or_else(|| vec![value]);
+    for item in items {
+        if let Some(name) = item
+            .as_str()
+            .or_else(|| item.get("name").and_then(Value::as_str))
+        {
+            push_creator(page, label, name, path);
+        }
+    }
+}
+fn extract_anchor_creator_text(anchor: &Selection<'_>) -> String {
+    let name_span = anchor.select(".name,.tag-name,.item_name");
+    if name_span.length() == 1 {
+        return name_span.text().to_string();
+    }
+    let raw = anchor.text().to_string();
+    let count_span = anchor.select(".count,.tag-count,.badge");
+    if count_span.length() == 1 {
+        let count_text = count_span.text().to_string();
+        let trimmed_count = count_text.trim();
+        if !trimmed_count.is_empty() {
+            if let Some(stripped) = raw.trim().strip_suffix(trimmed_count) {
+                return stripped.to_owned();
+            }
+        }
+    }
+    raw
+}
+fn extract_cell_creators(
+    page: &mut CatalogPage,
+    label: &str,
+    cell: &Selection<'_>,
+    source: &str,
+) {
+    let anchors = cell.select("a");
+    if anchors.length() > 0 {
+        let mut added = 0usize;
+        for anchor in anchors.iter().take(12) {
+            let candidate = extract_anchor_creator_text(&anchor);
+            if clean_creator_name(&candidate).is_some() {
+                push_creator(page, label, &candidate, source);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            return;
+        }
+    }
+    let raw = cell.text().to_string();
+    for part in raw.split([',', '、', '/', '／', '\n']) {
+        push_creator(page, label, part, source);
     }
 }
 fn declared_work_label(value: &Value) -> Option<&'static str> {
@@ -621,6 +817,18 @@ pub(super) fn parse(url: &str, html: &str) -> CatalogPage {
         if let Some(v) = value.get("offers") {
             offers(&mut page, v, &format!("{path}.offers"), &base);
         }
+        for (key, label) in [
+            ("author", "원작자"),
+            ("creator", "원작자"),
+            ("illustrator", "원작자"),
+            ("artist", "원작자"),
+            ("brand", "그룹·서클"),
+            ("publisher", "그룹·서클"),
+        ] {
+            if let Some(v) = value.get(key) {
+                extract_json_creators(&mut page, v, label, &format!("{path}.{key}"));
+            }
+        }
         if let Some(properties) = value.get("additionalProperty").and_then(Value::as_array) {
             page.limited |= properties.len() > 24;
             for (index, property) in properties.iter().take(24).enumerate() {
@@ -690,6 +898,15 @@ pub(super) fn parse(url: &str, html: &str) -> CatalogPage {
                     page.limited |= cut;
                     page.title = Some(title);
                 }
+            }
+        }
+        for meta in doc
+            .select("head meta[name='author'],head meta[property='article:author'],head meta[property='book:author']")
+            .iter()
+            .take(4)
+        {
+            if let Some(value) = meta.attr("content") {
+                push_creator(&mut page, "원작자", &value, "meta:author");
             }
         }
     }
@@ -788,6 +1005,20 @@ pub(super) fn parse(url: &str, html: &str) -> CatalogPage {
                                 &format!("microdata:{key}"),
                                 &mut page.limited,
                             );
+                        } else if matches!(key.as_ref(), "author" | "creator") {
+                            push_creator(
+                                &mut page,
+                                "원작자",
+                                &text(&node),
+                                &format!("microdata:{key}"),
+                            );
+                        } else if matches!(key.as_ref(), "brand" | "publisher") {
+                            push_creator(
+                                &mut page,
+                                "그룹·서클",
+                                &text(&node),
+                                &format!("microdata:{key}"),
+                            );
                         }
                     }
                 }
@@ -808,6 +1039,8 @@ pub(super) fn parse(url: &str, html: &str) -> CatalogPage {
                         &format!("detail:tr[{i}]"),
                         &mut page.limited,
                     );
+                } else if let Some(label) = creator_detail_label(&label.text()) {
+                    extract_cell_creators(&mut page, label, &value, &format!("detail:tr[{i}]"));
                 }
             }
             for (i, label) in scope.select("dt").iter().take(128).enumerate() {
@@ -821,6 +1054,8 @@ pub(super) fn parse(url: &str, html: &str) -> CatalogPage {
                             &format!("detail:dt[{i}]"),
                             &mut page.limited,
                         );
+                    } else if let Some(label) = creator_detail_label(&label.text()) {
+                        extract_cell_creators(&mut page, label, &value, &format!("detail:dt[{i}]"));
                     }
                 }
             }
@@ -839,10 +1074,17 @@ pub(super) fn parse(url: &str, html: &str) -> CatalogPage {
                             &format!("detail:field[{i}]"),
                             &mut page.limited,
                         );
+                    } else if let Some(label) = creator_detail_label(&label.text()) {
+                        extract_cell_creators(
+                            &mut page,
+                            label,
+                            &value,
+                            &format!("detail:field[{i}]"),
+                        );
                     }
                 }
             }
-            for (i, node) in scope.select("p,li").iter().take(128).enumerate() {
+            for (i, node) in scope.select("p,li,.tag-container,.field-name").iter().take(128).enumerate() {
                 let line = node.text();
                 if line.len() > 512 {
                     continue;
@@ -856,11 +1098,61 @@ pub(super) fn parse(url: &str, html: &str) -> CatalogPage {
                             &format!("detail:line[{i}]"),
                             &mut page.limited,
                         );
+                    } else if let Some(kind) = creator_detail_label(label) {
+                        if node.select("a").length() > 0 {
+                            extract_cell_creators(
+                                &mut page,
+                                kind,
+                                &node,
+                                &format!("detail:tags[{i}]"),
+                            );
+                        } else {
+                            for part in value.split([',', '、', '/', '／']) {
+                                push_creator(&mut page, kind, part, &format!("detail:line[{i}]"));
+                            }
+                        }
                     }
+                }
+            }
+            // Booru artist tag lists (Danbooru, Gelbooru, Rule34, Safebooru, e621, yande.re)
+            for anchor in scope
+                .select(".artist-tag-list a,li.tag-type-artist a,li.tag-type-1 a,li.category-1 a")
+                .iter()
+                .take(16)
+            {
+                let text = extract_anchor_creator_text(&anchor);
+                push_creator(&mut page, "원작자", &text, "tags:booru-artist");
+            }
+            // Explicit semantic creator/group links inside the main detail scope
+            // (DLsite maker_id, HentaiPaw/HentaiEra/nHentai/Hitomi /artist/ and /group/ tags).
+            for anchor in scope.select("a[href]").iter().take(256) {
+                let Some(href) = anchor.attr("href") else {
+                    continue;
+                };
+                let lower = href.to_ascii_lowercase();
+                let kind = if lower.contains("/maker_id/")
+                    || lower.contains("/circle/")
+                    || lower.contains("/circles/")
+                    || lower.contains("/group/")
+                    || lower.contains("/groups/")
+                    || anchor.parent().is(".maker_name")
+                {
+                    Some(("그룹·서클", "link:group"))
+                } else if lower.contains("/artist/") || lower.contains("/artists/") {
+                    Some(("원작자", "link:artist"))
+                } else {
+                    None
+                };
+                if let Some((label, source)) = kind {
+                    let text = extract_anchor_creator_text(&anchor);
+                    push_creator(&mut page, label, &text, source);
                 }
             }
         }
         for anchor in scope.select("a[href]").iter().take(256) {
+            let Some(raw) = anchor.attr("href") else {
+                continue;
+            };
             let label = tidy(&anchor.text(), 160).0.to_ascii_lowercase();
             let published = matches!(
                 label.as_str(),
@@ -868,36 +1160,133 @@ pub(super) fn parse(url: &str, html: &str) -> CatalogPage {
                     | "buy now"
                     | "purchase"
                     | "shop"
+                    | "store"
                     | "official store"
+                    | "official"
                     | "source"
                     | "original"
+                    | "read"
+                    | "watch"
+                    | "dlsite"
+                    | "fanza"
+                    | "dmm"
+                    | "booth"
+                    | "fanbox"
+                    | "pixiv fanbox"
+                    | "fantia"
+                    | "ci-en"
+                    | "patreon"
+                    | "melonbooks"
+                    | "toranoana"
+                    | "pixiv"
+                    | "hitomi"
+                    | "danbooru"
+                    | "rule34"
+                    | "gelbooru"
+                    | "e-hentai"
+                    | "nhentai"
+                    | "hentaiera"
+                    | "hentaipaw"
+                    | "kemono"
+                    | "amazon"
+                    | "kindle"
+                    | "bookwalker"
+                    | "steam"
+                    | "skeb"
+                    | "gumroad"
                     | "購入"
                     | "購入はこちら"
                     | "販売ページ"
                     | "販売サイト"
                     | "公式ストア"
+                    | "公式サイト"
+                    | "商品ページ"
                     | "作品ページ"
                     | "配信ページ"
+                    | "通販"
+                    | "dl版"
+                    | "電子版"
+                    | "読む"
+                    | "見る"
+                    | "試し読み"
+                    | "メロンブックス"
+                    | "とらのあな"
                     | "원본"
                     | "출처"
                     | "판매 페이지"
+                    | "판매처"
+                    | "스토어"
+                    | "공식 스토어"
                     | "구매"
                     | "구매하기"
-            ) || ["buy at ", "buy from ", "購入はこちら ", "販売ページ "]
-                .iter()
-                .any(|v| label.starts_with(v));
-            if published {
-                if let Some(raw) = anchor.attr("href") {
-                    let relation = if matches!(
-                        label.as_str(),
-                        "source" | "original" | "원본" | "출처" | "作品ページ"
-                    ) {
-                        "source"
-                    } else {
-                        "purchase"
-                    };
-                    link(&mut page, &base, &raw, relation);
-                }
+                    | "보러가기"
+                    | "열람"
+                    | "읽기"
+                    | "후원"
+                    | "리디북스"
+                    | "봄툰"
+                    | "레진"
+                    | "카카오페이지"
+                    | "네이버 시리즈"
+            ) || [
+                "buy at ",
+                "buy from ",
+                "buy on ",
+                "available on ",
+                "read on ",
+                "watch on ",
+                "購入はこちら ",
+                "販売ページ ",
+                "dlsite",
+                "fanza",
+                "booth",
+                "fanbox",
+                "fantia",
+            ]
+            .iter()
+            .any(|v| label.starts_with(v));
+            let resolved = super::page_evidence::page_url(&raw).or_else(|| {
+                base.join(&raw)
+                    .ok()
+                    .and_then(|v| super::page_evidence::page_url(v.as_str()))
+            });
+            let known_site = resolved
+                .as_ref()
+                .filter(|url| {
+                    url.origin() != base.origin()
+                        && super::source_sites::is_direct_store_or_viewer_target(url)
+                })
+                .map(|url| super::source_sites::classify_url(url).role);
+            if published || known_site.is_some() {
+                let relation = match known_site {
+                    Some(super::source_sites::SiteRole::Store) => "purchase",
+                    Some(super::source_sites::SiteRole::Viewer) => "source",
+                    _ => {
+                        if matches!(
+                            label.as_str(),
+                            "source"
+                                | "original"
+                                | "read"
+                                | "watch"
+                                | "pixiv"
+                                | "hitomi"
+                                | "danbooru"
+                                | "読む"
+                                | "見る"
+                                | "원본"
+                                | "출처"
+                                | "보러가기"
+                                | "열람"
+                                | "읽기"
+                                | "作品ページ"
+                        ) {
+                            "source"
+                        } else {
+                            "purchase"
+                        }
+                    }
+                };
+                link(&mut page, &base, &raw, relation);
             }
         }
         if product_price_metadata(&mut page, &doc, &identities) {
@@ -1197,5 +1586,66 @@ mod tests {
             .codes
             .iter()
             .any(|v| matches!(v.value.as_str(), "red" | "UNTYPED" | "UNKNOWN")));
+    }
+    #[test]
+    fn outbound_known_store_and_viewer_links_and_doujin_code_labels_are_extracted() {
+        let p = parse(
+            "https://danbooru.donmai.us/posts/123456",
+            r#"<main><h1>Artwork</h1><dl><dt>RJコード</dt><dd>RJ01234567</dd></dl><a href="https://www.dlsite.com/maniax/work/=/product_id/RJ01234567.html">https://www.dlsite.com/maniax/work/=/product_id/RJ01234567.html</a><a href="https://www.pixiv.net/artworks/151270214">Artist Pixiv</a><a href="https://booth.pm/ja/items/5551234">BOOTH</a><a href="https://www.dlsite.com/maniax/login">Login</a></main>"#,
+        );
+        assert!(p.codes.iter().any(|c| c.label == "작품 번호" && c.value == "RJ01234567"));
+        assert!(p
+            .links
+            .iter()
+            .any(|l| l == "https://www.dlsite.com/maniax/work/=/product_id/RJ01234567.html"));
+        assert!(p
+            .links
+            .iter()
+            .any(|l| l == "https://www.pixiv.net/artworks/151270214"));
+        assert!(p.links.iter().any(|l| l == "https://booth.pm/ja/items/5551234"));
+        assert!(!p.links.iter().any(|l| l.contains("/login")));
+        assert!(p.relations.iter().any(|(u, r)| u.contains("dlsite.com") && *r == "purchase"));
+        assert!(p.relations.iter().any(|(u, r)| u.contains("pixiv.net") && *r == "source"));
+    }
+    #[test]
+    fn extracts_creators_and_groups_from_dlsite_booru_and_doujin_gallery_markup() {
+        let dlsite = parse(
+            "https://www.dlsite.com/maniax/work/=/product_id/RJ01234567.html",
+            r#"<main><h1>Work</h1><span class="maker_name"><a href="https://www.dlsite.com/maniax/circle/profile/=/maker_id/RG12345.html">Starlight Circle</a></span><table><tr><th>作者</th><td><a href="/author/a">Hoshino Hana</a></td></tr></table></main>"#,
+        );
+        assert!(dlsite
+            .creators
+            .iter()
+            .any(|c| c.label == "그룹·서클" && c.value == "Starlight Circle"));
+        assert!(dlsite
+            .creators
+            .iter()
+            .any(|c| c.label == "원작자" && c.value == "Hoshino Hana"));
+
+        let danbooru = parse(
+            "https://danbooru.donmai.us/posts/999999",
+            r#"<main><h1>Post</h1><ul class="artist-tag-list"><li><a href="/wiki_pages/a">?</a><a class="search-tag" href="/posts?tags=hoshino_hana">hoshino_hana</a><span>1.2k</span></li><li><a class="search-tag" href="/posts?tags=artist_request">artist_request</a></li></ul></main>"#,
+        );
+        assert!(danbooru
+            .creators
+            .iter()
+            .any(|c| c.label == "원작자" && c.value == "hoshino_hana"));
+        assert!(!danbooru
+            .creators
+            .iter()
+            .any(|c| c.value == "artist_request" || c.value == "?"));
+
+        let doujin = parse(
+            "https://hentaiera.com/gallery/123456/",
+            r#"<main><h1>Gallery</h1><div class="tag-container field-name">Artists: <a href="/artist/hoshino-hana/"><span class="name">hoshino hana</span><span class="count">42</span></a></div><div class="tag-container field-name">Groups: <a href="/group/starlight-circle/"><span class="name">starlight circle</span><span class="count">18</span></a></div></main>"#,
+        );
+        assert!(doujin
+            .creators
+            .iter()
+            .any(|c| c.label == "원작자" && c.value == "hoshino hana"));
+        assert!(doujin
+            .creators
+            .iter()
+            .any(|c| c.label == "그룹·서클" && c.value == "starlight circle"));
     }
 }

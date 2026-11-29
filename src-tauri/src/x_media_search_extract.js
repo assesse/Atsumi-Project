@@ -24,6 +24,13 @@
       &&(parsed.pathname.startsWith('/res/')||/^\/artstation\/[0-9]{1,20}\/[0-9]{1,20}_[0-9]{1,20}\.jpg$/.test(parsed.pathname))?url:null;
     return /^encrypted-tbn[0-9]\.gstatic\.com$/.test(parsed.hostname)&&parsed.pathname==='/images'?url:null;
   };
+  const siteIcon = value => {
+    if(request.provider!=='lens'||typeof value!=='string'||!value)return null;
+    if(value.length<=32*1024&&/^data:image\/(?:png|jpeg|webp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+={0,2}$/.test(value))return value;
+    const url=link(value);if(!url)return null;
+    const parsed=new URL(url);if(parsed.protocol!=='https:'||parsed.port||parsed.hash)return null;
+    return /^(?:encrypted-tbn[0-9]|t[0-9])\.gstatic\.com$/.test(parsed.hostname)&&parsed.pathname==='/faviconV2'?url:null;
+  };
   const title=tidy(document.title,256);
   const path=location.pathname;
   const host=location.hostname;
@@ -36,7 +43,12 @@
   // hidden subtrees are skipped, and a wide/deep tree cannot enqueue unbounded
   // siblings. Browser layout itself is not preemptible; the native caller also
   // bounds its wait. An incomplete projection never means "no matches".
-  const started=performance.now(),MAX_NODES=6000,MAX_DEPTH=96,MAX_TEXT=32768;
+  const started=performance.now();
+  const MAX_NODES=Number.isInteger(request.maxNodes)&&request.maxNodes>0?Math.min(request.maxNodes,40000):6000;
+  const MAX_DEPTH=96;
+  const MAX_TEXT=Number.isInteger(request.maxText)&&request.maxText>0?Math.min(request.maxText,262144):32768;
+  const MAX_TIME=Number.isInteger(request.maxTimeMs)&&request.maxTimeMs>0?Math.min(request.maxTimeMs,1000):150;
+  const allowVisualCards=request.provider==='lens'&&request.allowVisualCards===true;
   let visited=0,limited=false,plain='',challengeFrame=false;
   const outline=[],textBlocks=[],probeImages=[],headings=[],mains=[],mainFrames=[],emptyColumns=[],anchors=[],navigationControls=[],sauceCards=[],sauceLowNotices=[],sauceContainers=new Set();
   const sauceEnabled=request.provider==='saucenao'&&(request.saucenaoVerified===true||request.probe===true);
@@ -44,7 +56,7 @@
   const frames=root?[{node:root,depth:0,entered:false,parent:null,anchor:null,main:null}]:[];
   const textOf=(record,max)=>tidy(plain.slice(record.start,record.end??plain.length),max);
   while(frames.length){
-    if(performance.now()-started>150){limited=true;break;}
+    if(performance.now()-started>MAX_TIME){limited=true;break;}
     const frame=frames[frames.length-1],node=frame.node;
     if(!frame.entered){
       if(++visited>MAX_NODES||frame.depth>MAX_DEPTH){limited=true;break;}
@@ -59,7 +71,7 @@
         frames.pop();continue;
       }
       if(!(node instanceof Element)||!node.isConnected
-        ||/^(?:HEAD|SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/.test(node.tagName)
+        ||/^(?:HEAD|SCRIPT|STYLE|TEMPLATE|NOSCRIPT|SVG)$/i.test(node.tagName)
         ||node.hasAttribute('hidden')||node.hasAttribute('inert')||node.getAttribute('aria-hidden')==='true'){
         frames.pop();continue;
       }
@@ -72,13 +84,34 @@
       frame.start=plain.length;
       if(node.tagName==='NAV'||node.getAttribute('role')==='navigation')frame.navigation=node;
       if(node.tagName==='A'){
-        frame.anchor={node,visible:frame.visible,url:link(node.getAttribute('href')),start:frame.start,end:null,images:[],previewImages:[],headingCount:0,main:frame.main,navigation:frame.navigation};
+        frame.anchor={node,frame,visible:frame.visible,url:link(node.getAttribute('href')),start:frame.start,end:null,images:[],previewImages:[],headingCount:0,main:frame.main,navigation:frame.navigation};
         anchors.push(frame.anchor);
       }
-      if(node.tagName==='IMG'&&frame.visible&&frame.anchor){
-        const source=thumbnail(node.getAttribute('src'));
-        if(source&&frame.anchor.images.length<2)frame.anchor.images.push(source);
-        if(request.provider==='lens'&&rect.width>=48&&rect.height>=48&&frame.anchor.previewImages.length<2)frame.anchor.previewImages.push(source);
+      if(node.tagName==='IMG'&&frame.visible){
+        const rawSrc=node.getAttribute('src');
+        const source=thumbnail(rawSrc);
+        if(frame.anchor){
+          if(source&&frame.anchor.images.length<2)frame.anchor.images.push(source);
+          if(request.provider==='lens'&&rect.width>=48&&rect.height>=48&&frame.anchor.previewImages.length<2)frame.anchor.previewImages.push(source);
+        }
+        if(allowVisualCards&&rect.width>=10&&rect.width<=40&&rect.height>=10&&rect.height<=40){
+          const icon=siteIcon(rawSrc);
+          if(icon){
+            if(frame.anchor&&!frame.anchor.iconSource)frame.anchor.iconSource=icon;
+            for(let ancestor=frame.parent,depth=0;ancestor&&depth<6;ancestor=ancestor.parent,depth++){
+              if(ancestor.node.tagName==='MAIN'||ancestor.node.getAttribute('role')==='main'||ancestor.node.tagName==='BODY')break;
+              if(!ancestor.cardIcon)ancestor.cardIcon=icon;
+            }
+          }
+        }
+        if(allowVisualCards&&rect.width>=48&&rect.height>=48){
+          for(let ancestor=frame.parent,depth=0;ancestor&&depth<6;ancestor=ancestor.parent,depth++){
+            if(ancestor.node.tagName==='MAIN'||ancestor.node.getAttribute('role')==='main'||ancestor.node.tagName==='BODY')break;
+            if(!ancestor.cardImageCount)ancestor.cardImageCount=0;
+            ancestor.cardImageCount++;
+            if(source&&ancestor.cardImage===undefined)ancestor.cardImage=source;
+          }
+        }
       }
       if(request.provider==='lens'&&frame.visible){
         const p=frame.parent;
@@ -262,15 +295,22 @@
     if(/daily search limit|search limit exceeded|too many searches|일일 검색 한도/i.test(text))return 'quota';
     return null;
   };
-  if(limited||document.readyState!=='complete'||!body){
+  if(document.readyState!=='complete'||!body||(limited&&!allowVisualCards)){
     result.state=noticeState(body)||(limited?'unknown':'pending');return result;
   }
   const resultRanges=[];
+  const maxLensCandidates=Math.min(60,Math.max(1,Number.isInteger(request.maxLensCandidates)?request.maxLensCandidates:10));
+  const lensGoogleRedirect=parsed=>parsed.origin==='https://www.google.com'&&!parsed.hash&&(
+    parsed.pathname==='/goto'&&parsed.searchParams.getAll('url').length===1&&!!parsed.searchParams.get('url')
+    ||parsed.pathname==='/url'&&(
+      parsed.searchParams.getAll('q').length===1&&!!parsed.searchParams.get('q')
+      ||parsed.searchParams.getAll('url').length===1&&!!parsed.searchParams.get('url')
+    )
+  );
   const lensSource=url=>{
     if(!url)return false;
     const parsed=new URL(url);
-    return !/(^|\.)google\.com$/.test(parsed.hostname)
-      ||parsed.origin==='https://www.google.com'&&parsed.pathname==='/goto'&&parsed.searchParams.getAll('url').length===1&&!!parsed.searchParams.get('url');
+    return !/(^|\.)google\.com$/.test(parsed.hostname)||lensGoogleRedirect(parsed);
   };
   const retainedLensRedirect=url=>{
     if(!url)return false;
@@ -279,12 +319,13 @@
       &&['/goto','/url'].includes(parsed.pathname)&&!!parsed.search;
   };
   if(request.provider==='lens'&&request.preferExact===true){
-    const modes={exact:[],visual:[],all:[]};
+    const modes={exact:[],visual:[],all:[],products:[]};
     for(const control of navigationControls){
       if(!control.navigation||control.main)continue;
       const text=textOf(control,120);if(!control.visible&&!text)continue;
-      const mode=/^(?:정확히 일치하는 (?:결과|항목)|Exact matches)$/i.test(text)?'exact'
-        :/^(?:시각적으로 일치하는 항목|Visual matches|Visually similar)$/i.test(text)?'visual'
+      const mode=/^(?:정확히 일치하는 (?:결과|항목)|정확히 일치|일치하는 이미지|Exact matches)$/i.test(text)?'exact'
+        :/^(?:시각적으로 일치하는 (?:항목|결과)|시각적 일치|Visual matches|Visually similar)$/i.test(text)?'visual'
+        :/^(?:제품|쇼핑|Products|Shopping)$/i.test(text)?'products'
         :/^(?:전체|All)$/i.test(text)?'all':null;
       if(mode)modes[mode].push({node:control.node,url:link(control.node.getAttribute('href'))});
     }
@@ -298,50 +339,112 @@
         ||anchor.node.getAttribute('aria-selected')==='true'||anchor.node.getAttribute('aria-disabled')==='true')selected.push(mode);
     }
     const active=[...new Set(selected)];
-    result.lens={mode:active.length===1?active[0]:'unknown',exactUrl:href('exact'),visualUrl:href('visual'),allUrl:href('all')};
+    result.lens={mode:active.length===1?active[0]:'unknown',exactUrl:href('exact'),visualUrl:href('visual'),allUrl:href('all'),productsUrl:href('products')};
+    if(allowVisualCards){
+      result.lens.nodes=visited;
+      result.lens.limited=limited;
+      result.lens.anchors=anchors.length;
+      result.lens.headings=headings.length;
+    }
   }
   // Layout gates intentionally stay false until actual public rendered fixture
   // evidence exists. A fabricated fixture cannot enable production completion.
   if(request.provider==='lens'&&(request.lensVerified===true||request.probe===true)) {
-    const main=mains.length===1?mains[0]:null;
+    const fallbackScope=allowVisualCards?(emptyColumns.length===1?emptyColumns[0].node:document.getElementById('search')||document.getElementById('rso')):null;
+    const main=mains.length===1?mains[0]:fallbackScope;
     const seen=new Set();
+    const isAiCitation=node=>node.classList.contains('alLuqe')||!!node.closest?.('[data-al],[data-ai-overview]');
+    const cardContext=anchor=>{
+      for(let parent=anchor.frame?.parent,depth=0;parent&&depth<6;parent=parent.parent,depth++){
+        if(parent.node===main||parent.node.tagName==='BODY')break;
+        if(parent.cardImageCount===1)return parent;
+      }
+      return null;
+    };
     // The supplied exact-results appshot exposes whole linked image-list
     // cards, without a heading. Require one owned large image and the visible
     // source dimensions; generic links, source icons and AI citations do not
     // establish a card. This semantic variant still needs deferred live QA.
-    if(result.lens?.mode==='exact')for(const anchor of anchors){
-      if(!main||anchor.main!==main||!anchor.visible||anchor.previewImages.length!==1||!lensSource(anchor.url))continue;
-      const full=textOf(anchor,2048);
-      if(!/(?:^|\s)[\d,]{2,7}\s*[×xX]\s*[\d,]{2,7}(?:\s|$)/.test(full))continue;
-      resultRanges.push([anchor.start,anchor.end]);
-      if(result.candidates.length>=10||seen.has(anchor.url))continue;
-      const candidate={title:tidy(full,512),creator:null,similarity:null,links:[{label:new URL(anchor.url).hostname,url:anchor.url}]};
-      if(anchor.previewImages[0])candidate.thumbnailSource=anchor.previewImages[0];
-      seen.add(anchor.url);result.candidates.push(candidate);
+    if(result.lens?.mode==='exact'){
+      for(const anchor of anchors){
+        if(!main||!anchor.visible||!main.contains(anchor.node)||anchor.navigation||isAiCitation(anchor.node)||!lensSource(anchor.url))continue;
+        if(anchor.previewImages.length!==1)continue;
+        const full=textOf(anchor,2048);
+        if(!/(?:^|\s)[\d,]{2,7}\s*[×xX]\s*[\d,]{2,7}(?:\s|$)/.test(full))continue;
+        resultRanges.push([anchor.start,anchor.end]);
+        if(result.candidates.length>=maxLensCandidates||seen.has(anchor.url))continue;
+        const candidate={title:tidy(full,512),creator:null,similarity:null,links:[{label:new URL(anchor.url).hostname,url:anchor.url}]};
+        if(anchor.previewImages[0])candidate.thumbnailSource=anchor.previewImages[0];
+        if(allowVisualCards&&anchor.iconSource)candidate.iconSource=anchor.iconSource;
+        seen.add(anchor.url);result.candidates.push(candidate);
+      }
+      if(allowVisualCards){
+        // Modern Google Lens exact-match rows may place the thumbnail in a
+        // sibling column or omit inline pixel dimensions inside the anchor.
+        for(const anchor of anchors){
+          if(!main||!anchor.visible||!main.contains(anchor.node)||anchor.navigation||isAiCitation(anchor.node)||!lensSource(anchor.url))continue;
+          if(result.candidates.length>=maxLensCandidates||seen.has(anchor.url))continue;
+          const card=anchor.previewImages.length===1?null:cardContext(anchor);
+          if(anchor.previewImages.length!==1&&!card)continue;
+          const label=tidy(textOf(anchor,512)||anchor.node.getAttribute('aria-label')||(card?textOf(card,512):''),512);
+          if(!label)continue;
+          resultRanges.push([anchor.start,anchor.end]);
+          const candidate={title:label,creator:null,similarity:null,links:[{label:new URL(anchor.url).hostname,url:anchor.url}]};
+          const thumb=anchor.previewImages[0]??card?.cardImage??null;
+          if(thumb)candidate.thumbnailSource=thumb;
+          const icon=anchor.iconSource??card?.cardIcon??null;
+          if(icon)candidate.iconSource=icon;
+          seen.add(anchor.url);result.candidates.push(candidate);
+        }
+      }
     }
     for(const heading of result.lens?.mode==='exact'?[]:headings) {
       const anchor=heading.anchor;
-      if(!main||heading.main!==main||!anchor?.visible||!main.contains(anchor.node))continue;
+      if(!main||(!allowVisualCards&&heading.main!==main)||!anchor?.visible||!main.contains(anchor.node))continue;
       if(anchor.visualHeading&&anchor.headingCount!==1)continue;
       const url=anchor.url;if(!url)continue;
       const parsed=new URL(url);
       // This is the actually rendered Lens result link, not a decoded target.
-      // Keep Google's opaque /goto URL exactly as observed for a later explicit
-      // user open; never infer an artist or invent a destination from its token.
-      if(/(^|\.)google\.com$/.test(parsed.hostname)
-        &&!(parsed.origin==='https://www.google.com'&&parsed.pathname==='/goto'
-          &&parsed.searchParams.getAll('url').length===1&&parsed.searchParams.get('url')))continue;
+      // Keep Google's opaque redirect URL exactly as observed for a later
+      // explicit user open; never infer an artist or invent a destination.
+      if(/(^|\.)google\.com$/.test(parsed.hostname)&&!lensGoogleRedirect(parsed))continue;
       const text=textOf(heading,512);if(!text)continue;
       resultRanges.push([anchor.start,anchor.end]);
-      if(result.candidates.length>=10||seen.has(url))continue;
+      if(result.candidates.length>=maxLensCandidates||seen.has(url))continue;
       const candidate={title:text,creator:null,similarity:null,links:[{label:parsed.hostname,url}]};
       if(anchor.visualHeading){
         const owner=anchor.visualOwner;
         if(owner?.visualAnchors?.length===1&&owner.visualAnchors[0]===anchor&&owner.visualImages?.length===1&&owner.visualImages[0])candidate.thumbnailSource=owner.visualImages[0];
       }else if(anchor.images.length===1)candidate.thumbnailSource=anchor.images[0];
+      if(allowVisualCards){
+        const icon=anchor.iconSource??anchor.visualOwner?.cardIcon??cardContext(anchor)?.cardIcon??null;
+        if(icon)candidate.iconSource=icon;
+      }
       seen.add(url);result.candidates.push(candidate);
     }
+    if(allowVisualCards&&result.lens?.mode!=='exact'&&main){
+      // Resilient visual-match grid extraction: recognizes Google Lens masonry
+      // cards by owned preview image (>=48px) + non-nav external/goto link,
+      // independent of Google's frequently rotated CSS class names.
+      for(const anchor of anchors){
+        if(!anchor.visible||anchor.navigation||!main.contains(anchor.node)||isAiCitation(anchor.node)||!lensSource(anchor.url))continue;
+        if(result.candidates.length>=maxLensCandidates||seen.has(anchor.url))continue;
+        const card=anchor.previewImages.length>=1?null:cardContext(anchor);
+        const aria=tidy(anchor.node.getAttribute('aria-label')||'',512);
+        if(anchor.previewImages.length===0&&!card&&!aria)continue;
+        const text=tidy(textOf(anchor,512)||aria||(card?textOf(card,512):''),512);
+        if(!text||text.length<2)continue;
+        resultRanges.push([anchor.start,anchor.end]);
+        const candidate={title:text,creator:null,similarity:null,links:[{label:new URL(anchor.url).hostname,url:anchor.url}]};
+        const thumb=anchor.previewImages[0]??card?.cardImage??(anchor.images.length===1?anchor.images[0]:null);
+        if(thumb)candidate.thumbnailSource=thumb;
+        const icon=anchor.iconSource??card?.cardIcon??null;
+        if(icon)candidate.iconSource=icon;
+        seen.add(anchor.url);result.candidates.push(candidate);
+      }
+    }
     if(result.candidates.length)result.state='complete';
+    else if(limited){result.state=noticeState(body)||'unknown';return result;}
   }
   if(sauceEnabled&&sauceContainers.size===1){
     const seen=new Set();

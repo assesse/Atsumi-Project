@@ -348,7 +348,7 @@ impl HitomiLiveAdapter {
         snapshot: &QuerySnapshot,
         page: u32,
     ) -> Result<GalleryPage, SourceContractError> {
-        self.query_page_with_cancellation(snapshot, page, &[], None)
+        self.query_page_with_cancellation(snapshot, page, &[], None, None)
     }
 
     fn query_page_with_cancellation(
@@ -356,6 +356,7 @@ impl HitomiLiveAdapter {
         snapshot: &QuerySnapshot,
         page: u32,
         omitted_ids: &[u64],
+        requested_page_size: Option<u32>,
         cancellation: Option<&CancellationToken>,
     ) -> Result<GalleryPage, SourceContractError> {
         if page == 0 {
@@ -364,7 +365,7 @@ impl HitomiLiveAdapter {
         if let Some(cancellation) = cancellation {
             check_cancelled(cancellation)?;
         }
-        let page_size = snapshot.request.page_size as usize;
+        let page_size = requested_page_size.unwrap_or(snapshot.request.page_size) as usize;
         let wanted = page as usize * page_size;
         let sequence = snapshot.sequence(omitted_ids);
         let mut progress = unpoison(sequence.progress.lock());
@@ -425,7 +426,7 @@ impl SearchRepository for HitomiLiveAdapter {
 
     fn search_submit_visible(&self, request: &SearchRequest, omitted_ids: &[u64]) -> Result<SearchSubmission, RepositoryError> {
         let snapshot = self.build_query_snapshot(request)?;
-        let first_page = self.query_page_with_cancellation(&snapshot, 1, omitted_ids, None)?;
+        let first_page = self.query_page_with_cancellation(&snapshot, 1, omitted_ids, None, None)?;
         let query_id = format!("hitomi-{}", Uuid::new_v4());
         unpoison(self.queries.lock()).insert(query_id.clone(), snapshot);
         Ok(SearchSubmission {
@@ -453,13 +454,14 @@ impl SearchRepository for HitomiLiveAdapter {
         query_id: &str,
         page: u32,
         omitted_ids: &[u64],
+        page_size: Option<u32>,
         cancellation: &CancellationToken,
     ) -> Result<Option<GalleryPage>, RepositoryError> {
         check_cancelled(cancellation)?;
         let snapshot = unpoison(self.queries.lock()).get(query_id);
         snapshot
             .map(|snapshot| {
-                self.query_page_with_cancellation(&snapshot, page, omitted_ids, Some(cancellation))
+                self.query_page_with_cancellation(&snapshot, page, omitted_ids, page_size, Some(cancellation))
                     .map_err(RepositoryError::Source)
             })
             .transpose()
@@ -565,6 +567,21 @@ impl AutoFindSource for HitomiLiveAdapter {
             .map(GalleryId::new)
             .transpose()
             .map_err(|error| SourceContractError::invalid_data("gallery ID", error.to_string()))?;
+        let all_language_ids = ids
+            .iter()
+            .copied()
+            .map(|id| {
+                let id = i64::try_from(id).map_err(|_| {
+                    SourceContractError::invalid_data(
+                        "gallery ID",
+                        "does not fit the application domain",
+                    )
+                })?;
+                GalleryId::new(id).map_err(|error| {
+                    SourceContractError::invalid_data("gallery ID", error.to_string())
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         ids.retain(|id| retain_cutoff.is_none_or(|minimum| *id > minimum));
         let matching_ids = ids
             .iter()
@@ -610,6 +627,7 @@ impl AutoFindSource for HitomiLiveAdapter {
                 })
                 .collect::<Result<Vec<_>, _>>()?,
             matching_ids,
+            all_language_ids,
             latest_available_gallery_id,
             eligible_count,
             limit: bounded_limit,

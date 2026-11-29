@@ -468,3 +468,47 @@ it('caps SauceNAO candidates and globally incomplete projections remain unknown'
   const metrics={styles:0,rects:0,queries:0};expect(extract(saucePage(cards),{...sauceOptions,metrics}).candidates).toHaveLength(10);expect(metrics.queries).toBe(0);
   expect(extract(saucePage(sauceCard())+'<div>'+('<span></span>'.repeat(7000))+'</div>',sauceOptions).state).toBe('unknown');
 });
+it('supports expanded Lens candidate pool, /url redirects on validated cards, and products tab detection',()=>{
+  const doc=new DOMParser().parseFromString(
+    '<nav><a aria-current="page">전체</a><a href="https://www.google.com/search?fixture=exact">정확히 일치하는 결과</a><a href="https://www.google.com/search?fixture=products">제품</a></nav>'
+    +'<main><a href="https://www.google.com/url?q=https%3A%2F%2Fwww.dlsite.com%2Fitem"><h3>DLsite Retail</h3></a>'
+    +Array.from({length:25},(_,i)=>`<a href="https://example.org/item-${i}"><h3>Result ${i}</h3></a>`).join('')+'</main>',
+    'text/html'
+  );
+  Object.defineProperty(doc,'readyState',{value:'complete'});
+  vi.spyOn(Element.prototype,'getBoundingClientRect').mockImplementation(()=>({width:600,height:40,top:0,left:0,bottom:40,right:600,x:0,y:0,toJSON(){}}));
+  const config={nonce:'fixture',provider:'lens',lensVerified:true,preferExact:true,maxLensCandidates:24};
+  const result=new Function('document','location','Element','getComputedStyle','innerWidth','innerHeight','URL','performance',`return (${script.replace('__ATSUMI_MEDIA_SEARCH__',JSON.stringify(config))})`)(
+    doc,new URL('https://www.google.com/search?fixture=1'),Element,()=>({display:'block',visibility:'visible',opacity:'1'}),1100,900,URL,{now:()=>0}
+  ) as {state:string;lens?:{mode:string;productsUrl:string|null};candidates:Array<{title:string;links:Array<{url:string}>}>};
+  expect(result.state).toBe('complete');
+  expect(result.candidates).toHaveLength(24);
+  expect(result.candidates[0]?.links[0]?.url).toBe('https://www.google.com/url?q=https%3A%2F%2Fwww.dlsite.com%2Fitem');
+  expect(result.lens?.productsUrl).toBe('https://www.google.com/search?fixture=products');
+});
+it('extracts modern Lens visual grid cards without h3/HePszc classes and skips SVG bloat when allowVisualCards is enabled',()=>{
+  const thumb='data:image/jpeg;base64,/9j/2Q==';
+  const html='<nav><a aria-current="page">전체</a><a href="https://www.google.com/search?fixture=exact">정확히 일치하는 결과</a></nav>'
+    +'<div id="center_col">'
+    +'<section data-ai-overview="1"><a class="alLuqe" href="https://example.org/ai-cite"><img data-width="96" data-height="96" src="'+thumb+'">AI citation</a></section>'
+    +'<div class="grid-card"><a href="https://www.google.com/goto?url=paw1"><img data-width="180" data-height="240" src="'+thumb+'"><div>HentaiPaw Gallery Title</div><span>HentaiPaw</span></a></div>'
+    +'<div class="grid-card-split"><div class="photo"><img data-width="180" data-height="240" src="'+thumb+'"></div><a href="https://www.dlsite.com/maniax/work/=/product_id/RJ01234567.html">DLsite Official Work</a></div>'
+    +'<svg>'+'<path d="M0 0"></path>'.repeat(8000)+'</svg>'
+    +'</div>';
+  const doc=new DOMParser().parseFromString(html,'text/html');
+  Object.defineProperty(doc,'readyState',{value:'complete'});
+  vi.spyOn(Element.prototype,'getBoundingClientRect').mockImplementation(function(this:Element){
+    const width=Number(this.getAttribute('data-width')||600),height=Number(this.getAttribute('data-height')||40);
+    return {width,height,top:0,left:0,bottom:height,right:width,x:0,y:0,toJSON(){}};
+  });
+  const config={nonce:'fixture',provider:'lens',lensVerified:true,preferExact:true,maxLensCandidates:48,maxNodes:30000,maxTimeMs:600,maxText:131072,allowVisualCards:true};
+  const result=new Function('document','location','Element','getComputedStyle','URL','performance',`return (${script.replace('__ATSUMI_MEDIA_SEARCH__',JSON.stringify(config))})`)(
+    doc,new URL('https://www.google.com/search?fixture=1'),Element,()=>({display:'block',visibility:'visible',opacity:'1'}),URL,{now:()=>0}
+  ) as {state:string;lens?:{nodes?:number;limited?:boolean};candidates:Array<{title:string;thumbnailSource?:string;links:Array<{url:string}>}>};
+  expect(result.state).toBe('complete');
+  expect(result.lens?.limited).toBe(false);
+  expect(result.lens?.nodes).toBeLessThan(100);
+  expect(result.candidates).toHaveLength(2);
+  expect(result.candidates[0]).toMatchObject({title:'HentaiPaw Gallery Title HentaiPaw',thumbnailSource:thumb,links:[{url:'https://www.google.com/goto?url=paw1'}]});
+  expect(result.candidates[1]).toMatchObject({title:'DLsite Official Work',thumbnailSource:thumb,links:[{url:'https://www.dlsite.com/maniax/work/=/product_id/RJ01234567.html'}]});
+});

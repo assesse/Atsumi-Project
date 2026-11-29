@@ -407,3 +407,91 @@ it("uses native expiry or provider close as authoritative instead of restarting 
   await fixture.emit(snap({phase:"failed",imageUrl:null,message:"수동 확인 시간이 만료되었습니다."}));expect(dialog()).toHaveTextContent("수동 확인 시간이 만료되었습니다");expect(button("확인 완료 후 계속")).toBeUndefined();expect(fixture.api.resume).not.toHaveBeenCalled();
   await fixture.emit(null);expect(dialog()).toBeNull();expect(fixture.api.confirm).not.toHaveBeenCalled();
 });
+it("renders Google Lens ahead of SauceNAO with direct-view sites on top, others and X reposts below, preserving exact indices",async()=>{
+  const candidates=[
+    {title:"DLsite Official Work",creator:null,similarity:null,thumbnailData:"data:image/jpeg;base64,/9j/2Q==",sourceMetadata:[{label:"검색 탭",value:"시각적 일치"}],links:[{label:"www.dlsite.com",url:"https://www.dlsite.com/maniax/work/=/product_id/RJ01234567.html"}]},
+    {title:"X Repost",creator:null,similarity:null,thumbnailData:null,sourceMetadata:[],links:[{label:"x.com",url:"https://x.com/reposter/status/12345"}]},
+    {title:"Pixiv Original",creator:null,similarity:null,thumbnailData:null,sourceMetadata:[{label:"검색 탭",value:"정확히 일치"}],links:[{label:"www.pixiv.net",url:"https://www.pixiv.net/artworks/151270214"}]},
+    {title:"Reference Blog",creator:null,similarity:null,thumbnailData:null,sourceMetadata:[],links:[{label:"example.org",url:"https://example.org/post/1"}]},
+  ];
+  const fixture=mockApi(dual({phase:"complete"},{phase:"complete",candidates}));
+  await render(fixture.api);
+  const sections=[...dialog()!.querySelectorAll<HTMLElement>('.x-media-search-provider')];
+  expect(sections).toHaveLength(2);
+  expect(sections[0]!.getAttribute("aria-label")).toBe("Google Lens 검색 결과");
+  expect(sections[1]!.getAttribute("aria-label")).toBe("SauceNAO 검색 결과");
+  const directSection=sections[0]!.querySelector<HTMLElement>('[aria-label="바로 열람"]')!;
+  const otherSection=sections[0]!.querySelector<HTMLElement>('[aria-label="기타 결과"]')!;
+  expect(directSection).not.toBeNull();
+  expect(otherSection).not.toBeNull();
+  const directCards=[...directSection.querySelectorAll<HTMLLIElement>('.x-lens-card')];
+  const otherCards=[...otherSection.querySelectorAll<HTMLLIElement>('.x-lens-card')];
+  expect(directCards).toHaveLength(2);
+  expect(otherCards).toHaveLength(2);
+  expect(directCards[0]).toHaveTextContent("DLsite");
+  expect(directCards[0]).toHaveTextContent("DLsite Official Work");
+  expect(directCards[1]).toHaveTextContent("Pixiv");
+  expect(directCards[1]).toHaveTextContent("앱");
+  // Non-X blog appears ahead of muted X repost inside the lower 기타 section
+  expect(otherCards[0]).toHaveTextContent("Reference Blog");
+  expect(otherCards[1]).toHaveTextContent("X Repost");
+  expect(otherCards[1]!.classList.contains("is-x-repost")).toBe(true);
+  // Clicking Pixiv card (original index 2) passes exact native index 2
+  await act(async()=>directCards[1]!.querySelector<HTMLButtonElement>('.x-media-search-title')!.click());
+  expect(fixture.api.openResult).toHaveBeenLastCalledWith(ID,2,0,"lens");
+  // Clicking X card (original index 1) passes exact native index 1
+  await act(async()=>otherCards[1]!.querySelector<HTMLButtonElement>('.x-media-search-title')!.click());
+  expect(fixture.api.openResult).toHaveBeenLastCalledWith(ID,1,0,"lens");
+  // Clicking thumbnail preview on DLsite card (index 0) also opens index 0
+  await act(async()=>directCards[0]!.querySelector<HTMLElement>('.x-lens-card-media')!.click());
+  expect(fixture.api.openResult).toHaveBeenLastCalledWith(ID,0,0,"lens");
+});
+it("places Danbooru, Rule34, Hitomi, HentaiEra, HentaiPaw and booru mirrors in the top direct-view section with site icons and names",async()=>{
+  const candidates=[
+    {title:"Danbooru post",creator:null,similarity:null,thumbnailData:null,sourceMetadata:[],links:[{label:"danbooru.donmai.us",url:"https://danbooru.donmai.us/posts/123456"}]},
+    {title:"Rule34 post",creator:null,similarity:null,thumbnailData:null,sourceMetadata:[],links:[{label:"rule34.xxx",url:"https://rule34.xxx/index.php?page=post&s=view&id=9999"}]},
+    {title:"Hitomi gallery",creator:null,similarity:null,thumbnailData:null,sourceMetadata:[],links:[{label:"hitomi.la",url:"https://hitomi.la/galleries/424242.html"}]},
+    {title:"HentaiEra gallery",creator:null,similarity:null,thumbnailData:null,sourceMetadata:[],links:[{label:"hentaiera.com",url:"https://hentaiera.com/gallery/123456/"}]},
+    {title:"HentaiPaw gallery",creator:null,similarity:null,thumbnailData:null,sourceMetadata:[],links:[{label:"hentaipaw.com",url:"https://hentaipaw.com/articles/123456"}]},
+    {title:"Mirror booru",creator:null,similarity:null,thumbnailData:null,sourceMetadata:[],links:[{label:"custombooru.example",url:"https://custombooru.example/posts/7"}]},
+  ];
+  const fixture=mockApi(dual({phase:"complete"},{phase:"complete",candidates}));
+  await render(fixture.api);
+  const direct=dialog()!.querySelector<HTMLElement>('[aria-label="Google Lens 검색 결과"] [aria-label="바로 열람"]')!;
+  expect(direct.querySelectorAll('.x-lens-card')).toHaveLength(6);
+  expect(direct.querySelectorAll('.x-lens-site-icon')).toHaveLength(6);
+  for(const name of ["Danbooru","Rule34","Hitomi","HentaiEra","HentaiPaw","Booru"]){
+    expect(direct).toHaveTextContent(name);
+  }
+});
+it("renders sanitized site favicon images when supplied and displays discovered original artists and groups",async()=>{
+  const pngIcon="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const candidates=[
+    {title:"DLsite Work",creator:null,similarity:null,thumbnailData:null,siteIconData:pngIcon,sourceMetadata:[],links:[{label:"www.dlsite.com",url:"https://www.dlsite.com/maniax/work/=/product_id/RJ01234567.html"}]},
+  ];
+  const fixture=mockApi(dual({phase:"complete"},{phase:"complete",candidates}));
+  fixture.api.workEvidence=vi.fn().mockResolvedValue({
+    reportId:"97ea02a0-b626-40c2-ab6b-5cf601e81ae2",
+    works:[],
+    creators:[
+      {kind:"artist",name:"Hoshino Hana",sites:["DLsite","Danbooru"],verifiedByPage:true},
+      {kind:"group",name:"Starlight Circle",sites:["DLsite"],verifiedByPage:true},
+    ],
+    examined:2,
+    unavailable:0,
+    limited:false,
+  });
+  await render(fixture.api);
+  const iconImg=dialog()!.querySelector<HTMLImageElement>('.x-lens-site-icon-img');
+  expect(iconImg).not.toBeNull();
+  expect(iconImg!.getAttribute("src")).toBe(pngIcon);
+  const creatorBar=dialog()!.querySelector<HTMLElement>('[aria-label="추정 원작자 및 그룹"]')!;
+  expect(creatorBar).not.toBeNull();
+  expect(creatorBar).toHaveTextContent("원작자");
+  expect(creatorBar).toHaveTextContent("Hoshino Hana");
+  expect(creatorBar).toHaveTextContent("DLsite · Danbooru");
+  expect(creatorBar).toHaveTextContent("그룹·서클");
+  expect(creatorBar).toHaveTextContent("Starlight Circle");
+  await act(async()=>creatorBar.querySelector<HTMLButtonElement>('.x-discovered-creator-chip')!.click());
+  expect(notice).toHaveBeenCalledWith("‘Hoshino Hana’ 복사됨");
+});

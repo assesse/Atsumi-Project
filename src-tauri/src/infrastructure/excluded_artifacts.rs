@@ -1425,8 +1425,10 @@ mod tests {
                      DROP TABLE download_popularity_ranks;
                      DROP TABLE hitomi_popularity_snapshots;
                      DROP TABLE overlap_page_merges;
+                     DROP TABLE auto_find_seen_galleries;
+                     DROP TABLE auto_find_seen_baselines;
                      ALTER TABLE duplicate_candidates DROP COLUMN artifact_stale;
-                     DELETE FROM schema_migrations WHERE version IN (44, 45, 46, 47, 48, 49, 50, 51, 52, 53);",
+                     DELETE FROM schema_migrations WHERE version IN (44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54);",
                 )
                 .unwrap();
         }
@@ -1477,9 +1479,9 @@ mod tests {
             let migrated = MigrationRunner::run(&mut connection).unwrap();
             assert_eq!(
                 migrated.applied_versions,
-                vec![43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53]
+                vec![43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54]
             );
-            assert_eq!(migrated.current_version, 53);
+            assert_eq!(migrated.current_version, 54);
             assert!(MigrationRunner::run(&mut connection)
                 .unwrap()
                 .applied_versions

@@ -58,6 +58,7 @@ pub(crate) struct PreparedAutoFindRefresh {
     history_mode: AutoFindHistoryMode,
     cutoff_evidence: Vec<AutoFindCutoffEvidence>,
     incremental_checkpoints: Vec<AutoFindIncrementalCheckpoint>,
+    prior_pending_by_target: BTreeMap<(FavoriteNamespace, String), HashSet<crate::domain::GalleryId>>,
 }
 
 impl AutoFindSupervisor {
@@ -108,8 +109,10 @@ impl AutoFindSupervisor {
             })
             .collect::<Vec<_>>();
         let total_favorites = u32::try_from(favorites.len()).unwrap_or(u32::MAX);
-        let history_mode = if mode == Some(AutoFindRefreshMode::Full) { AutoFindHistoryMode::IncludeAllHistory }
-            else { self.inner.settings.settings_get()?.auto_find_history_mode };
+        // Always honor the user's configured history mode (e.g. newer_than_latest_owned)
+        // in both Incremental and Full modes; Full bypasses incremental checkpoints and
+        // surfaces retroactively re-tagged galleries via per-target seen-ID diffing.
+        let history_mode = self.inner.settings.settings_get()?.auto_find_history_mode;
         let artists = favorites
             .iter()
             .map(|favorite| favorite.key())
@@ -124,14 +127,17 @@ impl AutoFindSupervisor {
             )?,
         };
         let cutoff_evidence = match mode {
-            Some(AutoFindRefreshMode::Full) => Vec::new(),
             Some(AutoFindRefreshMode::Incremental) => {
                 let reviewed = incremental_checkpoints.iter().filter(|c| c.high_water_gallery_id.is_some())
                     .map(|c| (c.namespace, c.artist.as_str())).collect::<HashSet<_>>();
-                let first_scan = artists.into_iter().filter(|k| !reviewed.contains(&(k.namespace, k.value.as_str()))).collect::<Vec<_>>();
+                let first_scan = artists.iter().filter(|k| !reviewed.contains(&(k.namespace, k.value.as_str()))).cloned().collect::<Vec<_>>();
                 self.inner.repository.auto_find_owned_cutoffs(&first_scan)?
             }
-            None => self.inner.repository.auto_find_owned_cutoffs(&artists)?,
+            Some(AutoFindRefreshMode::Full) | None => self.inner.repository.auto_find_owned_cutoffs(&artists)?,
+        };
+        let prior_pending_by_target = match mode {
+            Some(AutoFindRefreshMode::Incremental) => BTreeMap::new(),
+            Some(AutoFindRefreshMode::Full) | None => self.inner.repository.auto_find_pending_ids_by_target(&artists)?,
         };
         Ok(PreparedAutoFindRefresh {
             mode,
@@ -140,6 +146,7 @@ impl AutoFindSupervisor {
             history_mode,
             cutoff_evidence,
             incremental_checkpoints,
+            prior_pending_by_target,
         })
     }
 
@@ -159,6 +166,7 @@ impl AutoFindSupervisor {
             history_mode,
             cutoff_evidence,
             incremental_checkpoints,
+            prior_pending_by_target,
         } = prepared;
         let run = self.inner.repository.auto_find_start_with_pending(
             total_favorites, history_mode, &cutoff_evidence,
@@ -197,6 +205,7 @@ impl AutoFindSupervisor {
                     history_mode,
                     cutoff_evidence,
                     incremental_checkpoints,
+                    prior_pending_by_target,
                     worker_cancellation,
                 );
             })
@@ -318,6 +327,7 @@ fn run_refresh(
     history_mode: AutoFindHistoryMode,
     cutoff_evidence: Vec<AutoFindCutoffEvidence>,
     incremental_checkpoints: Vec<AutoFindIncrementalCheckpoint>,
+    prior_pending_by_target: BTreeMap<(FavoriteNamespace, String), HashSet<crate::domain::GalleryId>>,
     cancellation: CancellationToken,
 ) {
     let _diagnostic = crate::diagnostics::operation("auto_find_refresh", Some(&run_id)).entered();
@@ -383,12 +393,45 @@ fn run_refresh(
                     .filter(|old| history_floor.is_none_or(|new| new < *old)),
                 candidate_limit: AUTO_FIND_CANDIDATE_LIMIT,
             };
+            let seen = inner.repository.auto_find_seen_ids(&favorite.key())?;
             let source = inner
                 .source
                 .auto_find_artist_plan(&request, &cancellation)?;
+            let retroactive_ids = if !incremental {
+                if let Some(floor) = history_floor {
+                    let prior_pending = prior_pending_by_target.get(&target_key);
+                    source
+                        .all_language_ids
+                        .iter()
+                        .copied()
+                        .filter(|id| {
+                            *id <= floor
+                                && (seen.as_ref().is_some_and(|known| !known.contains(id))
+                                    || prior_pending.is_some_and(|pending| pending.contains(id)))
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+            let mut effective_matching_ids = source.matching_ids.clone();
+            let mut effective_candidate_ids = source.candidate_ids.clone();
+            if !retroactive_ids.is_empty() {
+                let limit = usize::try_from(AUTO_FIND_CANDIDATE_LIMIT).unwrap_or(usize::MAX);
+                effective_matching_ids.extend(retroactive_ids.iter().copied());
+                effective_matching_ids.sort_unstable_by(|left, right| right.cmp(left));
+                effective_matching_ids.dedup();
+                effective_matching_ids.truncate(limit);
+                effective_candidate_ids.extend(retroactive_ids.iter().copied());
+                effective_candidate_ids.sort_unstable_by(|left, right| right.cmp(left));
+                effective_candidate_ids.dedup();
+                effective_candidate_ids.truncate(limit);
+            }
             let append_only = incremental && mode == Some(AutoFindRefreshMode::Incremental);
             let eligible_ids = inner.repository.auto_find_eligible_ids(
-                if append_only { &source.candidate_ids } else { &source.matching_ids },
+                if append_only { &effective_candidate_ids } else { &effective_matching_ids },
             )?;
             for &id in &eligible_ids {
                 if resolved_ids.contains(&id) {
@@ -440,8 +483,7 @@ fn run_refresh(
                     resolved_ids.insert(*gallery_id);
                 }
             }
-            let pending_ids = source
-                .candidate_ids
+            let pending_ids = effective_candidate_ids
                 .iter()
                 .copied()
                 .filter(|id| eligible_set.contains(id) && !resolved_ids.contains(id))
@@ -512,6 +554,19 @@ fn run_refresh(
                         performed_full_scan: !incremental,
                     },
                 )?;
+                if !incremental || seen.is_none() {
+                    inner.repository.auto_find_seen_record(
+                        &favorite.key(),
+                        &source.all_language_ids,
+                        true,
+                    )?;
+                } else if !source.candidate_ids.is_empty() {
+                    inner.repository.auto_find_seen_record(
+                        &favorite.key(),
+                        &source.candidate_ids,
+                        false,
+                    )?;
+                }
             }
             tracing::info!(namespace = favorite.namespace.as_str(), target = %favorite.value,
                 incremental, eligible = eligible_ids.len(), metadata_requests = pending_ids.len(),
@@ -735,10 +790,10 @@ mod tests {
                 gate.block();
             }
             let latest_available_gallery_id = self.items.iter().map(|item| item.id).max();
-            let matching_ids = self
-                .items
+            let all_language_ids = self.items.iter().map(|item| item.id).collect::<Vec<_>>();
+            let matching_ids = all_language_ids
                 .iter()
-                .map(|item| item.id)
+                .copied()
                 .filter(|id| {
                     request
                         .retain_after_gallery_id
@@ -758,6 +813,7 @@ mod tests {
                 eligible_count: u32::try_from(candidate_ids.len()).unwrap_or(u32::MAX),
                 candidate_ids,
                 matching_ids,
+                all_language_ids,
                 latest_available_gallery_id,
                 limit: 50_000,
                 truncated_reason: None,
@@ -814,9 +870,10 @@ mod tests {
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             let latest_available_gallery_id = items.iter().map(|item| item.id).max();
-            let matching_ids = items
+            let all_language_ids = items.iter().map(|item| item.id).collect::<Vec<_>>();
+            let matching_ids = all_language_ids
                 .iter()
-                .map(|item| item.id)
+                .copied()
                 .filter(|id| {
                     request
                         .retain_after_gallery_id
@@ -836,6 +893,7 @@ mod tests {
                 eligible_count: u32::try_from(candidate_ids.len()).unwrap_or(u32::MAX),
                 candidate_ids,
                 matching_ids,
+                all_language_ids,
                 latest_available_gallery_id,
                 limit: 50_000,
                 truncated_reason: None,
@@ -1258,8 +1316,17 @@ mod tests {
         let resumed = repo.auto_find_start_with_pending(1, AutoFindHistoryMode::IncludeAllHistory, &[], true).unwrap();
         assert_eq!(resumed.candidates_found, 3);
         repo.auto_find_finish(&resumed.run_id, AutoFindRunState::Cancelled, None, None).unwrap();
-        assert_eq!(run(Some(Full), &[50,100,150,200,250]), (None, 5, BTreeSet::from([50,100,150,200,250])));
-        assert_eq!(run(Some(Incremental), &[50,100,150,200,250,270]), (Some(250), 1, BTreeSet::from([50,100,150,200,250,270])));
+        // Full respects the configured newer_than_latest_owned setting (floor = 80),
+        // keeps previously seen old works (#50) hidden, recovers missed post-cutoff works (#150),
+        // AND surfaces retroactively re-tagged old works (#60 <= 80, absent from seen baseline).
+        assert_eq!(run(Some(Full), &[50,60,100,150,200,250]), (Some(80), 5, BTreeSet::from([60,100,150,200,250])));
+        // A second Full refresh preserves already-surfaced #60 while still keeping #50 hidden.
+        assert_eq!(run(Some(Full), &[50,60,100,150,200,250]), (Some(80), 5, BTreeSet::from([60,100,150,200,250])));
+        assert_eq!(run(Some(Incremental), &[50,60,100,150,200,250,270]), (Some(250), 1, BTreeSet::from([60,100,150,200,250,270])));
+        // Even if a retroactive old gallery (#70) appears before an Incremental run,
+        // Incremental does not swallow it into seen, so the next Full scan catches #70.
+        assert_eq!(run(Some(Incremental), &[50,60,70,100,150,200,250,270,290]), (Some(270), 1, BTreeSet::from([60,100,150,200,250,270,290])));
+        assert_eq!(run(Some(Full), &[50,60,70,100,150,200,250,270,290]), (Some(80), 8, BTreeSet::from([60,70,100,150,200,250,270,290])));
     }
 
     #[test]

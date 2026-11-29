@@ -16,7 +16,7 @@ use std::{
 };
 use tauri::Url;
 
-const MAX_BYTES: usize = 1024 * 1024;
+const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_HTML: usize = 4 * MAX_BYTES;
 const UNAVAILABLE: &str = "페이지 정보를 읽지 못했습니다. 원본 페이지에서 확인해 주세요.";
 const CANCELLED: &str = "검색 대상이 바뀌어 페이지 정보 확인을 중단했습니다.";
@@ -222,12 +222,19 @@ fn fetch_until(
             .resolve_to_addrs(url.host_str().ok_or(UNAVAILABLE)?, &pinned)
             .connect_timeout(Duration::from_secs(1))
             .timeout(stop.saturating_duration_since(Instant::now()))
-            .user_agent(concat!("Atsumi/", env!("CARGO_PKG_VERSION")))
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
             .build()
             .map_err(|_| UNAVAILABLE)?;
         let response = client
             .get(url.clone())
-            .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
+            .header(
+                reqwest::header::ACCEPT,
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
+            .header(
+                reqwest::header::ACCEPT_LANGUAGE,
+                "ko-KR,ko;q=0.9,ja;q=0.8,en;q=0.7",
+            )
             .send()
             .map_err(|_| UNAVAILABLE)?;
         alive(cancel, stop)?;
@@ -242,7 +249,8 @@ fn fetch_until(
             let next = headers
                 .iter()
                 .next()
-                .and_then(|v| v.to_str().ok())
+                .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+                .map(str::trim)
                 .and_then(|v| url.join(v).ok())
                 .and_then(|v| page_url(v.as_str()))
                 .ok_or(UNAVAILABLE)?;

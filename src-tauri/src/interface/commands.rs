@@ -2803,6 +2803,7 @@ pub async fn search_page_get(
     page: u32,
     request_id: String,
     omitted_ids: Option<Vec<u64>>,
+    page_size: Option<u32>,
 ) -> Result<ApiResult<GalleryPage>, ApiError> {
     let request_id = request_id.trim().to_owned();
     if request_id.is_empty() || request_id.len() > 200 {
@@ -2817,7 +2818,7 @@ pub async fn search_page_get(
     let cancellation = state.search_pages.start(&request_id);
     let service = state.service.clone();
     let result = run_application_blocking("search_page_get", move || {
-        service.search_page_get_cancellable(query_id, page, omitted_ids.unwrap_or_default(), &cancellation)
+        service.search_page_get_cancellable(query_id, page, omitted_ids.unwrap_or_default(), page_size, &cancellation)
     })
     .await;
     state.search_pages.finish(&request_id);

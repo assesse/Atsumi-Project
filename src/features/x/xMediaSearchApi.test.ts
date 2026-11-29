@@ -46,6 +46,10 @@ it("requires a closed archive provenance shape and bounded result thumbnails",()
   for(const change of[{accountId:"legacy"},{generation:0},{feed:"archive"},{pane:"feed"},{assetName:"../image.jpg"},{localContext:null},{imageUrl:"https://pbs.twimg.com/media/a.jpg"}])expect(isXSearchSnapshot({...archive,...change})).toBe(false);
   expect(isXSearchSnapshot(snapshot({candidates:[{...candidate,thumbnailData:"https://example.org/private.jpg"}]}))).toBe(false);
   expect(isXSearchSnapshot(snapshot({candidates:[{...candidate,thumbnailData:"data:image/jpeg;base64,/9j/2Q==",sourceMetadata:[{label:"Material",value:"original"}]}]}))).toBe(true);
+  const pngIcon="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  expect(isXSearchSnapshot(snapshot({candidates:[{...candidate,siteIconData:pngIcon}]}))).toBe(true);
+  expect(isXSearchSnapshot(snapshot({candidates:[{...candidate,siteIconData:"https://evil.test/icon.png"}]}))).toBe(false);
+  expect(isXSearchSnapshot(snapshot({candidates:[{...candidate,siteIconData:"data:image/svg+xml;base64,PHN2Zz4="}]}))).toBe(false);
 });
 it("accepts only closed bounded native image/frame snapshots and explicit creator/similarity fields",()=>{
   expect(isXSearchSnapshot(snapshot())).toBe(true);

@@ -21,7 +21,7 @@ export function AutoFindRefreshDialog({ onChoose, onClose }: { onChoose(mode: Au
         <FluentIcon glyph="" /><strong>새 작품만 추가</strong><small>마지막 탐색 이후</small>
       </button>
       <button type="button" onClick={() => onChoose("full")}>
-        <FluentIcon glyph="" /><strong>전체 탐색</strong><small>처음부터 다시 확인</small>
+        <FluentIcon glyph="" /><strong>전체 탐색</strong><small>작가명 변경·누락 포함 재확인</small>
       </button>
     </div>
   </dialog>;

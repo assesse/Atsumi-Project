@@ -1,15 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-export type XMediaSearchCandidate = {title:string;creator:string|null;similarity:number|null;links:{label:string;url:string}[];thumbnailData:string|null;sourceMetadata:{label:string;value:string}[]};
+export type XMediaSearchCandidate = {title:string;creator:string|null;similarity:number|null;links:{label:string;url:string}[];thumbnailData:string|null;siteIconData?:string|null;sourceMetadata:{label:string;value:string}[]};
 export type XArchiveSearchArgs={id:string;archiveId:string;postId:string;assetName:string;localContext:string;kind:"image"|"thumbnail"};
 export type XCreatorLinks={profileUrl:string;observedAt:string;links:{label:string;url:string}[];message:string};
 export type XSearchProvider="saucenao"|"lens";
 export type XPageEvidence={requestedUrl:string;url:string;observedAt:string;fields:{label:string;value:string;source:string}[];limited:boolean;ambiguous:boolean};
 type WorkField={label:string;value:string;source:string};
+export type XCreatorSummary={kind:"artist"|"group";name:string;sites:string[];verifiedByPage:boolean};
 export type XWorkContext={group:number;status:"candidate"|"supported"|"source_link"|"conflict"|"page";kind:"page"|"work"|"product"|"upload";association:"unverified"|"same_page"|"source_link"|"identifier"|"explicit_link"|"conflict";pageStatus:"not_read"|"unavailable"|"read";pageTitle:string|null;claims:{provider:XSearchProvider;position:number;title:string;url:string;creator:string|null;similarity:number|null;metadata:{label:string;value:string}[]}[];reasons:string[]};
 export type XWorkInfo={title:string|null;titleEvidence?:WorkField;url:string;rootUrl:string;origin:string;observedAt:string;codes:WorkField[];sale:WorkField[];ambiguous:boolean;context?:XWorkContext};
-export type XWorkEvidence={reportId:string;works:XWorkInfo[];examined:number;unavailable:number;limited:boolean;sourceStatus?:"complete"|"partial"|"unavailable"};
+export type XWorkEvidence={reportId:string;works:XWorkInfo[];creators?:XCreatorSummary[];examined:number;unavailable:number;limited:boolean;sourceStatus?:"complete"|"partial"|"unavailable"};
 export type XProviderResult={provider:XSearchProvider;phase:"searching"|"verification"|"complete"|"failed";message:string;candidates:XMediaSearchCandidate[];originalPageState:"available"|"expired"|"closed"|"unavailable"};
 export type XSearchSnapshot = {
   id:string;source:"surface"|"archive";archiveId:string|null;assetName:string|null;localContext:string|null;
@@ -83,7 +84,14 @@ export function isXWorkEvidence(value:unknown):value is XWorkEvidence {
       &&text(c.title,512)&&isXMediaSearchLink(c.url)&&(c.creator===null||text(c.creator,256))
       &&(c.similarity===null||typeof c.similarity==="number"&&Number.isFinite(c.similarity)&&c.similarity>=0&&c.similarity<=100)
       &&Array.isArray(c.metadata)&&c.metadata.length<=8&&c.metadata.every(m=>fields(m,["label","value"])&&text(m.label,128)&&text(m.value,512)));
-  return (fields(value,keys)||fields(value,[...keys,"sourceStatus"]))&&(!Object.hasOwn(value,"sourceStatus")||typeof value.sourceStatus==="string"&&["complete","partial","unavailable"].includes(value.sourceStatus))&&typeof value.reportId==="string"&&uuid.test(value.reportId)
+  const creatorSummary=(v:unknown)=>fields(v,["kind","name","sites","verifiedByPage"])
+    &&(v.kind==="artist"||v.kind==="group")&&text(v.name,128,false)
+    &&typeof v.verifiedByPage==="boolean"
+    &&Array.isArray(v.sites)&&v.sites.length>0&&v.sites.length<=8&&v.sites.every(s=>text(s,64,false));
+  const allowedRoot=fields(value,keys)||fields(value,[...keys,"sourceStatus"])||fields(value,[...keys,"creators"])||fields(value,[...keys,"creators","sourceStatus"]);
+  return allowedRoot&&(!Object.hasOwn(value,"sourceStatus")||typeof value.sourceStatus==="string"&&["complete","partial","unavailable"].includes(value.sourceStatus))
+    &&(!Object.hasOwn(value,"creators")||Array.isArray(value.creators)&&value.creators.length<=16&&value.creators.every(creatorSummary))
+    &&typeof value.reportId==="string"&&uuid.test(value.reportId)
     &&count(value.examined)&&count(value.unavailable)&&value.examined+value.unavailable<=24&&typeof value.limited==="boolean"
     &&Array.isArray(value.works)&&value.works.length<=48&&value.works.every(work=>(fields(work,workKeys)||fields(work,[...workKeys,"titleEvidence"])||fields(work,[...workKeys,"context"])||fields(work,[...workKeys,"context","titleEvidence"]))
       &&(work.title===null||text(work.title,512))&&isXMediaSearchLink(work.url)&&isXMediaSearchLink(work.rootUrl)&&text(work.origin,128,false)&&text(work.observedAt,64,false)&&Number.isFinite(Date.parse(work.observedAt))
@@ -151,11 +159,22 @@ export function isXSearchSnapshot(value:unknown):value is XSearchSnapshot {
   const aggregate=providers.some(item=>item.phase==="searching")?"searching":providers.some(item=>item.phase==="verification")?"verification":providers.every(item=>item.phase==="failed")?"failed":"complete";
   return value.phase===aggregate;
 }
+function siteIcon(value:unknown,maxBytes=16*1024):boolean {
+  if(value===null)return true;
+  if(typeof value!=="string"||value.length>Math.ceil(maxBytes/3)*4+22||!value.startsWith("data:image/png;base64,"))return false;
+  const encoded=value.slice(22);
+  if(!encoded.length||encoded.length%4!==0||!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))return false;
+  const bytes=encoded.length/4*3-(encoded.endsWith("==")?2:encoded.endsWith("=")?1:0);
+  if(bytes<8||bytes>maxBytes)return false;
+  try{return atob(encoded.slice(0,12)).startsWith("\x89PNG\r\n\x1a\n");}catch{return false;}
+}
 function candidates(value:unknown):value is XMediaSearchCandidate[]{
-  return Array.isArray(value)&&value.length<=10&&value.every(candidate=>fields(candidate,["title","creator","similarity","links","thumbnailData","sourceMetadata"])
+  const base=["title","creator","similarity","links","thumbnailData","sourceMetadata"];
+  return Array.isArray(value)&&value.length<=10&&value.every(candidate=>(fields(candidate,base)||fields(candidate,[...base,"siteIconData"]))
     &&text(candidate.title,512)&& (candidate.creator===null||text(candidate.creator,256,false))
     &&(candidate.similarity===null||typeof candidate.similarity==="number"&&Number.isFinite(candidate.similarity)&&candidate.similarity>=0&&candidate.similarity<=100)
     &&(candidate.thumbnailData===null||preview(candidate.thumbnailData,256*1024))
+    &&(!Object.hasOwn(candidate,"siteIconData")||siteIcon(candidate.siteIconData))
     &&Array.isArray(candidate.sourceMetadata)&&candidate.sourceMetadata.length<=10&&candidate.sourceMetadata.every(item=>fields(item,["label","value"])&&text(item.label,128,false)&&text(item.value,1024,false))
     &&Array.isArray(candidate.links)&&candidate.links.length<=3&&candidate.links.every(link=>fields(link,["label","url"])&&text(link.label,256)&&isXMediaSearchLink(link.url)));
 }

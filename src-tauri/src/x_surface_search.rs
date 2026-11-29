@@ -22,6 +22,8 @@ mod provider;
 mod source_link_parse;
 #[path = "x_source_links.rs"]
 mod source_links;
+#[path = "x_source_sites.rs"]
+pub(super) mod source_sites;
 #[path = "x_media_search_thumbnail.rs"]
 mod thumbnail;
 
@@ -212,6 +214,8 @@ pub struct Candidate {
     pub links: Vec<SearchLink>,
     #[serde(default)]
     pub thumbnail_data: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_icon_data: Option<String>,
     #[serde(default)]
     pub source_metadata: Vec<SearchMetadata>,
 }
@@ -2048,6 +2052,16 @@ fn validate_candidates(mut values: Vec<Candidate>) -> Result<Vec<Candidate>, Str
                                 bytes.len() > 256 * 1024 || !bytes.starts_with(&[0xff, 0xd8, 0xff])
                             })
                 })
+                || item.site_icon_data.as_ref().is_some_and(|value| {
+                    value.len() > (16 * 1024usize).div_ceil(3) * 4 + 22
+                        || value
+                            .strip_prefix("data:image/png;base64,")
+                            .and_then(|encoded| STANDARD.decode(encoded).ok())
+                            .is_none_or(|bytes| {
+                                bytes.len() > 16 * 1024
+                                    || !bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])
+                            })
+                })
                 || item.links.iter().any(|link| {
                     !valid_text(&link.label, 256, false) || result_url(&link.url).is_none()
                 })
@@ -2772,6 +2786,7 @@ mod tests {
                 url: "https://example.org/work".into(),
             }],
             thumbnail_data: None,
+            site_icon_data: None,
             source_metadata: vec![],
         };
         apply_refreshed_lens(&mut job, &lens, vec![candidate]).unwrap();
@@ -2846,6 +2861,7 @@ mod tests {
                         url: "https://example.org/work".into(),
                     }],
                     thumbnail_data: None,
+                    site_icon_data: None,
                     source_metadata: vec![],
                 }]
             } else {
@@ -2904,6 +2920,7 @@ mod tests {
                 url: "https://example.org/work".into(),
             }],
             thumbnail_data: None,
+            site_icon_data: None,
             source_metadata: vec![],
         };
         assert!(finish_provider(
@@ -3376,6 +3393,7 @@ mod tests {
         job.snapshot.phase = "complete".into();
         job.snapshot.candidates = vec![Candidate {
             thumbnail_data: None,
+            site_icon_data: None,
             source_metadata: vec![],
             title: "Observed result".into(),
             creator: None,
@@ -3656,6 +3674,7 @@ mod tests {
     fn search_candidates_are_bounded_and_links_are_not_commands() {
         let good = Candidate {
             thumbnail_data: None,
+            site_icon_data: None,
             source_metadata: vec![],
             title: "원본 후보".into(),
             creator: None,
@@ -3692,6 +3711,7 @@ mod tests {
     fn missing_result_title_is_preserved_but_malformed_titles_and_empty_sources_are_rejected() {
         let good = Candidate {
             thumbnail_data: None,
+            site_icon_data: None,
             source_metadata: vec![],
             title: String::new(),
             creator: Some("Fixture Artist".into()),
@@ -3763,6 +3783,7 @@ mod tests {
         ] {
             let input = Candidate {
                 thumbnail_data: None,
+                site_icon_data: None,
                 source_metadata: vec![],
                 title: "후보".into(),
                 creator: None,

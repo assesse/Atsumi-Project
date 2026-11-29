@@ -20,7 +20,10 @@ use tauri::{
 
 const DEADLINE: Duration = Duration::from_secs(30);
 const HUMAN_DEADLINE: Duration = Duration::from_secs(10 * 60);
-const MAX_REPLY: usize = 2 * 1024 * 1024;
+const MAX_REPLY: usize = 8 * 1024 * 1024;
+const LENS_EXTRACT_LIMIT: usize = 48;
+const LENS_COLLECT_LIMIT: usize = 96;
+const REDIRECT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const ORIGINAL_TTL: Duration = Duration::from_secs(30 * 60);
 const INVALID: &str = "검색할 이미지나 장면을 확인하지 못했습니다.";
 const CANCELLED: &str = "검색이 취소되었습니다.";
@@ -1164,6 +1167,7 @@ where
         }
         visited.push(current.clone());
         let location = request(&current)?
+            .map(|value| value.trim().to_owned())
             .filter(|value| {
                 !value.is_empty()
                     && value.len() <= 2048
@@ -1192,10 +1196,36 @@ where
     }
     Ok(current)
 }
+fn build_redirect_client() -> Result<reqwest::blocking::Client, String> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::ACCEPT,
+        reqwest::header::HeaderValue::from_static(
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        ),
+    );
+    reqwest::blocking::Client::builder()
+        .user_agent(REDIRECT_USER_AGENT)
+        .default_headers(headers)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|_| REDIRECT_UNRESOLVED.into())
+}
 pub(super) fn resolve_result_url(value: &str, alive: &dyn Fn() -> bool) -> Result<String, String> {
     resolve_result_url_until(value, alive, Instant::now() + Duration::from_secs(8))
 }
 pub(super) fn resolve_result_url_until(
+    value: &str,
+    alive: &dyn Fn() -> bool,
+    deadline: Instant,
+) -> Result<String, String> {
+    let client = build_redirect_client()?;
+    resolve_result_url_with_client(&client, value, alive, deadline)
+}
+fn resolve_result_url_with_client(
+    client: &reqwest::blocking::Client,
     value: &str,
     alive: &dyn Fn() -> bool,
     deadline: Instant,
@@ -1210,7 +1240,7 @@ pub(super) fn resolve_result_url_until(
     }
     REDIRECT_RESOLVERS
         .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-            (count < 4).then_some(count + 1)
+            (count < 8).then_some(count + 1)
         })
         .map_err(|_| REDIRECT_UNRESOLVED.to_string())?;
     struct Permit;
@@ -1224,13 +1254,8 @@ pub(super) fn resolve_result_url_until(
     if Instant::now() >= deadline {
         return Err(REDIRECT_UNRESOLVED.into());
     }
-    let client = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|_| REDIRECT_UNRESOLVED)?;
     resolve_redirect_with(start, alive, |url| {
+        use std::io::Read;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(REDIRECT_UNRESOLVED.into());
@@ -1240,20 +1265,153 @@ pub(super) fn resolve_result_url_until(
             .timeout(remaining.min(Duration::from_secs(5)))
             .send()
             .map_err(|_| REDIRECT_UNRESOLVED)?;
-        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-            return Ok(None);
+        if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            let locations = response.headers().get_all(reqwest::header::LOCATION);
+            if locations.iter().count() != 1 {
+                return Ok(None);
+            }
+            return Ok(locations
+                .iter()
+                .next()
+                .and_then(|value| std::str::from_utf8(value.as_bytes()).ok())
+                .map(|value| value.trim().to_owned()));
         }
-        let locations = response.headers().get_all(reqwest::header::LOCATION);
-        if locations.iter().count() != 1 {
-            return Ok(None);
+        if response.status() == reqwest::StatusCode::OK
+            && response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/html"))
+        {
+            let mut bytes = Vec::new();
+            if response.take(64 * 1024).read_to_end(&mut bytes).is_ok() {
+                if let Ok(html) = std::str::from_utf8(&bytes) {
+                    return Ok(extract_html_redirect_url(html));
+                }
+            }
         }
-        Ok(locations
-            .iter()
-            .next()
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned))
+        Ok(None)
     })
     .map(|url| url.to_string())
+}
+fn extract_html_redirect_url(html: &str) -> Option<String> {
+    let lower_html = html.to_ascii_lowercase();
+    if lower_html.contains("recaptcha")
+        || lower_html.contains("unusual traffic")
+        || lower_html.contains("/sorry/")
+        || lower_html.contains("accounts.google.com")
+        || lower_html.contains("consent.google.com")
+        || lower_html.contains("before you continue to google")
+    {
+        return None;
+    }
+    let doc = dom_query::Document::from(html);
+    let mut meta_targets = Vec::new();
+    for node in doc.select("meta[http-equiv]").iter().take(16) {
+        if !node
+            .attr("http-equiv")
+            .is_some_and(|v| v.eq_ignore_ascii_case("refresh"))
+        {
+            continue;
+        }
+        let Some(content) = node.attr("content") else {
+            continue;
+        };
+        let lower = content.to_ascii_lowercase();
+        let Some(pos) = lower.find("url=") else {
+            continue;
+        };
+        let raw = content[pos + 4..]
+            .trim()
+            .trim_matches(['\'', '"'])
+            .trim();
+        if !raw.is_empty() && raw.len() <= 2048 {
+            meta_targets.push(raw.to_owned());
+        }
+    }
+    if !meta_targets.is_empty() {
+        return (meta_targets.len() == 1).then(|| meta_targets.remove(0));
+    }
+    // Google `/url` without session cookies frequently serves an HTTP 200
+    // "Redirect Notice" / "리디렉션 알림" document containing one `<a href>`
+    // (either `/goto?url=...&gsessionid=...` or the direct external destination).
+    let title = doc
+        .select("title")
+        .first()
+        .text()
+        .to_string()
+        .trim()
+        .to_ascii_lowercase();
+    let is_redirect_notice = title.contains("redirect notice") || title.contains("리디렉션 알림");
+    if is_redirect_notice || html.len() <= 16 * 1024 {
+        let mut anchor_targets: Vec<String> = Vec::new();
+        for node in doc.select("a[href]").iter().take(16) {
+            let Some(href) = node.attr("href") else {
+                continue;
+            };
+            let trimmed = href.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with('#')
+                || trimmed.len() > 2048
+                || trimmed.chars().any(|c| c.is_control() || c == '\\')
+            {
+                continue;
+            }
+            let allowed = trimmed.starts_with("/goto?")
+                || trimmed.starts_with("https://www.google.com/goto?")
+                || basic_url(trimmed).is_some_and(|parsed| {
+                    !parsed.host_str().is_some_and(|host| {
+                        host == "google.com" || host.ends_with(".google.com")
+                    })
+                });
+            if allowed && !anchor_targets.iter().any(|existing| existing == trimmed) {
+                anchor_targets.push(trimmed.to_owned());
+            }
+        }
+        if anchor_targets.len() == 1 {
+            return Some(anchor_targets.remove(0));
+        }
+    }
+    if html.len() <= 16 * 1024 {
+        let mut js_targets = Vec::new();
+        let mut rest = html;
+        while let Some(pos) = rest.find("location.replace(") {
+            let after = &rest[pos + "location.replace(".len()..];
+            let trimmed = after.trim_start();
+            let Some(quote) = trimmed.chars().next().filter(|c| *c == '"' || *c == '\'') else {
+                rest = after;
+                continue;
+            };
+            let content = &trimmed[1..];
+            let Some(end) = content.find(quote) else {
+                break;
+            };
+            let raw = content[..end].replace("\\/", "/");
+            if !raw.is_empty()
+                && raw.len() <= 2048
+                && (raw.starts_with("https://")
+                    || raw.starts_with("http://")
+                    || raw.starts_with("/goto?"))
+                && !js_targets.iter().any(|existing| existing == &raw)
+            {
+                js_targets.push(raw);
+            }
+            rest = &content[end + 1..];
+        }
+        if js_targets.len() == 1 {
+            return Some(js_targets.remove(0));
+        }
+    }
+    None
+}
+fn looks_like_x_candidate_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.ends_with(" / X")
+        || trimmed.ends_with(" · X")
+        || trimmed.contains(" on X:")
+        || trimmed.contains(" on X ")
+        || trimmed.starts_with("X ·")
+        || trimmed.contains("x.com/")
 }
 fn prepare_direct_links<F>(
     candidates: &mut [Candidate],
@@ -1264,18 +1422,30 @@ fn prepare_direct_links<F>(
 where
     F: Fn(&str, Instant) -> Result<String, String> + Sync,
 {
-    // At most four workers share one deadline. Resolve each observed wrapper
-    // once, regardless of how many candidates contain it. A failed/expired
-    // lookup keeps the retained original link usable instead of hiding results.
-    let jobs = candidates
-        .iter()
-        .flat_map(|candidate| &candidate.links)
-        .filter_map(|link| basic_url(&link.url))
-        .filter(google_result_redirect)
-        .map(|url| url.to_string())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
+    // At most six workers share one deadline. Resolve each observed wrapper
+    // once in priority order (likely non-X sources ahead of likely X reposts).
+    // A failed/expired lookup keeps the retained original link usable.
+    let mut seen = std::collections::HashSet::new();
+    let mut primary_jobs = Vec::new();
+    let mut deferred_x_jobs = Vec::new();
+    for candidate in candidates.iter() {
+        let defer = looks_like_x_candidate_title(&candidate.title);
+        for link in &candidate.links {
+            let Some(url) = basic_url(&link.url).filter(google_result_redirect) else {
+                continue;
+            };
+            let raw = url.to_string();
+            if seen.insert(raw.clone()) {
+                if defer {
+                    deferred_x_jobs.push(raw);
+                } else {
+                    primary_jobs.push(raw);
+                }
+            }
+        }
+    }
+    primary_jobs.extend(deferred_x_jobs);
+    let jobs = primary_jobs;
     let next = AtomicUsize::new(0);
     let destinations = Mutex::new(std::collections::BTreeMap::new());
     std::thread::scope(|scope| {
@@ -1621,6 +1791,16 @@ struct LensNavigation {
     exact_url: Option<String>,
     visual_url: Option<String>,
     all_url: Option<String>,
+    #[serde(default)]
+    products_url: Option<String>,
+    #[serde(default)]
+    nodes: Option<usize>,
+    #[serde(default)]
+    limited: Option<bool>,
+    #[serde(default)]
+    anchors: Option<usize>,
+    #[serde(default)]
+    headings: Option<usize>,
 }
 
 struct LensPlan {
@@ -1628,6 +1808,7 @@ struct LensPlan {
     sent: bool,
     visual: Option<Url>,
     all: Option<Url>,
+    products: Option<Url>,
     visited: Vec<Url>,
 }
 impl Default for LensPlan {
@@ -1637,6 +1818,7 @@ impl Default for LensPlan {
             sent: false,
             visual: None,
             all: None,
+            products: None,
             visited: vec![],
         }
     }
@@ -1672,11 +1854,17 @@ impl LensPlan {
         if let Some(url) = tab(&document.all_url) {
             self.all = Some(url);
         }
+        if let Some(url) = tab(&document.products_url) {
+            self.products = Some(url);
+        }
         if document.mode == "visual" {
             self.visual = Some(current.clone());
         }
         if document.mode == "all" {
             self.all = Some(current.clone());
+        }
+        if document.mode == "products" {
+            self.products = Some(current.clone());
         }
         let next = if document.mode != self.desired {
             if self.desired == "exact" && !self.sent {
@@ -1710,6 +1898,92 @@ impl LensPlan {
         self.sent = true;
         self.visited.push(url.clone());
         Ok(LensDecision::Navigate(url))
+    }
+
+    fn follow_up_visual(&mut self, current: &Url, has_all: bool) -> Option<Url> {
+        if self.desired != "exact" || self.visited.len() >= 3 {
+            return None;
+        }
+        let candidate = self
+            .visual
+            .clone()
+            .map(|url| ("visual", url))
+            .or_else(|| (!has_all).then(|| self.all.clone()).flatten().map(|url| ("all", url)))?;
+        let (desired, url) = candidate;
+        if url == *current || self.visited.contains(&url) {
+            return None;
+        }
+        self.desired = desired;
+        self.sent = true;
+        self.visited.push(url.clone());
+        Some(url)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LensTab {
+    Exact,
+    Visual,
+    Products,
+    All,
+}
+impl LensTab {
+    fn from_mode(mode: &str) -> Self {
+        match mode {
+            "exact" => Self::Exact,
+            "visual" => Self::Visual,
+            "products" => Self::Products,
+            _ => Self::All,
+        }
+    }
+    fn priority(self) -> u8 {
+        match self {
+            Self::Exact => 0,
+            Self::Products => 1,
+            Self::Visual => 2,
+            Self::All => 3,
+        }
+    }
+    fn label_ko(self) -> &'static str {
+        match self {
+            Self::Exact => "정확히 일치",
+            Self::Visual => "시각적 일치",
+            Self::Products => "제품",
+            Self::All => "전체 결과",
+        }
+    }
+}
+
+#[derive(Default)]
+struct LensCollector {
+    batches: Vec<(LensTab, Vec<RawCandidate>)>,
+}
+impl LensCollector {
+    fn record(&mut self, mode: &str, items: Vec<RawCandidate>) {
+        if items.is_empty() {
+            return;
+        }
+        let tab = LensTab::from_mode(mode);
+        if let Some(existing) = self.batches.iter_mut().find(|(kind, _)| *kind == tab) {
+            if items.len() > existing.1.len() {
+                existing.1 = items;
+            }
+        } else {
+            self.batches.push((tab, items));
+        }
+    }
+    fn is_empty(&self) -> bool {
+        self.batches.iter().all(|(_, items)| items.is_empty())
+    }
+    fn has_visual_results(&self) -> bool {
+        self.batches
+            .iter()
+            .any(|(tab, items)| matches!(tab, LensTab::Visual | LensTab::Products) && !items.is_empty())
+    }
+    fn has_all_results(&self) -> bool {
+        self.batches
+            .iter()
+            .any(|(tab, items)| *tab == LensTab::All && !items.is_empty())
     }
 }
 
@@ -1753,7 +2027,7 @@ struct Reply {
     #[serde(default)]
     lens: Option<LensNavigation>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawCandidate {
     title: String,
@@ -1762,10 +2036,12 @@ struct RawCandidate {
     links: Vec<RawLink>,
     #[serde(default, rename = "thumbnailSource")]
     thumbnail_source: Option<String>,
+    #[serde(default, rename = "iconSource")]
+    icon_source: Option<String>,
     #[serde(default, rename = "sourceMetadata")]
     source_metadata: Vec<SearchMetadata>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawLink {
     label: String,
@@ -1852,6 +2128,219 @@ fn thumbnail_pixels(bytes: &[u8]) -> Option<String> {
     (bytes.len() <= 256 * 1024)
         .then(|| format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)))
 }
+fn favicon_url(value: &str) -> Option<Url> {
+    let url = basic_url(value)?;
+    if url.scheme() != "https" || url.port().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    let host = url.host_str()?;
+    let gstatic_favicon = (host
+        .strip_prefix("t")
+        .and_then(|v| v.strip_suffix(".gstatic.com"))
+        .is_some_and(|v| v.len() == 1 && v.as_bytes()[0].is_ascii_digit())
+        || host
+            .strip_prefix("encrypted-tbn")
+            .and_then(|v| v.strip_suffix(".gstatic.com"))
+            .is_some_and(|v| v.len() == 1 && v.as_bytes()[0].is_ascii_digit()))
+        && url.path() == "/faviconV2";
+    gstatic_favicon.then_some(url)
+}
+fn favicon_pixels(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > 256 * 1024 {
+        return None;
+    }
+    let format = image::guess_format(bytes).ok()?;
+    if !matches!(
+        format,
+        image::ImageFormat::Png
+            | image::ImageFormat::Jpeg
+            | image::ImageFormat::WebP
+            | image::ImageFormat::Ico
+            | image::ImageFormat::Gif
+    ) {
+        return None;
+    }
+    let (width, height) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .ok()?;
+    if width == 0
+        || height == 0
+        || width > 512
+        || height > 512
+        || u64::from(width) * u64::from(height) > 262_144
+    {
+        return None;
+    }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(512);
+    limits.max_image_height = Some(512);
+    limits.max_alloc = Some(4 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?;
+    let rgba = if width > 32 || height > 32 {
+        decoded.thumbnail(32, 32).to_rgba8()
+    } else {
+        decoded.to_rgba8()
+    };
+    let mut out = Vec::new();
+    use image::ImageEncoder;
+    image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(
+            rgba.as_raw(),
+            rgba.width(),
+            rgba.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .ok()?;
+    (out.len() <= 16 * 1024).then(|| format!("data:image/png;base64,{}", STANDARD.encode(out)))
+}
+fn decode_inline_favicon(source: &str) -> Option<String> {
+    if source.len() > 32 * 1024 {
+        return None;
+    }
+    let (mime, payload) = source.split_once(";base64,")?;
+    if !matches!(
+        mime,
+        "data:image/png"
+            | "data:image/jpeg"
+            | "data:image/webp"
+            | "data:image/x-icon"
+            | "data:image/vnd.microsoft.icon"
+    ) {
+        return None;
+    }
+    STANDARD
+        .decode(payload)
+        .ok()
+        .and_then(|bytes| favicon_pixels(&bytes))
+}
+fn attach_site_icons(
+    output: &mut [Candidate],
+    icon_sources: &[Option<String>],
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<(), String> {
+    use std::io::Read;
+    if output.is_empty() {
+        return Ok(());
+    }
+    let stop = deadline.min(Instant::now() + Duration::from_millis(2500));
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .user_agent(REDIRECT_USER_AGENT)
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false)
+        .connect_timeout(Duration::from_millis(700))
+        .build()
+    else {
+        return Ok(());
+    };
+    let mut keys: Vec<Option<String>> = vec![None; output.len()];
+    let mut fetch_targets: Vec<(String, Url)> = Vec::new();
+    let mut seen_keys = std::collections::HashSet::new();
+    for (index, candidate) in output.iter_mut().enumerate() {
+        let observed = icon_sources.get(index).and_then(|v| v.as_deref());
+        if let Some(inline) = observed.and_then(decode_inline_favicon) {
+            candidate.site_icon_data = Some(inline);
+            continue;
+        }
+        if let Some(url) = observed.and_then(favicon_url) {
+            let key = url.to_string();
+            keys[index] = Some(key.clone());
+            if seen_keys.insert(key.clone()) {
+                fetch_targets.push((key, url));
+            }
+            continue;
+        }
+        let Some(host) = candidate
+            .links
+            .first()
+            .and_then(|l| basic_url(&l.url))
+            .filter(|u| {
+                !google_result_redirect(u)
+                    && !u
+                        .host_str()
+                        .is_some_and(|h| h == "google.com" || h.ends_with(".google.com"))
+            })
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        else {
+            continue;
+        };
+        let mut fallback = Url::parse("https://t0.gstatic.com/faviconV2").ok();
+        if let Some(ref mut u) = fallback {
+            u.query_pairs_mut()
+                .append_pair("client", "SOCIAL")
+                .append_pair("type", "FAVICON")
+                .append_pair("fallback_opts", "TYPE,SIZE,URL")
+                .append_pair("url", &format!("https://{host}"))
+                .append_pair("size", "32");
+        }
+        if let Some(url) = fallback {
+            let key = format!("host:{host}");
+            keys[index] = Some(key.clone());
+            if seen_keys.insert(key.clone()) {
+                fetch_targets.push((key, url));
+            }
+        }
+    }
+    if fetch_targets.is_empty() {
+        return Ok(());
+    }
+    let next = AtomicUsize::new(0);
+    let results: Mutex<std::collections::HashMap<String, String>> =
+        Mutex::new(std::collections::HashMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..fetch_targets.len().min(4) {
+            scope.spawn(|| {
+                while !cancel.load(Ordering::Acquire) {
+                    let remaining = stop.saturating_duration_since(Instant::now());
+                    if remaining < Duration::from_millis(100) {
+                        break;
+                    }
+                    let Some((key, url)) = fetch_targets.get(next.fetch_add(1, Ordering::AcqRel))
+                    else {
+                        break;
+                    };
+                    let Ok(response) = client
+                        .get(url.clone())
+                        .timeout(remaining.min(Duration::from_millis(1200)))
+                        .header(
+                            reqwest::header::ACCEPT,
+                            "image/png,image/jpeg,image/webp,image/x-icon,image/*;q=0.8",
+                        )
+                        .send()
+                    else {
+                        continue;
+                    };
+                    if response.status() != reqwest::StatusCode::OK || response.url() != url {
+                        continue;
+                    }
+                    let mut bytes = Vec::new();
+                    if response.take(256 * 1024 + 1).read_to_end(&mut bytes).is_ok() {
+                        if let Some(data) = favicon_pixels(&bytes) {
+                            results
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .insert(key.clone(), data);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    if cancel.load(Ordering::Acquire) {
+        return Err(CANCELLED.into());
+    }
+    let map = results.into_inner().unwrap_or_else(|p| p.into_inner());
+    for (candidate, key) in output.iter_mut().zip(keys) {
+        if candidate.site_icon_data.is_none() {
+            if let Some(data) = key.and_then(|k| map.get(&k).cloned()) {
+                candidate.site_icon_data = Some(data);
+            }
+        }
+    }
+    Ok(())
+}
 fn projected_candidates(
     values: Vec<RawCandidate>,
     service: Provider,
@@ -1859,22 +2348,329 @@ fn projected_candidates(
     deadline: Instant,
     probe_job: Option<&str>,
 ) -> Result<Vec<Candidate>, String> {
-    use std::io::Read;
     let sources = values
         .iter()
         .map(|v| v.thumbnail_source.clone())
+        .collect::<Vec<_>>();
+    let icon_sources = values
+        .iter()
+        .map(|v| v.icon_source.clone())
         .collect::<Vec<_>>();
     let mut output = candidates(values)?;
     if service == Provider::Lens {
         prepare_direct_links(
             &mut output,
             cancel,
-            deadline.min(Instant::now() + Duration::from_secs(3)),
+            deadline.min(Instant::now() + Duration::from_secs(5)),
             |value, stop| {
                 resolve_result_url_until(value, &|| !cancel.load(Ordering::Acquire), stop)
             },
         )?;
     }
+    attach_thumbnails(&mut output, &sources, service, cancel, deadline, probe_job)?;
+    if probe_job.is_none() {
+        attach_site_icons(&mut output, &icon_sources, cancel, deadline)?;
+    }
+    Ok(output)
+}
+
+struct RankedLensItem {
+    tab: LensTab,
+    order: usize,
+    candidate: Candidate,
+    thumbnail_source: Option<String>,
+    icon_source: Option<String>,
+}
+
+fn lens_base_role_key(item: &RankedLensItem) -> (u8, u8, u8, usize) {
+    let url = item
+        .candidate
+        .links
+        .first()
+        .and_then(|link| basic_url(&link.url));
+    let (role_tier, in_app_rank) = match url.as_ref() {
+        Some(url) if google_result_redirect(url) => (5, 1),
+        Some(url) if super::source_sites::is_x_host(url) => (6, 1),
+        Some(url) => {
+            let info = super::source_sites::classify_url(url);
+            (
+                match info.role {
+                    super::source_sites::SiteRole::Viewer => 0,
+                    super::source_sites::SiteRole::Store => 1,
+                    super::source_sites::SiteRole::Reference => 2,
+                    super::source_sites::SiteRole::Other => 3,
+                    super::source_sites::SiteRole::Social => 4,
+                },
+                if info.in_app { 0 } else { 1 },
+            )
+        }
+        None => (5, 1),
+    };
+    (role_tier, in_app_rank, item.tab.priority(), item.order)
+}
+
+fn lens_item_is_x(item: &RankedLensItem) -> bool {
+    item.candidate
+        .links
+        .first()
+        .and_then(|link| basic_url(&link.url))
+        .is_some_and(|url| super::source_sites::is_x_host(&url))
+}
+
+fn lens_item_host(item: &RankedLensItem) -> String {
+    item.candidate
+        .links
+        .first()
+        .and_then(|link| basic_url(&link.url))
+        .map(|url| super::source_sites::normalized_site_host(&url))
+        .unwrap_or_default()
+}
+
+fn merge_and_rank_lens_candidates<F>(
+    batches: Vec<(LensTab, Vec<RawCandidate>)>,
+    cancel: &AtomicBool,
+    deadline: Instant,
+    resolve: F,
+) -> Result<(Vec<Candidate>, Vec<Option<String>>, Vec<Option<String>>), String>
+where
+    F: Fn(&str, Instant) -> Result<String, String> + Sync,
+{
+    let mut ordered_batches = batches;
+    ordered_batches.sort_by_key(|(tab, _)| tab.priority());
+    let mut seen_raw = std::collections::HashSet::new();
+    let mut tabs = Vec::new();
+    let mut raw_pool = Vec::new();
+    for (tab, batch) in ordered_batches {
+        let validated = validate_raw_candidates(batch, LENS_EXTRACT_LIMIT)?;
+        for (candidate, thumb, icon) in validated {
+            if raw_pool.len() >= LENS_COLLECT_LIMIT {
+                break;
+            }
+            let Some(first_url) = candidate.links.first().map(|l| l.url.clone()) else {
+                continue;
+            };
+            if seen_raw.insert(first_url) {
+                tabs.push((tab, thumb, icon));
+                raw_pool.push(candidate);
+            }
+        }
+    }
+    if raw_pool.is_empty() {
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
+    }
+    prepare_direct_links(
+        &mut raw_pool,
+        cancel,
+        deadline.min(Instant::now() + Duration::from_secs(7)),
+        resolve,
+    )?;
+    let mut deduped: Vec<RankedLensItem> = Vec::new();
+    let mut key_to_index: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for (order, (candidate, (tab, thumb, icon))) in raw_pool.into_iter().zip(tabs).enumerate() {
+        let dedup_key = candidate
+            .links
+            .first()
+            .and_then(|l| basic_url(&l.url))
+            .map(|u| super::source_sites::canonical_dedup_key(&u))
+            .unwrap_or_else(|| {
+                candidate
+                    .links
+                    .first()
+                    .map(|l| l.url.clone())
+                    .unwrap_or_default()
+            });
+        if let Some(&existing_index) = key_to_index.get(&dedup_key) {
+            let existing = &mut deduped[existing_index];
+            if tab.priority() < existing.tab.priority() {
+                existing.tab = tab;
+            }
+            if existing.thumbnail_source.is_none() && thumb.is_some() {
+                existing.thumbnail_source = thumb;
+            }
+            if existing.icon_source.is_none() && icon.is_some() {
+                existing.icon_source = icon;
+            }
+            if existing.candidate.title.is_empty() && !candidate.title.is_empty() {
+                existing.candidate.title = candidate.title;
+            }
+            continue;
+        }
+        key_to_index.insert(dedup_key, deduped.len());
+        deduped.push(RankedLensItem {
+            tab,
+            order,
+            candidate,
+            thumbnail_source: thumb,
+            icon_source: icon,
+        });
+    }
+    // Sort by base priority first so domain-diversity picks the strongest
+    // candidate from each unique direct-view/store site before duplicates.
+    deduped.sort_by_key(lens_base_role_key);
+    let mut host_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut scored: Vec<(u8, u8, u8, u8, usize, RankedLensItem)> =
+        Vec::with_capacity(deduped.len());
+    for item in deduped {
+        let (role_tier, in_app_rank, tab_prio, order) = lens_base_role_key(&item);
+        let host = lens_item_host(&item);
+        let occ = if host.is_empty() {
+            0
+        } else {
+            let entry = host_counts.entry(host).or_insert(0);
+            let current = *entry;
+            *entry += 1;
+            current
+        };
+        // Spread unique direct-view & store sites ahead of duplicate hits from
+        // the same domain, while keeping all direct/store items above others.
+        let group_tier = match role_tier {
+            0 | 1 if occ == 0 => 0,
+            0 | 1 => 1,
+            2 => 2,
+            3 => 3,
+            4 => 4,
+            5 => 5,
+            _ => 6,
+        };
+        let sub_tier = if role_tier <= 1 {
+            role_tier
+        } else {
+            occ.min(255) as u8
+        };
+        scored.push((group_tier, sub_tier, in_app_rank, tab_prio, order, item));
+    }
+    scored.sort_by_key(|(g, s, app, tab, ord, _)| (*g, *s, *app, *tab, *ord));
+    let has_non_x = scored.iter().any(|(_, _, _, _, _, item)| !lens_item_is_x(item));
+    let mut x_kept = 0usize;
+    let mut selected: Vec<RankedLensItem> = Vec::with_capacity(10);
+    for (_, _, _, _, _, item) in scored {
+        if selected.len() >= 10 {
+            break;
+        }
+        if has_non_x && lens_item_is_x(&item) {
+            if x_kept >= 2 {
+                continue;
+            }
+            x_kept += 1;
+        }
+        selected.push(item);
+    }
+    let mut output = Vec::with_capacity(selected.len());
+    let mut sources = Vec::with_capacity(selected.len());
+    let mut icons = Vec::with_capacity(selected.len());
+    for mut item in selected {
+        if item.candidate.source_metadata.len() < 10
+            && !item
+                .candidate
+                .source_metadata
+                .iter()
+                .any(|m| m.label == "검색 탭")
+        {
+            item.candidate.source_metadata.push(SearchMetadata {
+                label: "검색 탭".into(),
+                value: item.tab.label_ko().into(),
+            });
+        }
+        output.push(item.candidate);
+        sources.push(item.thumbnail_source);
+        icons.push(item.icon_source);
+    }
+    Ok((output, sources, icons))
+}
+
+fn projected_lens_candidates(
+    batches: Vec<(LensTab, Vec<RawCandidate>)>,
+    cancel: &AtomicBool,
+    deadline: Instant,
+    probe_job: Option<&str>,
+) -> Result<Vec<Candidate>, String> {
+    let batch_count = batches.len();
+    let raw_count: usize = batches.iter().map(|(_, items)| items.len()).sum();
+    let resolve_client = build_redirect_client().ok();
+    let resolve_deadline = deadline.min(Instant::now() + Duration::from_secs(7));
+    let resolved_urls = AtomicUsize::new(0);
+    let failed_urls = AtomicUsize::new(0);
+    let (mut output, sources, icon_sources) =
+        merge_and_rank_lens_candidates(batches, cancel, resolve_deadline, |value, stop| {
+            let outcome = if let Some(client) = &resolve_client {
+                resolve_result_url_with_client(
+                    client,
+                    value,
+                    &|| !cancel.load(Ordering::Acquire),
+                    stop,
+                )
+            } else {
+                resolve_result_url_until(value, &|| !cancel.load(Ordering::Acquire), stop)
+            };
+            if outcome.is_ok() {
+                resolved_urls.fetch_add(1, Ordering::Relaxed);
+            } else {
+                failed_urls.fetch_add(1, Ordering::Relaxed);
+            }
+            outcome
+        })?;
+    let mut store_count = 0usize;
+    let mut viewer_count = 0usize;
+    let mut x_count = 0usize;
+    let mut unresolved_count = 0usize;
+    for candidate in &output {
+        if let Some(url) = candidate.links.first().and_then(|l| basic_url(&l.url)) {
+            if google_result_redirect(&url) {
+                unresolved_count += 1;
+            } else if super::source_sites::is_x_host(&url) {
+                x_count += 1;
+            } else {
+                match super::source_sites::classify_url(&url).role {
+                    super::source_sites::SiteRole::Store => store_count += 1,
+                    super::source_sites::SiteRole::Viewer => viewer_count += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    attach_thumbnails(
+        &mut output,
+        &sources,
+        Provider::Lens,
+        cancel,
+        deadline,
+        probe_job,
+    )?;
+    if probe_job.is_none() {
+        attach_site_icons(&mut output, &icon_sources, cancel, deadline)?;
+    }
+    let icon_count = output
+        .iter()
+        .filter(|candidate| candidate.site_icon_data.is_some())
+        .count();
+    tracing::info!(
+        diag_stage = "lens_finalized",
+        batch_count,
+        raw_count,
+        resolved_urls = resolved_urls.load(Ordering::Relaxed),
+        failed_urls = failed_urls.load(Ordering::Relaxed),
+        final_count = output.len(),
+        viewer_count,
+        store_count,
+        x_count,
+        unresolved_count,
+        icon_count,
+        "google lens candidates merged and ranked"
+    );
+    Ok(output)
+}
+
+fn attach_thumbnails(
+    output: &mut [Candidate],
+    sources: &[Option<String>],
+    service: Provider,
+    cancel: &AtomicBool,
+    deadline: Instant,
+    probe_job: Option<&str>,
+) -> Result<(), String> {
+    use std::io::Read;
     let stop = deadline.min(Instant::now() + Duration::from_secs(4));
     // Only exact already-rendered provider CDN thumbnails, with no account jar,
     // authorization, referrer or redirects. Missing previews do not erase results.
@@ -1884,7 +2680,7 @@ fn projected_candidates(
         .connect_timeout(Duration::from_millis(700))
         .build()
     else {
-        return Ok(output);
+        return Ok(());
     };
     for (index, (candidate, source)) in output.iter_mut().zip(sources).enumerate() {
         if cancel.load(Ordering::Acquire) {
@@ -2025,10 +2821,13 @@ fn projected_candidates(
     if cancel.load(Ordering::Acquire) {
         return Err(CANCELLED.into());
     }
-    Ok(output)
+    Ok(())
 }
-fn candidates(values: Vec<RawCandidate>) -> Result<Vec<Candidate>, String> {
-    if values.len() > 10 {
+fn validate_raw_candidates(
+    values: Vec<RawCandidate>,
+    max: usize,
+) -> Result<Vec<(Candidate, Option<String>, Option<String>)>, String> {
+    if values.len() > max {
         return Err(UNKNOWN.into());
     }
     values
@@ -2050,6 +2849,10 @@ fn candidates(values: Vec<RawCandidate>) -> Result<Vec<Candidate>, String> {
                     .thumbnail_source
                     .as_ref()
                     .is_some_and(|v| v.len() > 128 * 1024)
+                || value
+                    .icon_source
+                    .as_ref()
+                    .is_some_and(|v| v.len() > 32 * 1024)
             {
                 return Err(UNKNOWN.into());
             }
@@ -2070,16 +2873,27 @@ fn candidates(values: Vec<RawCandidate>) -> Result<Vec<Candidate>, String> {
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            Ok(Candidate {
-                title: value.title,
-                creator: value.creator,
-                similarity: value.similarity,
-                links,
-                thumbnail_data: None,
-                source_metadata: value.source_metadata,
-            })
+            Ok((
+                Candidate {
+                    title: value.title,
+                    creator: value.creator,
+                    similarity: value.similarity,
+                    links,
+                    thumbnail_data: None,
+                    site_icon_data: None,
+                    source_metadata: value.source_metadata,
+                },
+                value.thumbnail_source,
+                value.icon_source,
+            ))
         })
         .collect()
+}
+fn candidates(values: Vec<RawCandidate>) -> Result<Vec<Candidate>, String> {
+    Ok(validate_raw_candidates(values, 10)?
+        .into_iter()
+        .map(|(candidate, _, _)| candidate)
+        .collect())
 }
 
 fn state_error(state: &str) -> &'static str {
@@ -2412,7 +3226,19 @@ fn run_inner(
         )?;
         trace.phase("submitted_once");
         let nonce = uuid::Uuid::new_v4().to_string();
-        let config = json!({"nonce":nonce,"provider":service.name(),"probe":evidence.is_some(),"preferExact":service==Provider::Lens,"lensVerified":LENS_LAYOUT_VERIFIED,"saucenaoVerified":SAUCENAO_LAYOUT_VERIFIED});
+        let config = json!({
+            "nonce": nonce,
+            "provider": service.name(),
+            "probe": evidence.is_some(),
+            "preferExact": service == Provider::Lens,
+            "lensVerified": LENS_LAYOUT_VERIFIED,
+            "saucenaoVerified": SAUCENAO_LAYOUT_VERIFIED,
+            "maxLensCandidates": if service == Provider::Lens { LENS_EXTRACT_LIMIT } else { 10 },
+            "maxNodes": if service == Provider::Lens { 30000 } else { 6000 },
+            "maxTimeMs": if service == Provider::Lens { 600 } else { 150 },
+            "maxText": if service == Provider::Lens { 131072 } else { 32768 },
+            "allowVisualCards": service == Provider::Lens && evidence.is_none()
+        });
         let mut extractor = include_str!("x_media_search_extract.js").to_owned();
         #[cfg(debug_assertions)]
         if evidence.is_some()
@@ -2448,6 +3274,8 @@ fn run_inner(
         let mut document_observed = false;
         let mut reply_observed = false;
         let mut lens_plan = LensPlan::default();
+        let mut lens_collector = LensCollector::default();
+        let mut initial_broad_seen_at: Option<Instant> = None;
         loop {
             check(&cancel, deadline)?;
             if let Some(error) = *blocked.lock().unwrap_or_else(|p| p.into_inner()) {
@@ -2545,7 +3373,41 @@ fn run_inner(
             if extractor_exception {
                 return Err(UNKNOWN.into());
             }
+            let lens_mode = reply
+                .lens
+                .as_ref()
+                .map(|v| v.mode.clone())
+                .unwrap_or_else(|| lens_plan.desired.to_owned());
             if service == Provider::Lens {
+                if let Some(nav) = reply.lens.as_ref() {
+                    tracing::info!(
+                        diag_stage = "lens_tab_observed",
+                        mode = nav.mode.as_str(),
+                        state = reply.state.as_str(),
+                        candidates = reply.candidates.len(),
+                        nodes = nav.nodes.unwrap_or(0),
+                        limited = nav.limited.unwrap_or(false),
+                        anchors = nav.anchors.unwrap_or(0),
+                        headings = nav.headings.unwrap_or(0),
+                        "google lens document snapshot"
+                    );
+                }
+                if reply.state == "complete" && !reply.candidates.is_empty() {
+                    // Retain already-rendered candidates from the initial All/Visual tab
+                    // before switching tabs so retail/viewer matches are never discarded.
+                    lens_collector.record(&lens_mode, reply.candidates.clone());
+                } else if !lens_plan.sent
+                    && matches!(lens_mode.as_str(), "all" | "visual")
+                    && !matches!(reply.state.as_str(), "challenge" | "consent" | "quota" | "empty")
+                {
+                    let started = *initial_broad_seen_at.get_or_insert_with(Instant::now);
+                    if started.elapsed() < Duration::from_millis(1500)
+                        && deadline.saturating_duration_since(Instant::now()) > Duration::from_secs(10)
+                    {
+                        std::thread::sleep(Duration::from_millis(250));
+                        continue;
+                    }
+                }
                 match lens_plan.observe(reply.lens.as_ref(), &before, &reply.state)? {
                     LensDecision::Navigate(url) => {
                         navigate_results_tab(
@@ -2559,6 +3421,18 @@ fn run_inner(
                     }
                     LensDecision::Wait => {
                         last_unknown = true;
+                        if !lens_collector.is_empty()
+                            && deadline.saturating_duration_since(Instant::now())
+                                < Duration::from_secs(6)
+                        {
+                            return projected_lens_candidates(
+                                std::mem::take(&mut lens_collector.batches),
+                                &cancel,
+                                deadline,
+                                thumbnail_probe.as_deref(),
+                            )
+                            .map(Results::from);
+                        }
                         std::thread::sleep(Duration::from_millis(250));
                         continue;
                     }
@@ -2576,6 +3450,33 @@ fn run_inner(
             }
             match reply.state.as_str() {
                 "complete" if !reply.candidates.is_empty() => {
+                    if service == Provider::Lens {
+                        lens_collector.record(&lens_mode, reply.candidates);
+                        if !lens_collector.has_visual_results()
+                            && deadline.saturating_duration_since(Instant::now())
+                                >= Duration::from_secs(7)
+                        {
+                            if let Some(url) = lens_plan
+                                .follow_up_visual(&before, lens_collector.has_all_results())
+                            {
+                                navigate_results_tab(
+                                    &app,
+                                    &label,
+                                    url,
+                                    &cancel,
+                                    deadline.min(Instant::now() + Duration::from_secs(2)),
+                                )?;
+                                continue;
+                            }
+                        }
+                        return projected_lens_candidates(
+                            std::mem::take(&mut lens_collector.batches),
+                            &cancel,
+                            deadline,
+                            thumbnail_probe.as_deref(),
+                        )
+                        .map(Results::from);
+                    }
                     return projected_candidates(
                         reply.candidates,
                         service,
@@ -2583,9 +3484,20 @@ fn run_inner(
                         deadline,
                         thumbnail_probe.as_deref(),
                     )
-                    .map(Results::from)
+                    .map(Results::from);
                 }
-                "empty" if reply.candidates.is_empty() => return Ok(Vec::new().into()),
+                "empty" if reply.candidates.is_empty() => {
+                    if service == Provider::Lens && !lens_collector.is_empty() {
+                        return projected_lens_candidates(
+                            std::mem::take(&mut lens_collector.batches),
+                            &cancel,
+                            deadline,
+                            thumbnail_probe.as_deref(),
+                        )
+                        .map(Results::from);
+                    }
+                    return Ok(Vec::new().into());
+                }
                 "lowSimilarityHidden"
                     if service == Provider::Saucenao && reply.candidates.is_empty() =>
                 {
@@ -2642,7 +3554,22 @@ fn run_inner(
                 }
                 state => return Err(state_error(state).into()),
             }
-            if deadline.saturating_duration_since(Instant::now()) < Duration::from_millis(300) {
+            if deadline.saturating_duration_since(Instant::now())
+                < if service == Provider::Lens && !lens_collector.is_empty() {
+                    Duration::from_secs(4)
+                } else {
+                    Duration::from_millis(300)
+                }
+            {
+                if service == Provider::Lens && !lens_collector.is_empty() {
+                    return projected_lens_candidates(
+                        std::mem::take(&mut lens_collector.batches),
+                        &cancel,
+                        deadline,
+                        thumbnail_probe.as_deref(),
+                    )
+                    .map(Results::from);
+                }
                 return Err(if last_unknown { UNKNOWN } else { TIMEOUT }.into());
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -2799,6 +3726,11 @@ mod tests {
             exact_url: Some("https://www.google.com/search?fixture=exact".into()),
             visual_url: Some("https://www.google.com/search?fixture=visual".into()),
             all_url: Some("https://www.google.com/search?fixture=all".into()),
+            products_url: None,
+            nodes: None,
+            limited: None,
+            anchors: None,
+            headings: None,
         }
     }
     #[test]
@@ -2945,6 +3877,7 @@ mod tests {
                 url: url.into(),
             }],
             thumbnail_data: None,
+            site_icon_data: None,
             source_metadata: vec![],
         }
     }
@@ -3337,6 +4270,7 @@ mod tests {
         let make = |url: &str| RawCandidate {
             title: "Observed title".into(),
             thumbnail_source: None,
+            icon_source: None,
             source_metadata: Vec::new(),
             creator: None,
             similarity: None,
@@ -3369,6 +4303,7 @@ mod tests {
         let make = || RawCandidate {
             title: String::new(),
             thumbnail_source: None,
+            icon_source: None,
             source_metadata: Vec::new(),
             creator: Some("Fixture Artist".into()),
             similarity: Some(91.25),
@@ -3525,5 +4460,198 @@ mod tests {
         assert!(!implementation.contains("view.eval_with_callback"));
         assert!(implementation.contains("read_url("));
         assert!(implementation.contains("evaluate("));
+    }
+    #[test]
+    fn lens_multi_tab_merge_prioritizes_direct_viewers_and_stores_with_diversity_and_demotes_x() {
+        let raw = |title: &str, url: &str| RawCandidate {
+            title: title.into(),
+            creator: None,
+            similarity: None,
+            links: vec![RawLink {
+                label: "www.google.com".into(),
+                url: url.into(),
+            }],
+            thumbnail_source: None,
+            icon_source: None,
+            source_metadata: vec![],
+        };
+        let exact_batch = vec![
+            raw("X repost 1 / X", "https://www.google.com/goto?url=x1"),
+            raw("X repost 2 / X", "https://www.google.com/goto?url=x2"),
+            raw("X repost 3 / X", "https://www.google.com/goto?url=x3"),
+            raw("Pinterest pin", "https://www.google.com/goto?url=pin1"),
+            raw("Pixiv artwork", "https://www.google.com/goto?url=pixiv1"),
+            raw("Unresolved link", "https://www.google.com/goto?url=broken1"),
+        ];
+        let visual_batch = vec![
+            raw("X repost duplicate", "https://www.google.com/goto?url=x1_dup"),
+            raw("HentaiPaw gallery 1", "https://www.google.com/goto?url=paw1"),
+            raw("HentaiPaw gallery 2", "https://www.google.com/goto?url=paw2"),
+            raw("DLsite work page", "https://www.google.com/goto?url=dlsite1"),
+            raw("Hitomi gallery", "https://www.google.com/goto?url=hitomi1"),
+            raw("VNDB entry", "https://www.google.com/goto?url=vndb1"),
+            raw("Generic blog", "https://www.google.com/goto?url=blog1"),
+        ];
+        let cancel = AtomicBool::new(false);
+        let (ranked, _, _) = merge_and_rank_lens_candidates(
+            vec![
+                (LensTab::Visual, visual_batch),
+                (LensTab::Exact, exact_batch),
+            ],
+            &cancel,
+            Instant::now() + Duration::from_secs(2),
+            |source, _| match source {
+                "https://www.google.com/goto?url=x1" => {
+                    Ok("https://x.com/reposter/status/12345".into())
+                }
+                "https://www.google.com/goto?url=x1_dup" => {
+                    Ok("https://twitter.com/reposter/status/12345/?s=20".into())
+                }
+                "https://www.google.com/goto?url=x2" => {
+                    Ok("https://x.com/reposter2/status/54321".into())
+                }
+                "https://www.google.com/goto?url=x3" => {
+                    Ok("https://x.com/reposter3/status/99999".into())
+                }
+                "https://www.google.com/goto?url=pin1" => {
+                    Ok("https://www.pinterest.com/pin/621004236103700020/".into())
+                }
+                "https://www.google.com/goto?url=pixiv1" => {
+                    Ok("https://www.pixiv.net/artworks/151270214".into())
+                }
+                "https://www.google.com/goto?url=paw1" => {
+                    Ok("https://hentaipaw.com/articles/111111".into())
+                }
+                "https://www.google.com/goto?url=paw2" => {
+                    Ok("https://hentaipaw.com/articles/222222".into())
+                }
+                "https://www.google.com/goto?url=dlsite1" => {
+                    Ok("https://www.dlsite.com/maniax/work/=/product_id/RJ01234567.html".into())
+                }
+                "https://www.google.com/goto?url=hitomi1" => {
+                    Ok("https://hitomi.la/galleries/424242.html".into())
+                }
+                "https://www.google.com/goto?url=vndb1" => Ok("https://vndb.org/v12345".into()),
+                "https://www.google.com/goto?url=blog1" => {
+                    Ok("https://example.org/blog/post".into())
+                }
+                _ => Err(REDIRECT_UNRESOLVED.into()),
+            },
+        )
+        .unwrap();
+        let urls = ranked
+            .iter()
+            .map(|c| c.links[0].url.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(urls.len(), 10);
+        // Primary unique direct viewers first (in-app Pixiv & Hitomi, then HentaiPaw)
+        assert_eq!(urls[0], "https://www.pixiv.net/artworks/151270214");
+        assert_eq!(urls[1], "https://hitomi.la/galleries/424242.html");
+        assert_eq!(urls[2], "https://hentaipaw.com/articles/111111");
+        // Unique retail store right alongside direct viewers, before 2nd HentaiPaw duplicate
+        assert_eq!(
+            urls[3],
+            "https://www.dlsite.com/maniax/work/=/product_id/RJ01234567.html"
+        );
+        assert_eq!(urls[4], "https://hentaipaw.com/articles/222222");
+        // Reference -> Other web -> Non-X social -> Unresolved redirect -> X dead last
+        assert_eq!(urls[5], "https://vndb.org/v12345");
+        assert_eq!(urls[6], "https://example.org/blog/post");
+        assert_eq!(urls[7], "https://www.pinterest.com/pin/621004236103700020/");
+        assert_eq!(urls[8], "https://www.google.com/goto?url=broken1");
+        assert!(urls[9].starts_with("https://x.com/"));
+        // Tab provenance preserved truthfully
+        assert!(ranked[0]
+            .source_metadata
+            .iter()
+            .any(|m| m.label == "검색 탭" && m.value == "정확히 일치"));
+        assert!(ranked[3]
+            .source_metadata
+            .iter()
+            .any(|m| m.label == "검색 탭" && m.value == "시각적 일치"));
+    }
+    #[test]
+    fn html_redirect_extractor_handles_meta_refresh_google_notice_and_js_replace_safely() {
+        assert_eq!(
+            extract_html_redirect_url(
+                r#"<html><head><meta http-equiv="refresh" content="0;url=https://www.dlsite.com/maniax/work/=/product_id/RJ123456.html"></head></html>"#
+            )
+            .as_deref(),
+            Some("https://www.dlsite.com/maniax/work/=/product_id/RJ123456.html")
+        );
+        // Real Google `/url` Korean Redirect Notice shape
+        assert_eq!(
+            extract_html_redirect_url(
+                r##"<html lang="ko"><head><title>리디렉션 알림</title></head><body><div>이전 페이지에서 사용자를 <a href="/goto?url=CAESopaque&amp;gsessionid=abc">https://example.org/</a> 주소로 보내려고 합니다.<a href="#">이전 페이지로 돌아가세요</a></div></body></html>"##
+            )
+            .as_deref(),
+            Some("/goto?url=CAESopaque&gsessionid=abc")
+        );
+        assert_eq!(
+            extract_html_redirect_url(
+                r#"<html><head><title>Redirect Notice</title></head><body><script>window.location.replace("https:\/\/hentaipaw.com\/articles\/12345");</script></body></html>"#
+            )
+            .as_deref(),
+            Some("https://hentaipaw.com/articles/12345")
+        );
+        // Reject ambiguous multi-target, plain pages, and challenge/login pages
+        assert!(extract_html_redirect_url(
+            r#"<meta http-equiv="refresh" content="0;url=https://a.example"><meta http-equiv="refresh" content="0;url=https://b.example">"#
+        )
+        .is_none());
+        assert!(extract_html_redirect_url(
+            r#"<html><head><title>Redirect Notice</title></head><body><a href="https://accounts.google.com/login">Sign in</a></body></html>"#
+        )
+        .is_none());
+        assert!(extract_html_redirect_url(
+            r#"<html><head><title>Sorry</title></head><body>Our systems have detected unusual traffic <a href="https://example.org">x</a></body></html>"#
+        )
+        .is_none());
+        assert!(extract_html_redirect_url("<html><head><title>Plain</title></head></html>").is_none());
+    }
+    #[test]
+    fn lens_plan_follows_up_to_visual_even_when_all_tab_had_partial_results() {
+        let all = Url::parse("https://www.google.com/search?fixture=all").unwrap();
+        let exact = Url::parse("https://www.google.com/search?fixture=exact").unwrap();
+        let visual = Url::parse("https://www.google.com/search?fixture=visual").unwrap();
+        let mut plan = LensPlan::default();
+        assert_eq!(
+            plan.observe(Some(&lens_document("all")), &all, "complete")
+                .unwrap(),
+            LensDecision::Navigate(exact.clone())
+        );
+        assert_eq!(
+            plan.observe(Some(&lens_document("exact")), &exact, "complete")
+                .unwrap(),
+            LensDecision::Read
+        );
+        assert_eq!(plan.follow_up_visual(&exact, true), Some(visual.clone()));
+        assert_eq!(plan.follow_up_visual(&visual, true), None);
+    }
+    #[test]
+    fn site_favicon_validation_and_sanitization_restrict_hosts_and_reencode_clean_png() {
+        assert!(favicon_url("https://t0.gstatic.com/faviconV2?url=https://dlsite.com&size=32").is_some());
+        assert!(favicon_url("https://encrypted-tbn2.gstatic.com/faviconV2?url=https://pixiv.net").is_some());
+        for bad in [
+            "https://evil.example/faviconV2",
+            "http://t0.gstatic.com/faviconV2",
+            "https://t0.gstatic.com/images?q=1",
+            "https://user@t0.gstatic.com/faviconV2",
+        ] {
+            assert!(favicon_url(bad).is_none(), "{bad}");
+        }
+        let icon = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            64,
+            64,
+            image::Rgba([240, 169, 43, 255]),
+        ));
+        let mut raw = std::io::Cursor::new(Vec::new());
+        icon.write_to(&mut raw, image::ImageFormat::Png).unwrap();
+        let data = favicon_pixels(raw.get_ref()).unwrap();
+        let encoded = data.strip_prefix("data:image/png;base64,").unwrap();
+        let decoded = image::load_from_memory(&STANDARD.decode(encoded).unwrap()).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (32, 32));
+        assert!(decode_inline_favicon(&data).is_some());
+        assert!(favicon_pixels(b"<svg></svg>").is_none());
     }
 }

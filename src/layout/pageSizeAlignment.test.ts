@@ -5,6 +5,7 @@ describe("alignPageSizeToColumns", () => {
   it("rounds a configured target up to a complete final row", () => {
     expect(alignPageSizeToColumns(50, 3, 200)).toBe(51);
     expect(alignPageSizeToColumns(50, 4, 200)).toBe(52);
+    expect(alignPageSizeToColumns(50, 8, 200)).toBe(56);
     expect(alignPageSizeToColumns(60, 6, 100)).toBe(60);
   });
 

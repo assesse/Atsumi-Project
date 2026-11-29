@@ -4,7 +4,7 @@ use super::page_evidence::{Field, PageEvidence};
 use super::*;
 #[path = "x_catalog_match.rs"]
 mod matching;
-use matching::{Claim, Context};
+use matching::{Claim, Context, CreatorSummary};
 use std::{
     collections::HashSet,
     sync::{atomic::AtomicUsize, Condvar},
@@ -41,6 +41,8 @@ pub struct Work {
 pub struct Report {
     report_id: String,
     works: Vec<Work>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    creators: Vec<CreatorSummary>,
     examined: usize,
     unavailable: usize,
     limited: bool,
@@ -160,17 +162,39 @@ fn roots(session: &XSession, app: &AppHandle, id: &str) -> Result<(Fence, Vec<Ro
                 append(job.snapshot.provider, &job.snapshot.candidates);
             }
         } else {
-            for provider in job
-                .snapshot
-                .providers
-                .iter()
-                .filter(|p| p.phase == "complete")
-            {
-                append(provider.provider, &provider.candidates);
+            for target_provider in [Provider::Lens, Provider::Saucenao] {
+                for provider in job
+                    .snapshot
+                    .providers
+                    .iter()
+                    .filter(|p| p.provider == target_provider && p.phase == "complete")
+                {
+                    append(provider.provider, &provider.candidates);
+                }
             }
         }
     }
     matching::merge_roots(&mut roots);
+    // Prioritize creator's own links and direct viewer/store pages ahead of X reposts
+    // so bounded page fetches extract work/artist/group evidence from high-signal sites first.
+    roots.sort_by_key(|root| {
+        if root.via.is_some() || root.claims.is_empty() {
+            return 0u8;
+        }
+        let Ok(url) = Url::parse(&root.url) else {
+            return 4;
+        };
+        if super::source_sites::is_x_host(&url) {
+            return 5;
+        }
+        match super::source_sites::classify_url(&url).role {
+            super::source_sites::SiteRole::Viewer => 1,
+            super::source_sites::SiteRole::Store => 1,
+            super::source_sites::SiteRole::Reference => 2,
+            super::source_sites::SiteRole::Other => 3,
+            super::source_sites::SiteRole::Social => 4,
+        }
+    });
     Ok((fence, roots))
 }
 #[derive(Clone)]
@@ -187,6 +211,7 @@ struct Scan {
     report: Report,
     pages: Vec<(Task, PageEvidence)>,
     failed: HashSet<String>,
+    failed_trails: Vec<Task>,
 }
 fn analyze(
     entry: &Entry,
@@ -210,9 +235,11 @@ fn analyze(
         reserved: 0,
         pages: Vec::new(),
         failed: HashSet::new(),
+        failed_trails: Vec::new(),
         report: Report {
             report_id: uuid::Uuid::new_v4().to_string(),
             works: Vec::new(),
+            creators: Vec::new(),
             examined: 0,
             unavailable: 0,
             limited: entry.roots.len() > MAX_PAGES,
@@ -252,6 +279,9 @@ fn analyze(
                     Err(_) => {
                         scan.report.unavailable += 1;
                         scan.failed.insert(task.url.clone());
+                        if task.depth > 0 {
+                            scan.failed_trails.push(task);
+                        }
                         continue;
                     }
                 };
@@ -261,7 +291,14 @@ fn analyze(
                 scan.report.examined += 1;
                 scan.report.limited |= evidence.catalog.limited || evidence.limited;
                 if task.depth < 2 {
-                    for url in evidence.catalog.links.iter().take(2) {
+                    let mut ordered_links = evidence.catalog.links.iter().collect::<Vec<_>>();
+                    ordered_links.sort_by_key(|raw| {
+                        Url::parse(raw)
+                            .ok()
+                            .map(|url| super::source_sites::classify_url(&url).role)
+                            .unwrap_or(super::source_sites::SiteRole::Other)
+                    });
+                    for url in ordered_links.into_iter().take(4) {
                         if scan.queue.len() >= MAX_PAGES {
                             scan.report.limited = true;
                             break;
@@ -295,7 +332,9 @@ fn analyze(
         return Err(STALE_SEARCH.into());
     }
     let mut scan = scan.into_inner().unwrap_or_else(|p| p.into_inner());
-    scan.report.works = matching::reconcile(&entry.roots, &scan.pages, &scan.failed);
+    scan.report.works =
+        matching::reconcile(&entry.roots, &scan.pages, &scan.failed, &scan.failed_trails);
+    scan.report.creators = matching::summarize_creators(&entry.roots, &scan.pages);
     Ok(scan.report)
 }
 fn read(id: &str, roots: Vec<Root>, parent: Arc<AtomicBool>) -> Result<Report, String> {
@@ -463,6 +502,7 @@ mod tests {
                 similarity: Some(88.0),
                 links: vec![link.clone()],
                 thumbnail_data: None,
+                site_icon_data: None,
                 source_metadata: vec![],
             },
             &link,
@@ -748,5 +788,46 @@ mod tests {
         assert!(r.limited);
         assert_eq!(r.examined, 0);
         assert_eq!(count.load(Ordering::Acquire), 0);
+    }
+    #[test]
+    fn outbound_store_and_viewer_links_survive_age_gate_and_rank_ahead_of_generic_results() {
+        let e = entry(vec![
+            claim_root("https://generic.example/post", "Generic upload", Provider::Saucenao),
+            claim_root("https://hub.example/work", "Creator Hub", Provider::Lens),
+        ]);
+        let r = analyze(&e, Duration::from_secs(2), &|url, _, _| {
+            if url == "https://hub.example/work" {
+                Ok(page(
+                    url,
+                    r#"<main><h1>Creator Hub</h1><a href="https://www.dlsite.com/maniax/work/=/product_id/RJ01234567.html">DLsite</a><a href="https://www.pixiv.net/artworks/151270214">Pixiv</a></main>"#,
+                ))
+            } else if url.contains("dlsite.com") {
+                Err("age gate".into())
+            } else if url.contains("pixiv.net") {
+                Ok(page(url, "<main><h1>Original Artwork</h1></main>"))
+            } else {
+                Ok(page(url, "<main><h1>Generic upload</h1></main>"))
+            }
+        })
+        .unwrap();
+        let dlsite = r
+            .works
+            .iter()
+            .position(|w| w.url.contains("dlsite.com"))
+            .expect("outbound DLsite link should survive age-gate read failure");
+        let pixiv = r
+            .works
+            .iter()
+            .position(|w| w.url.contains("pixiv.net"))
+            .expect("outbound Pixiv viewer link should be retained");
+        let generic = r
+            .works
+            .iter()
+            .position(|w| w.url.contains("generic.example"))
+            .unwrap();
+        assert_eq!(r.works[dlsite].context.page_status, "unavailable");
+        assert_eq!(r.works[dlsite].context.kind, "product");
+        assert!(dlsite < pixiv);
+        assert!(pixiv < generic);
     }
 }

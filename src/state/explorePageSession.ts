@@ -29,7 +29,7 @@ type InFlightPage = {
 };
 
 export type ExplorePageSessionOptions = {
-  fetchPage: (queryId: string, page: number, requestId: string, omittedIds?: readonly GalleryId[]) => Promise<ApiResult<GalleryPage>>;
+  fetchPage: (queryId: string, page: number, requestId: string, omittedIds?: readonly GalleryId[], pageSize?: number) => Promise<ApiResult<GalleryPage>>;
   cancelPage?: (requestId: string) => void | Promise<unknown>;
   warmPage?: (page: GalleryPage, priority: Exclude<ExplorePagePriority, "foreground">) => void | (() => void);
   retainPage?: (page: GalleryPage) => void | (() => void);
@@ -62,6 +62,7 @@ export class ExplorePageSession {
   private scrollPositions = new Map<number, number>();
   private parked = false;
   private omittedIds: readonly GalleryId[] = [];
+  private pageSize: number | undefined;
   private releaseRetainedPageLease?: () => void;
 
   constructor(options: ExplorePageSessionOptions) {
@@ -78,9 +79,10 @@ export class ExplorePageSession {
     }
   }
 
-  start(queryId: string, firstPage: GalleryPage, omittedIds: readonly GalleryId[] = []): void {
+  start(queryId: string, firstPage: GalleryPage, omittedIds: readonly GalleryId[] = [], pageSize?: number): void {
     this.reset();
     this.omittedIds = omittedIds;
+    this.pageSize = pageSize;
     this.generation += 1;
     this.queryId = queryId;
     this.currentPage = firstPage.page;
@@ -88,12 +90,13 @@ export class ExplorePageSession {
     this.pages.set(firstPage.page, { page: firstPage, lastAccessed: this.now() });
   }
 
-  matchesVisibility(ids: readonly GalleryId[]): boolean {
+  matchesVisibility(ids: readonly GalleryId[], pageSize?: number): boolean {
+    if (pageSize !== undefined && this.pageSize !== pageSize) return false;
     return this.omittedIds === ids || (this.omittedIds.length === ids.length && this.omittedIds.every((id, i) => id === ids[i]));
   }
 
   openWithVisibility(
-    queryId: string, page: number, omittedIds: readonly GalleryId[], preserveScroll = false,
+    queryId: string, page: number, omittedIds: readonly GalleryId[], preserveScroll = false, pageSize?: number,
   ): Promise<ExplorePageLoadResult> {
     const sameSearch = preserveScroll && this.queryId === queryId;
     const knownPages = sameSearch ? this.totalPages : 0;
@@ -101,6 +104,7 @@ export class ExplorePageSession {
     this.generation += 1;
     this.queryId = queryId;
     this.omittedIds = omittedIds;
+    this.pageSize = pageSize;
     // The old page stays on screen during a library refresh. Its pager remains usable.
     this.totalPages = Math.max(page, knownPages);
     return this.open(page);
@@ -249,9 +253,12 @@ export class ExplorePageSession {
       // Record the in-flight entry before an immediately resolving fetch can
       // settle it, so concurrent callers always coalesce.
       const ids = this.omittedIds;
-      result = await Promise.resolve().then(() => ids.length
-        ? this.fetchPage(queryId, pageNumber, request.requestId, ids)
-        : this.fetchPage(queryId, pageNumber, request.requestId));
+      const pageSize = this.pageSize;
+      result = await Promise.resolve().then(() => pageSize !== undefined
+        ? this.fetchPage(queryId, pageNumber, request.requestId, ids, pageSize)
+        : ids.length
+          ? this.fetchPage(queryId, pageNumber, request.requestId, ids)
+          : this.fetchPage(queryId, pageNumber, request.requestId));
     } catch {
       result = {
         ok: false,

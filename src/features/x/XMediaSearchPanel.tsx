@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { createXMediaSearchApi, isXSearchSnapshot, type XCreatorLinks, type XMediaSearchApi, type XSearchSnapshot, type XSearchProvider, type XProviderResult } from "./xMediaSearchApi";
+import { createXMediaSearchApi, isXSearchSnapshot, type XCreatorLinks, type XCreatorSummary, type XMediaSearchApi, type XSearchSnapshot, type XSearchProvider, type XProviderResult } from "./xMediaSearchApi";
 import "./XMediaSearchPanel.css";
-import { SourceText, XPageEvidence } from "./XPageEvidence";
+import { SourceText } from "./XPageEvidence";
 import { XWorkEvidence } from "./XWorkEvidence";
+import { classifySourceUrl, siteVisual, type SiteVisual, type SourceSiteInfo } from "./xSourceSites";
 
 type Props={runtime:"tauri"|"browser-mock";active:boolean;privacyMode:boolean;accountId:string|null;generation:number|null;feed:string;localContext?:string|null;navigationRequestId?:string|null;onNotice:(message:string)=>void;api?:XMediaSearchApi};
 type Context={api:XMediaSearchApi;accountId:string|null;generation:number|null;feed:string;active:boolean;privacyMode:boolean;localContext:string|null};
@@ -12,7 +13,11 @@ const matches=(value:XSearchSnapshot,context:Context)=>value.source==="archive"?
 const same=(a:Context,b:Context)=>a.api===b.api&&a.accountId===b.accountId&&a.generation===b.generation&&a.feed===b.feed&&a.active===b.active&&a.privacyMode===b.privacyMode&&a.localContext===b.localContext;
 const terminal=(phase:XSearchSnapshot["phase"])=>phase==="complete"||phase==="failed";
 const providerName=(provider:XSearchSnapshot["provider"])=>provider==="saucenao"?"SauceNAO":"Google Lens";
-const providerResults=(snapshot:XSearchSnapshot):XProviderResult[]=>snapshot.providers??(snapshot.phase==="consent"?[]:[{provider:snapshot.provider,phase:snapshot.phase,message:snapshot.message,candidates:snapshot.candidates,originalPageState:snapshot.originalPageState}]);
+const providerResults=(snapshot:XSearchSnapshot):XProviderResult[]=>{
+  const list=snapshot.providers??(snapshot.phase==="consent"?[]:[{provider:snapshot.provider,phase:snapshot.phase,message:snapshot.message,candidates:snapshot.candidates,originalPageState:snapshot.originalPageState}]);
+  // Prioritize Google Lens ahead of SauceNAO in display order without mutating the wire order.
+  return [...list].sort((a,b)=>(a.provider==="lens"?0:1)-(b.provider==="lens"?0:1));
+};
 const originalStateText=(state:XProviderResult["originalPageState"])=>state==="available"?"같은 검색 화면 열기":state==="expired"?"검색 화면 보관 기간이 지났습니다.":state==="closed"?"검색 화면이 닫혔습니다.":"열 수 있는 검색 화면이 없습니다.";
 const resultLinkText=(link:{label:string;url:string},provider:XSearchSnapshot["provider"])=>{
   const url=new URL(link.url);
@@ -41,9 +46,9 @@ const frontmostSearchDialog=(dialog:HTMLElement|null)=>{
   return shown(dialog)&&modals.at(-1)===dialog;
 };
 
-function SearchDialog({api,snapshot,busy,error,creator,creatorLoading,creatorError,onClose,onConfirm,onResume,onReset,onOpen,onOriginal,onLensSettings,onLensRefresh,onCreatorLink}:{api:XMediaSearchApi;snapshot:XSearchSnapshot;busy:boolean;error:string;creator:XCreatorLinks|null;creatorLoading:boolean;creatorError:string;onClose:()=>void;onConfirm:(remember:boolean)=>void;onResume:(provider?:XSearchProvider)=>void;onReset:()=>void;onOpen:(candidate:number,link:number,provider?:XSearchProvider)=>void;onOriginal:(provider?:XSearchProvider)=>void;onLensSettings:()=>void;onLensRefresh:()=>void;onCreatorLink:(index:number)=>void}){
+function SearchDialog({api,snapshot,busy,error,creator,creatorLoading,creatorError,onNotice,onClose,onConfirm,onResume,onReset,onOpen,onOriginal,onLensSettings,onLensRefresh,onCreatorLink}:{api:XMediaSearchApi;snapshot:XSearchSnapshot;busy:boolean;error:string;creator:XCreatorLinks|null;creatorLoading:boolean;creatorError:string;onNotice:(message:string)=>void;onClose:()=>void;onConfirm:(remember:boolean)=>void;onResume:(provider?:XSearchProvider)=>void;onReset:()=>void;onOpen:(candidate:number,link:number,provider?:XSearchProvider)=>void;onOriginal:(provider?:XSearchProvider)=>void;onLensSettings:()=>void;onLensRefresh:()=>void;onCreatorLink:(index:number)=>void}){
   const [remember,setRemember]=useState(false),dialog=useRef<HTMLDivElement>(null),close=useRef<HTMLButtonElement>(null);
-  const [phrase,setPhrase]=useState("");
+  const [phrase,setPhrase]=useState(""),[discoveredCreators,setDiscoveredCreators]=useState<XCreatorSummary[]>([]);
   const dismiss=useRef(onClose);dismiss.current=onClose;
   useEffect(()=>{
     const previous=document.activeElement,mounted=dialog.current;close.current?.focus({preventScroll:true});
@@ -80,65 +85,139 @@ function SearchDialog({api,snapshot,busy,error,creator,creatorLoading,creatorErr
         else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
       }
     }}>
-      <header><h2>미디어 원본 찾기</h2><button ref={close} type="button" aria-label="검색 창 닫기" onClick={onClose}>×</button></header>
+      <header>
+        <h2>미디어 원본 찾기</h2>
+        {!consent&&results.some(result=>result.candidates.length)?<label className="x-media-search-phrase" aria-label="문구 찾기"><input type="search" value={phrase} maxLength={128} placeholder="결과 내 찾기" onChange={event=>setPhrase(event.target.value)}/></label>:null}
+        <button ref={close} type="button" aria-label="검색 창 닫기" onClick={onClose}>×</button>
+      </header>
       <div className="x-media-search-content">
-        <div className="x-media-search-context">
+        <div className={`x-media-search-context${consent?" is-consent":""}`}>
           <div className="x-media-search-selection">
-            <strong>{consent?"검색할":"검색에 사용한"} {mediaLabel}</strong>
+            <strong>{consent?`검색할 ${mediaLabel}`:mediaLabel}</strong>
             {snapshot.previewData?<img src={snapshot.previewData} alt={mediaAlt}/>:snapshot.imageUrl?<code>{snapshot.imageUrl}</code>:null}
           </div>
           {snapshot.sourcePostUrl?<section className="x-media-search-creator" aria-label="게시자 프로필에 등록된 링크" aria-busy={creatorLoading}>
             <div className="x-media-search-creator-heading"><h3>게시자 프로필</h3><span>{creator?new URL(creator.profileUrl).pathname.replace("/","@"):new URL(snapshot.sourcePostUrl).pathname.split("/")[1]&&`@${new URL(snapshot.sourcePostUrl).pathname.split("/")[1]}`}</span></div>
-            {creatorLoading?<span className="x-media-search-inline-status" role="status"><i className="x-media-search-spinner" aria-hidden="true"/>링크 확인 중</span>:null}
+            {creatorLoading?<span className="x-media-search-inline-status" role="status"><i className="x-media-search-spinner" aria-hidden="true"/>확인 중</span>:null}
             {creatorError?<span className="x-media-search-muted" role="status">{creatorError}</span>:null}
-            {creator?<><div className="x-media-search-links">{creator.links.map((link,index)=><button key={index} type="button" disabled={busy} title={link.url} onClick={()=>onCreatorLink(index)}><span>{link.label||new URL(link.url).hostname}</span><small>{link.url}</small></button>)}</div>{!creator.links.length?<span className="x-media-search-muted">등록된 링크 없음</span>:null}</>:null}
+            {creator?<><div className="x-media-search-links">{creator.links.map((link,index)=><button key={index} type="button" disabled={busy} title={link.url} onClick={()=>onCreatorLink(index)}><span>{link.label||new URL(link.url).hostname}</span><small>{new URL(link.url).hostname}</small></button>)}</div>{!creator.links.length?<span className="x-media-search-muted">링크 없음</span>:null}</>:null}
           </section>:null}
         </div>
-        {!consent&&results.some(result=>result.candidates.length)?<label className="x-media-search-phrase">문구 찾기<input type="search" value={phrase} maxLength={128} placeholder="결과·페이지 정보에서 찾기" onChange={event=>setPhrase(event.target.value)}/></label>:null}
-        {!consent&&terminal(snapshot.phase)&&!creatorLoading&&(!snapshot.sourcePostUrl||creator||creatorError)&&(results.some(result=>result.candidates.length)||creator?.links.length)?<XWorkEvidence api={api} jobId={snapshot.id} sourceKey={JSON.stringify([results.map(result=>[result.provider,result.phase,result.candidates.map(candidate=>candidate.links.map(link=>link.url))]),creator?.links.map(link=>link.url)])} phrase={phrase} busy={busy}/>:null}
         {consent?<div className="x-media-search-consent">
-          <div className="x-media-search-destinations" aria-label="동시 검색 서비스"><span>SauceNAO</span><span>Google Lens</span></div>
+          <div className="x-media-search-destinations" aria-label="동시 검색 서비스"><span>Google Lens</span><span>SauceNAO</span></div>
           <p>{snapshot.source==="archive"?"다운로드한 파일의":"선택한"} {mediaLabel} 한 장을 두 서비스에 보내 검색합니다.</p>
-          <details><summary>전송 정보</summary><p className="x-media-search-muted">X 계정·로그인 정보, 파일 경로와 영상 전체는 보내지 않습니다. 서비스별 보관 정책이 적용되며 검색 서비스 세션은 X와 분리됩니다.</p></details>
+          <details><summary>전송 정보</summary><p className="x-media-search-muted">X 계정·로그인 정보, 파일 경로와 영상 전체는 보내지 않습니다. 검색 서비스 세션은 X와 분리됩니다.</p></details>
           <label className="x-media-search-remember"><input type="checkbox" checked={remember} disabled={busy} onChange={event=>setRemember(event.target.checked)}/>다시 묻지 않기</label>
-        </div>:<div className="x-media-search-providers">
+        </div>:<>{discoveredCreators.length?<section className="x-discovered-creators" aria-label="추정 원작자 및 그룹">
+          {(["artist","group"] as const).map(kind=>{
+            const items=discoveredCreators.filter(item=>item.kind===kind);
+            if(!items.length)return null;
+            return <div key={kind} className="x-discovered-creator-row">
+              <span className="x-discovered-creator-label">{kind==="artist"?"원작자":"그룹·서클"}</span>
+              <div className="x-discovered-creator-chips">
+                {items.map((item,idx)=><button key={`${kind}:${item.name}:${idx}`} type="button" className={`x-discovered-creator-chip is-${kind}${item.verifiedByPage?" is-verified":""}`} title={`클릭하여 이름 복사 · 출처: ${item.sites.join(", ")}`} onClick={()=>{setPhrase(item.name);void navigator.clipboard?.writeText(item.name).catch(()=>{});onNotice(`‘${item.name}’ 복사됨`);}}>
+                  <span><SourceText text={item.name} phrase={phrase}/></span>
+                  <small>{item.sites.slice(0,3).join(" · ")}</small>
+                </button>)}
+              </div>
+            </div>;
+          })}
+        </section>:null}<div className={`x-media-search-providers${results.length===1?" is-single":""}`}>
           {results.map(result=>{
             const provider=snapshot.providers?result.provider:undefined;
             const searching=result.phase==="searching",verification=result.phase==="verification";
-            return <section key={result.provider} className="x-media-search-provider" aria-label={`${providerName(result.provider)} 검색 결과`}>
+            const isLens=result.provider==="lens";
+            type Classified={candidate:XProviderResult["candidates"][number];index:number;site:SourceSiteInfo|null;visual:SiteVisual|null};
+            const classified:Classified[]=result.candidates.map((candidate,index)=>{
+              const firstUrl=candidate.links[0]?.url??"";
+              const site=firstUrl?classifySourceUrl(firstUrl):null;
+              const visual=firstUrl&&site?siteVisual(firstUrl,site):null;
+              return {candidate,index,site,visual};
+            });
+            const directItems=isLens?classified.filter(item=>item.site&&(item.site.role==="viewer"||item.site.role==="store")):[];
+            const otherItems=isLens?[...classified.filter(item=>!item.site||(item.site.role!=="viewer"&&item.site.role!=="store"))].sort((a,b)=>(a.site?.isX?1:0)-(b.site?.isX?1:0)):[];
+            const renderSiteIcon=(candidate:XProviderResult["candidates"][number],visual:SiteVisual)=>candidate.siteIconData
+              ?<img className="x-lens-site-icon-img" src={candidate.siteIconData} alt=""/>
+              :<span className="x-lens-site-icon" style={{backgroundColor:visual.iconBg,color:visual.iconFg}} aria-hidden="true">{visual.iconText}</span>;
+            const renderLensCard=({candidate,index,site,visual}:Classified)=>{
+              const canOpen=!busy&&candidate.links.length>0;
+              const isX=Boolean(site?.isX);
+              const isStore=site?.role==="store";
+              return <li key={index} className={`x-lens-card${site?.role==="viewer"?" is-viewer":isStore?" is-store":""}${isX?" is-x-repost":""}`}>
+                {candidate.thumbnailData?<div className="x-lens-card-media" onClick={canOpen?()=>onOpen(index,0,provider):undefined}>
+                  <img className="x-media-search-result-image" src={candidate.thumbnailData} alt={`${providerName(result.provider)} 검색 결과 ${index+1} 미리보기`}/>
+                </div>:null}
+                <div className="x-lens-card-body">
+                  {visual?<div className="x-lens-card-site">
+                    {renderSiteIcon(candidate,visual)}
+                    <span className="x-lens-site-name">{visual.displayName}</span>
+                    {site?.inApp&&!isX?<span className="x-lens-site-tag is-app">앱</span>:null}
+                    {isStore?<span className="x-lens-site-tag is-store">판매</span>:null}
+                    {isX?<span className="x-lens-site-tag is-x">재게시</span>:null}
+                  </div>:null}
+                  <h3>
+                    <button type="button" className="x-media-search-title" aria-label={candidate.title||"제목 정보 없음"} title={candidate.links[0]?.url} disabled={!canOpen} onClick={()=>onOpen(index,0,provider)}><span className="x-media-search-title-text"><SourceText text={candidate.title||"제목 정보 없음"} phrase={phrase}/></span>{candidate.links[0]?<> <small>{resultLinkText(candidate.links[0],result.provider).detail}</small></>:null}</button>
+                    {candidate.links.slice(1).map((link,offset)=><button key={offset} type="button" className="x-media-search-destination" disabled={busy} title={link.url} onClick={()=>onOpen(index,offset+1,provider)}>{resultLinkText(link,result.provider).detail}</button>)}
+                  </h3>
+                </div>
+              </li>;
+            };
+            const renderSauceRow=({candidate,index,visual}:Classified)=>{
+              const extraMetadata=candidate.sourceMetadata.filter(item=>item.label!=="검색 탭");
+              return <li key={index}>
+                {candidate.thumbnailData?<img className="x-media-search-result-image" src={candidate.thumbnailData} alt={`${providerName(result.provider)} 검색 결과 ${index+1} 미리보기`}/>:null}
+                <div className="x-media-search-result-details">
+                  {visual?<div className="x-lens-card-site is-compact">
+                    {renderSiteIcon(candidate,visual)}
+                    <span className="x-lens-site-name">{visual.displayName}</span>
+                  </div>:null}
+                  <h3>
+                    <button type="button" className="x-media-search-title" aria-label={candidate.title||"제목 정보 없음"} title={candidate.links[0]?.url} disabled={busy||!candidate.links.length} onClick={()=>onOpen(index,0,provider)}><span className="x-media-search-title-text"><SourceText text={candidate.title||"제목 정보 없음"} phrase={phrase}/></span>{candidate.links[0]?<> <small>{resultLinkText(candidate.links[0],result.provider).detail}</small></>:null}</button>
+                    {candidate.links.slice(1).map((link,offset)=><button key={offset} type="button" className="x-media-search-destination" disabled={busy} title={link.url} onClick={()=>onOpen(index,offset+1,provider)}>{resultLinkText(link,result.provider).detail}</button>)}
+                  </h3>
+                  {candidate.creator||candidate.similarity!==null?<div className="x-media-search-submeta">
+                    {candidate.creator?<span className="x-media-search-candidate-author"><SourceText text={candidate.creator} phrase={phrase}/></span>:null}
+                    {candidate.similarity!==null?<span className="x-media-search-score" title="서비스의 유사도 점수 · 원작자 확인 아님">유사도 {candidate.similarity}%</span>:null}
+                  </div>:null}
+                  {extraMetadata.length?<dl className="x-media-search-metadata">{extraMetadata.map((item,field)=><div key={field}><dt>{item.label}</dt><dd><SourceText text={item.value} phrase={phrase}/></dd></div>)}</dl>:null}
+                </div>
+              </li>;
+            };
+            return <section key={result.provider} className={`x-media-search-provider${isLens?" is-primary":" is-secondary"}`} aria-label={`${providerName(result.provider)} 검색 결과`}>
               <header><h3>{providerName(result.provider)}</h3><span className={`x-media-search-provider-state is-${result.phase}`} role="status">{searching?"검색 중":verification?"확인 필요":result.phase==="failed"?"검색 실패":`${result.candidates.length}개`}</span>
                 <div className="x-media-search-provider-actions">
-                  {result.provider==="lens"&&terminal(result.phase)?<>
-                    <button type="button" aria-label="Google Lens 흐림 설정" title="Lens 전용 세이프서치에서 흐림을 조정합니다" disabled={busy||result.originalPageState!=="available"} onClick={onLensSettings}>흐림 설정</button>
-                    <button type="button" aria-label="Google Lens 결과 새로고침" title="이미지를 다시 전송하지 않고 기존 검색 결과를 갱신합니다" disabled={busy||!terminal(snapshot.phase)||!["available","closed"].includes(result.originalPageState)} onClick={onLensRefresh}>새로고침</button>
+                  {isLens&&terminal(result.phase)?<>
+                    <button type="button" aria-label="Google Lens 흐림 설정" title="Lens 세이프서치 설정" disabled={busy||result.originalPageState!=="available"} onClick={onLensSettings}>흐림</button>
+                    <button type="button" aria-label="Google Lens 결과 새로고침" title="재전송 없이 결과 새로고침" disabled={busy||!terminal(snapshot.phase)||!["available","closed"].includes(result.originalPageState)} onClick={onLensRefresh}>새로고침</button>
                   </>:null}
-                  <button type="button" className="x-media-search-original" aria-label={`${providerName(result.provider)} 원본 검색 화면`} title={originalStateText(result.originalPageState)} disabled={busy||result.originalPageState!=="available"} onClick={()=>onOriginal(provider)}>검색 화면 ↗</button>
+                  <button type="button" className="x-media-search-original" aria-label={`${providerName(result.provider)} 원본 검색 화면`} title={originalStateText(result.originalPageState)} disabled={busy||result.originalPageState!=="available"} onClick={()=>onOriginal(provider)}>원본 창 ↗</button>
                 </div>
               </header>
               {searching?<div className="x-media-search-working"><span aria-hidden="true"/>{result.message||"검색 중…"}</div>:null}
               {verification?<div className="x-media-search-provider-notice"><p>{result.message||"서비스 창에서 확인을 완료해 주세요."}</p><button type="button" disabled={busy} onClick={()=>onResume(provider)}>확인 완료 후 계속</button></div>:null}
               {result.phase==="failed"?<p className="x-media-search-provider-notice" role="alert">{result.message||"검색 결과를 불러오지 못했습니다."}</p>:null}
               {result.phase==="complete"&&!result.candidates.length?<div className="x-media-search-empty" role="status">{result.message||"검색 결과 없음"}</div>:null}
-              {result.candidates.length?<ol className="x-media-search-candidates">{result.candidates.map((candidate,index)=><li key={index}>
-                {candidate.thumbnailData?<img className="x-media-search-result-image" src={candidate.thumbnailData} alt={`${providerName(result.provider)} 검색 결과 ${index+1} 미리보기`}/>:null}
-                <div className="x-media-search-result-details"><h3>
-                  <button type="button" className="x-media-search-title" aria-label={candidate.title||"제목 정보 없음"} title={candidate.links[0]?.url} disabled={busy||!candidate.links.length} onClick={()=>onOpen(index,0,provider)}><span className="x-media-search-title-text"><SourceText text={candidate.title||"제목 정보 없음"} phrase={phrase}/></span>{candidate.links[0]?<> <small>{resultLinkText(candidate.links[0],result.provider).detail}</small></>:null}</button>
-                  {candidate.links.slice(1).map((link,offset)=><button key={offset} type="button" className="x-media-search-destination" disabled={busy} title={link.url} onClick={()=>onOpen(index,offset+1,provider)}>{resultLinkText(link,result.provider).detail}</button>)}
-                </h3>
-                  {candidate.creator?<p className="x-media-search-candidate-author"><SourceText text={candidate.creator} phrase={phrase}/></p>:null}
-                  {candidate.similarity!==null?<span className="x-media-search-score" title="서비스의 유사도 점수 · 원작자 확인 아님">유사도 {candidate.similarity}%</span>:null}
-                  {candidate.sourceMetadata.length?<dl className="x-media-search-metadata">{candidate.sourceMetadata.map((item,field)=><div key={field}><dt>{item.label}</dt><dd><SourceText text={item.value} phrase={phrase}/></dd></div>)}</dl>:null}
-                  <XPageEvidence api={api} jobId={snapshot.id} candidateIndex={index} provider={provider} links={candidate.links} phrase={phrase}/>
-                </div>
-              </li>)}</ol>:null}
+              {isLens&&classified.length?<>
+                {directItems.length?<div className="x-lens-section is-direct" aria-label="바로 열람">
+                  <div className="x-lens-section-header"><span>바로 열람</span><small>{directItems.length}</small></div>
+                  <ol className="x-media-search-candidates is-lens-grid">{directItems.map(renderLensCard)}</ol>
+                </div>:null}
+                {otherItems.length?(directItems.length?<div className="x-lens-section is-other" aria-label="기타 결과">
+                  <div className="x-lens-section-header"><span>기타</span><small>{otherItems.length}</small></div>
+                  <ol className="x-media-search-candidates is-lens-grid is-lens-other">{otherItems.map(renderLensCard)}</ol>
+                </div>:<ol className="x-media-search-candidates is-lens-grid">{otherItems.map(renderLensCard)}</ol>):null}
+              </>:null}
+              {!isLens&&classified.length?<ol className="x-media-search-candidates">{classified.map(renderSauceRow)}</ol>:null}
             </section>;
           })}
           {!results.length&&snapshot.phase==="failed"?<p role="alert">{snapshot.message||"검색을 시작하지 못했습니다."}</p>:null}
-        </div>}
+        </div>
+        {terminal(snapshot.phase)&&!creatorLoading&&(!snapshot.sourcePostUrl||creator||creatorError)&&(results.some(result=>result.candidates.length)||creator?.links.length)?<XWorkEvidence api={api} jobId={snapshot.id} sourceKey={JSON.stringify([results.map(result=>[result.provider,result.phase,result.candidates.map(candidate=>candidate.links.map(link=>link.url))]),creator?.links.map(link=>link.url)])} phrase={phrase} busy={busy} onCreators={setDiscoveredCreators}/>:null}
+        </>}
         {error?<p role="alert">{error}</p>:null}
       </div>
       <footer>{consent?<><button type="button" onClick={onClose}>취소</button><button type="button" className="x-media-search-confirm" disabled={busy} onClick={()=>onConfirm(remember)}>확인 후 전송</button></>
-        :<><button type="button" className="x-media-search-reset" disabled={busy} onClick={onReset}>검색 전송 동의 초기화</button><span className="x-media-search-action-status x-media-search-muted" role={busy?"status":undefined} aria-live="polite">{busy?"처리 중":""}</span><button type="button" onClick={onClose}>{snapshot.phase==="searching"||snapshot.phase==="verification"?"검색 취소":"닫기"}</button></>}</footer>
+        :<><button type="button" className="x-media-search-reset" aria-label="검색 전송 동의 초기화" disabled={busy} onClick={onReset}>동의 초기화</button><span className="x-media-search-action-status x-media-search-muted" role={busy?"status":undefined} aria-live="polite">{busy?"처리 중":""}</span><button type="button" onClick={onClose}>{snapshot.phase==="searching"||snapshot.phase==="verification"?"검색 취소":"닫기"}</button></>}</footer>
     </div>
   </div>,document.body);
 }
@@ -275,5 +354,5 @@ export function XMediaSearchPanel({runtime,active,privacyMode,accountId,generati
     }finally{if(current(token)&&token.current?.id===value.id){token.busy=false;setBusy(false);}}
   };
   if(!eligible||!snapshot||!matches(snapshot,context)||!session.current||!current(session.current))return null;
-  return <SearchDialog key={snapshot.id} api={api} snapshot={snapshot} busy={busy} error={error} creator={creator} creatorLoading={creatorLoading} creatorError={creatorError} onClose={()=>close(snapshot.id)} onConfirm={remember=>void command("confirm",remember)} onResume={provider=>void command("resume",false,0,0,provider)} onReset={()=>void command("reset")} onOpen={(candidate,link,provider)=>void command("open",false,candidate,link,provider)} onOriginal={provider=>void command("original",false,0,0,provider)} onLensSettings={()=>void command("settings",false,0,0,"lens")} onLensRefresh={()=>void command("refresh",false,0,0,"lens")} onCreatorLink={index=>void openCreator(index)}/>;
+  return <SearchDialog key={snapshot.id} api={api} snapshot={snapshot} busy={busy} error={error} creator={creator} creatorLoading={creatorLoading} creatorError={creatorError} onNotice={message=>notify.current(message)} onClose={()=>close(snapshot.id)} onConfirm={remember=>void command("confirm",remember)} onResume={provider=>void command("resume",false,0,0,provider)} onReset={()=>void command("reset")} onOpen={(candidate,link,provider)=>void command("open",false,candidate,link,provider)} onOriginal={provider=>void command("original",false,0,0,provider)} onLensSettings={()=>void command("settings",false,0,0,"lens")} onLensRefresh={()=>void command("refresh",false,0,0,"lens")} onCreatorLink={index=>void openCreator(index)}/>;
 }

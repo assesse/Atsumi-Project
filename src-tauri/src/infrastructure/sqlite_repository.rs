@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
@@ -796,6 +796,150 @@ impl AutomationRepository for SqliteRepository {
         Ok(checkpoints)
     }
 
+    fn auto_find_seen_ids(
+        &self,
+        target: &FavoriteKey,
+    ) -> Result<Option<HashSet<GalleryId>>, RepositoryError> {
+        let connection = self.read_connection()?;
+        let has_baseline: bool = connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM auto_find_seen_baselines WHERE favorite_namespace = ?1 AND artist = ?2)",
+                params![target.namespace.as_str(), target.value],
+                |row| row.get(0),
+            )
+            .map_err(map_sqlite_error)?;
+        if !has_baseline {
+            return Ok(None);
+        }
+        let mut statement = connection
+            .prepare(
+                "SELECT gallery_id FROM auto_find_seen_galleries WHERE favorite_namespace = ?1 AND artist = ?2",
+            )
+            .map_err(map_sqlite_error)?;
+        let rows = statement
+            .query_map(params![target.namespace.as_str(), target.value], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(map_sqlite_error)?;
+        let mut seen = HashSet::new();
+        for row in rows {
+            let id = GalleryId::new(row.map_err(map_sqlite_error)?).map_err(domain_corruption)?;
+            seen.insert(id);
+        }
+        Ok(Some(seen))
+    }
+
+    fn auto_find_seen_record(
+        &self,
+        target: &FavoriteKey,
+        gallery_ids: &[GalleryId],
+        replace: bool,
+    ) -> Result<(), RepositoryError> {
+        let mut connection = self.connection()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sqlite_error)?;
+        let favorited: bool = transaction
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM favorites WHERE namespace = ?1 AND value = ?2)",
+                params![target.namespace.as_str(), target.value],
+                |row| row.get(0),
+            )
+            .map_err(map_sqlite_error)?;
+        if !favorited {
+            transaction.commit().map_err(map_sqlite_error)?;
+            return Ok(());
+        }
+        transaction
+            .execute(
+                r#"
+                    INSERT INTO auto_find_seen_baselines (favorite_namespace, artist, updated_at)
+                    VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                    ON CONFLICT(favorite_namespace, artist) DO UPDATE SET
+                        updated_at = excluded.updated_at
+                "#,
+                params![target.namespace.as_str(), target.value],
+            )
+            .map_err(map_sqlite_error)?;
+        if replace {
+            transaction
+                .execute(
+                    "DELETE FROM auto_find_seen_galleries WHERE favorite_namespace = ?1 AND artist = ?2",
+                    params![target.namespace.as_str(), target.value],
+                )
+                .map_err(map_sqlite_error)?;
+        }
+        if !gallery_ids.is_empty() {
+            let mut insert = transaction
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO auto_find_seen_galleries (favorite_namespace, artist, gallery_id) VALUES (?1, ?2, ?3)",
+                )
+                .map_err(map_sqlite_error)?;
+            for &id in gallery_ids {
+                insert
+                    .execute(params![target.namespace.as_str(), target.value, id.get()])
+                    .map_err(map_sqlite_error)?;
+            }
+        }
+        transaction.commit().map_err(map_sqlite_error)?;
+        Ok(())
+    }
+
+    fn auto_find_pending_ids_by_target(
+        &self,
+        targets: &[FavoriteKey],
+    ) -> Result<std::collections::BTreeMap<(FavoriteNamespace, String), HashSet<GalleryId>>, RepositoryError> {
+        let mut by_target = std::collections::BTreeMap::<(FavoriteNamespace, String), HashSet<GalleryId>>::new();
+        if targets.is_empty() {
+            return Ok(by_target);
+        }
+        let connection = self.read_connection()?;
+        let baseline: i64 = connection
+            .query_row(
+                "SELECT coalesce(max(rowid), 0) FROM auto_find_runs WHERE state = 'completed'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(map_sqlite_error)?;
+        if baseline == 0 {
+            return Ok(by_target);
+        }
+        let mut statement = connection
+            .prepare(
+                r#"
+                    SELECT DISTINCT m.gallery_id
+                    FROM auto_find_runs previous
+                    CROSS JOIN auto_find_candidate_matches m ON m.run_id = previous.run_id
+                    WHERE previous.rowid >= ?1
+                      AND m.namespace = ?2
+                      AND m.value = ?3
+                      AND m.gallery_id NOT IN (SELECT gallery_id FROM download_entries WHERE gallery_id IS NOT NULL)
+                      AND NOT EXISTS (SELECT 1 FROM auto_find_exclusions x WHERE x.gallery_id = m.gallery_id)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM duplicate_hidden_galleries h
+                          WHERE h.gallery_id = m.gallery_id
+                            AND NOT EXISTS (SELECT 1 FROM exploration_restored_galleries r WHERE r.gallery_id = h.gallery_id)
+                      )
+                "#,
+            )
+            .map_err(map_sqlite_error)?;
+        for target in targets {
+            let rows = statement
+                .query_map(params![baseline, target.namespace.as_str(), target.value], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .map_err(map_sqlite_error)?;
+            let mut ids = HashSet::new();
+            for row in rows {
+                ids.insert(GalleryId::new(row.map_err(map_sqlite_error)?).map_err(domain_corruption)?);
+            }
+            if !ids.is_empty() {
+                by_target.insert((target.namespace, target.value.clone()), ids);
+            }
+        }
+        Ok(by_target)
+    }
+
     fn auto_find_cached_candidates(
         &self,
         gallery_ids: &[GalleryId],
@@ -1369,6 +1513,12 @@ impl AutomationRepository for SqliteRepository {
             .map_err(map_sqlite_error)?;
         transaction
             .execute("DELETE FROM auto_find_runs", [])
+            .map_err(map_sqlite_error)?;
+        transaction
+            .execute("DELETE FROM auto_find_seen_galleries", [])
+            .map_err(map_sqlite_error)?;
+        transaction
+            .execute("DELETE FROM auto_find_seen_baselines", [])
             .map_err(map_sqlite_error)?;
         transaction
             .execute("DELETE FROM auto_find_exclusions", [])

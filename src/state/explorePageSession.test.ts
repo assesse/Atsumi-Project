@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ApiResult, GalleryPage } from "../api/contracts";
-import { galleryId } from "../core/types";
+import { galleryId, type GalleryId } from "../core/types";
 import { ExplorePageSession } from "./explorePageSession";
 
 const page = (pageNumber: number, totalPages = 20): GalleryPage => ({
@@ -355,5 +355,20 @@ describe("ExplorePageSession", () => {
     expect(cancelPage).toHaveBeenCalledExactlyOnceWith(requestIds[0]);
     expect(sessions[1]!.inFlightPageNumbers()).toEqual([2]);
     sessions[1]!.clear();
+  });
+
+  it("reloads the active page with an updated column-aligned pageSize when layout changes", async () => {
+    const fetchPage = vi.fn(async (_queryId: string, pageNumber: number, _requestId: string, _omitted?: readonly GalleryId[], pageSize?: number): Promise<ApiResult<GalleryPage>> => ({
+      ok: true,
+      data: { page: pageNumber, totalPages: pageSize === 56 ? 2 : 3, items: [] },
+    }));
+    const session = new ExplorePageSession({ fetchPage });
+    session.start("query-layout", page(1), [], 50);
+    expect(session.matchesVisibility([], 50)).toBe(true);
+    expect(session.matchesVisibility([], 56)).toBe(false);
+    const result = await session.openWithVisibility("query-layout", 1, [], true, 56);
+    expect(result.status).toBe("ready");
+    expect(fetchPage).toHaveBeenCalledWith("query-layout", 1, expect.any(String), [], 56);
+    expect(session.matchesVisibility([], 56)).toBe(true);
   });
 });

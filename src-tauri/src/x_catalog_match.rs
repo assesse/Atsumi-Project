@@ -303,6 +303,7 @@ pub(super) fn reconcile(
     roots: &[Root],
     pages: &[(Task, PageEvidence)],
     failed: &HashSet<String>,
+    failed_trails: &[Task],
 ) -> Vec<Work> {
     let mut works: Vec<Work> = roots
         .iter()
@@ -326,9 +327,20 @@ pub(super) fn reconcile(
             .iter()
             .position(|w| w.url == task.url)
             .or_else(|| works.iter().position(|w| w.url == page.url));
+        let known_primary_site = tauri::Url::parse(&page.url)
+            .ok()
+            .filter(|url| super::super::source_sites::is_direct_store_or_viewer_target(url))
+            .map(|url| super::super::source_sites::classify_url(&url));
+        let explicit_non_derived_trail = task.depth > 0
+            && !task.trail.iter().any(|(_, _, r)| *r == "derived")
+            && task
+                .trail
+                .last()
+                .is_some_and(|(_, _, r)| matches!(*r, "purchase" | "source" | "offer" | "identity"));
         let useful = !catalog.codes.is_empty()
             || !catalog.sale.is_empty()
-            || catalog.title_evidence.is_some();
+            || catalog.title_evidence.is_some()
+            || (explicit_non_derived_trail && known_primary_site.is_some());
         if existing.is_none() && (!useful || works.len() >= 48) {
             continue;
         }
@@ -341,17 +353,31 @@ pub(super) fn reconcile(
         });
         let value = &mut works[index];
         value.context.page_status = "read";
-        value.context.kind = if catalog.kind.is_empty() {
-            "page"
+        value.context.kind = if catalog.kind.is_empty() || catalog.kind == "page" {
+            match known_primary_site.map(|info| info.role) {
+                Some(super::super::source_sites::SiteRole::Store) => "product",
+                Some(super::super::source_sites::SiteRole::Viewer) => "work",
+                _ => "page",
+            }
         } else {
             catalog.kind
         };
-        value.context.page_title = catalog.title.as_deref().map(|title| bounded(title, 512));
+        let fallback_page_title = catalog.title.as_deref().or_else(|| {
+            page.fields
+                .iter()
+                .find(|f| matches!(f.label.as_str(), "페이지 제목" | "문서 제목"))
+                .map(|f| f.value.as_str())
+        });
+        value.context.page_title = fallback_page_title.map(|title| bounded(title, 512));
         value.observed_at = page.observed_at.clone();
         value.url = page.url.clone();
         value.ambiguous = catalog.ambiguous;
         if value.context.claims.is_empty() {
-            value.title = value.context.page_title.clone();
+            value.title = value.context.page_title.clone().or_else(|| {
+                known_primary_site
+                    .filter(|info| !info.name.is_empty())
+                    .map(|info| format!("{} 페이지", info.name))
+            });
             value.title_evidence = catalog
                 .title_evidence
                 .clone()
@@ -397,12 +423,28 @@ pub(super) fn reconcile(
                 "검색 결과가 가리키는 동일 페이지의 명시된 정보입니다.",
             );
         } else if value.context.claims.is_empty()
-            && task.root.claims.is_empty()
             && task.depth > 0
             && !task.trail.iter().any(|(_, _, r)| *r == "derived")
         {
-            value.context.association = "source_link";
-            note(value, "출처 페이지에 명시된 연결 링크입니다. 검색 이미지와의 일치는 별도 확인이 필요합니다.");
+            value.context.association = if task.root.claims.is_empty() {
+                "source_link"
+            } else {
+                "explicit_link"
+            };
+            note(
+                value,
+                if known_primary_site
+                    .is_some_and(|info| info.role == super::super::source_sites::SiteRole::Store)
+                {
+                    "출처 페이지에 연결된 판매·후원 페이지입니다."
+                } else if known_primary_site
+                    .is_some_and(|info| info.role == super::super::source_sites::SiteRole::Viewer)
+                {
+                    "출처 페이지에 연결된 원본 열람 페이지입니다."
+                } else {
+                    "출처 페이지에 명시된 연결 링크입니다. 검색 이미지와의 일치는 별도 확인이 필요합니다."
+                },
+            );
         }
         if catalog.kind == "upload" {
             note(
@@ -413,6 +455,64 @@ pub(super) fn reconcile(
         if !task.trail.is_empty() {
             trails.push((page.url.clone(), task.trail.clone()));
         }
+    }
+    // Preserve discovered outbound Store/Viewer links even when the target site
+    // blocks anonymous HTTP reads (e.g., age gates or Cloudflare).
+    for task in failed_trails {
+        if works.len() >= 48 {
+            break;
+        }
+        if task.trail.iter().any(|(_, _, r)| *r == "derived")
+            || !task
+                .trail
+                .last()
+                .is_some_and(|(_, _, r)| matches!(*r, "purchase" | "source" | "offer" | "identity"))
+        {
+            continue;
+        }
+        let Some(info) = tauri::Url::parse(&task.url)
+            .ok()
+            .filter(|url| super::super::source_sites::is_direct_store_or_viewer_target(url))
+            .map(|url| super::super::source_sites::classify_url(&url))
+        else {
+            continue;
+        };
+        if works
+            .iter()
+            .any(|w| resource(&w.url) == resource(&task.url))
+        {
+            continue;
+        }
+        let mut value = work(&task.root);
+        value.url = task.url.clone();
+        value.context.claims.clear();
+        value.context.status = if task.root.via.is_some() {
+            "source_link"
+        } else {
+            "page"
+        };
+        value.context.kind = if info.role == super::super::source_sites::SiteRole::Store {
+            "product"
+        } else {
+            "work"
+        };
+        value.context.association = if task.root.via.is_some() || task.root.claims.is_empty() {
+            "source_link"
+        } else {
+            "explicit_link"
+        };
+        value.context.page_status = "unavailable";
+        value.title = Some(if info.name.is_empty() {
+            "연결된 출처 페이지".into()
+        } else {
+            format!("{} ({})", info.name, info.role.label_ko())
+        });
+        note(
+            &mut value,
+            "연령 확인·접근 제한으로 본문을 읽지 못했으나 출처에 연결된 판매·열람 링크를 유지했습니다.",
+        );
+        trails.push((task.url.clone(), task.trail.clone()));
+        works.push(value);
     }
     // Multiple search providers often use the same destination. Keep all
     // claims but do not count two mirrors from one provider as two providers.
@@ -552,16 +652,34 @@ pub(super) fn reconcile(
         }
     }
     let rank = |w: &Work| {
+        let parsed = tauri::Url::parse(&w.url).ok();
+        let is_x = parsed
+            .as_ref()
+            .is_some_and(super::super::source_sites::is_x_host);
+        let role = parsed
+            .as_ref()
+            .map(|url| super::super::source_sites::classify_url(url).role)
+            .unwrap_or(super::super::source_sites::SiteRole::Other);
         if w.context.status == "source_link" {
             0
-        } else if w.context.status == "supported" {
+        } else if w.context.status == "supported" && !is_x {
             1
-        } else if w.context.claims.iter().any(|c| c.provider == "saucenao") {
+        } else if role == super::super::source_sites::SiteRole::Store
+            && w.context.status != "conflict"
+        {
             2
-        } else if !w.context.claims.is_empty() {
+        } else if role == super::super::source_sites::SiteRole::Viewer
+            && w.context.status != "conflict"
+        {
             3
-        } else {
+        } else if is_x {
+            7
+        } else if w.context.claims.iter().any(|c| c.provider == "lens") {
             4
+        } else if !w.context.claims.is_empty() {
+            5
+        } else {
+            6
         }
     };
     works.sort_by(|a, b| {
@@ -578,6 +696,245 @@ pub(super) fn reconcile(
             .then(a.url.cmp(&b.url))
     });
     works
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatorSummary {
+    pub kind: &'static str,
+    pub name: String,
+    pub sites: Vec<String>,
+    pub verified_by_page: bool,
+}
+
+fn normalized_creator_key(name: &str) -> String {
+    name.nfkc()
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == '_' || c.is_whitespace() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn creator_site_label(url: &str) -> Option<String> {
+    let parsed = tauri::Url::parse(url).ok()?;
+    if super::super::source_sites::is_x_host(&parsed) {
+        return None;
+    }
+    let info = super::super::source_sites::classify_url(&parsed);
+    if !info.name.is_empty() && info.name != "갤러리 열람" {
+        return Some(info.name.to_owned());
+    }
+    let host = super::super::source_sites::normalized_site_host(&parsed);
+    (!host.is_empty() && host != "google.com" && !host.ends_with(".google.com")).then_some(host)
+}
+
+fn is_ignored_bracket_tag(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || lower.chars().count() < 2
+        || lower.chars().count() > 64
+        || lower.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-' | '.' | '/'))
+        || matches!(
+            lower.as_str(),
+            "korean"
+                | "english"
+                | "japanese"
+                | "chinese"
+                | "translated"
+                | "digital"
+                | "uncensored"
+                | "decensored"
+                | "censored"
+                | "full color"
+                | "color"
+                | "ongoing"
+                | "complete"
+                | "completed"
+                | "ai generated"
+                | "ai"
+                | "pixiv"
+                | "fanbox"
+                | "fantia"
+                | "patreon"
+                | "dl版"
+                | "中国翻訳"
+                | "中文"
+                | "日本語"
+                | "韓国語"
+                | "한국어"
+                | "번역"
+                | "무수정"
+                | "완결"
+                | "컬러"
+                | "단편"
+                | "동인지"
+        )
+}
+
+fn parse_title_creators(title: &str) -> Vec<(&'static str, String)> {
+    let mut found = Vec::new();
+    let mut rest = title.trim();
+    // Skip leading doujin event tags like "(C103)", "(COMITIA148)", "(サンクリ2024)".
+    for _ in 0..2 {
+        if rest.starts_with('(') {
+            if let Some(close) = rest.find(')') {
+                let tag = rest[1..close].trim();
+                if tag.chars().count() <= 32 {
+                    rest = rest[close + 1..].trim_start();
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    // Standard doujin/gallery prefix: "[Group (Artist)] Title" or "[Artist] Title"
+    if rest.starts_with('[') {
+        if let Some(close) = rest.find(']') {
+            let inside = rest[1..close].trim();
+            if !is_ignored_bracket_tag(inside) {
+                if let (Some(open_p), true) = (inside.find('('), inside.ends_with(')')) {
+                    let group = inside[..open_p].trim();
+                    let artist = inside[open_p + 1..inside.len() - 1].trim();
+                    if !is_ignored_bracket_tag(group) {
+                        found.push(("group", group.to_owned()));
+                    }
+                    if !is_ignored_bracket_tag(artist) {
+                        for part in artist.split([',', '、', '&']) {
+                            let part = part.trim();
+                            if !is_ignored_bracket_tag(part) {
+                                found.push(("artist", part.to_owned()));
+                            }
+                        }
+                    }
+                } else {
+                    found.push(("artist", inside.to_owned()));
+                }
+            }
+        }
+    }
+    // Booru title convention: "... drawn by artist_name | Danbooru"
+    let lower = title.to_ascii_lowercase();
+    if let Some(pos) = lower.find(" drawn by ") {
+        let after = &title[pos + " drawn by ".len()..];
+        let cut = after
+            .find(" | ")
+            .or_else(|| after.find(" - "))
+            .or_else(|| after.find(" — "))
+            .unwrap_or(after.len());
+        let segment = after[..cut].trim();
+        for part in segment.split(" and ").flat_map(|s| s.split(',')) {
+            let clean = part.trim().trim_matches(|c: char| matches!(c, '(' | ')' | '|'));
+            if !is_ignored_bracket_tag(clean) && !clean.eq_ignore_ascii_case("unknown") {
+                found.push(("artist", clean.to_owned()));
+            }
+        }
+    }
+    found
+}
+
+pub(super) fn summarize_creators(
+    roots: &[Root],
+    pages: &[(Task, PageEvidence)],
+) -> Vec<CreatorSummary> {
+    struct Entry {
+        kind: &'static str,
+        name: String,
+        sites: Vec<String>,
+        verified_by_page: bool,
+    }
+    let mut map: HashMap<(&'static str, String), Entry> = HashMap::new();
+    let mut record = |kind: &'static str, raw_name: &str, site: &str, verified: bool| {
+        let name = bounded(raw_name.trim(), 128);
+        let key = normalized_creator_key(&name);
+        if key.is_empty() || key.chars().count() < 2 {
+            return;
+        }
+        let site = bounded(site.trim(), 64);
+        if site.is_empty() {
+            return;
+        }
+        let entry = map.entry((kind, key)).or_insert_with(|| Entry {
+            kind,
+            name: name.clone(),
+            sites: Vec::new(),
+            verified_by_page: verified,
+        });
+        // Prefer page-verified casing or space-separated display over underscore tags.
+        if (verified && !entry.verified_by_page)
+            || (entry.name.contains('_') && !name.contains('_'))
+        {
+            entry.name = name;
+        }
+        entry.verified_by_page |= verified;
+        if entry.sites.len() < 6 && !entry.sites.iter().any(|s| s == &site) {
+            entry.sites.push(site);
+        }
+    };
+
+    // 1. Page-verified creator/group declarations from fetched result pages
+    for (_, page) in pages {
+        let Some(site) = creator_site_label(&page.url) else {
+            continue;
+        };
+        for field in &page.catalog.creators {
+            let kind = if field.label == "그룹·서클" {
+                "group"
+            } else {
+                "artist"
+            };
+            record(kind, &field.value, &site, true);
+        }
+    }
+
+    // 2. Explicit SauceNAO creator claims & structured doujin/booru titles on known Viewer/Store sites
+    for root in roots {
+        let parsed = tauri::Url::parse(&root.url).ok();
+        let Some(site) = creator_site_label(&root.url) else {
+            continue;
+        };
+        let is_primary_site = parsed
+            .as_ref()
+            .is_some_and(|u| super::super::source_sites::classify_url(u).role.is_primary_source());
+        for claim in &root.claims {
+            let claim_site = creator_site_label(&claim.url).unwrap_or_else(|| site.clone());
+            if claim.provider == "saucenao" {
+                if let Some(creator) = claim.creator.as_deref() {
+                    record("artist", creator, &claim_site, false);
+                }
+                for field in &claim.metadata {
+                    if matches!(field.label.as_str(), "Creator" | "Author" | "Member") {
+                        record("artist", &field.value, &claim_site, false);
+                    }
+                }
+            }
+            if is_primary_site {
+                for (kind, name) in parse_title_creators(&claim.title) {
+                    record(kind, &name, &claim_site, false);
+                }
+            }
+        }
+    }
+
+    let mut list: Vec<CreatorSummary> = map
+        .into_values()
+        .map(|e| CreatorSummary {
+            kind: e.kind,
+            name: e.name,
+            sites: e.sites,
+            verified_by_page: e.verified_by_page,
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        b.verified_by_page
+            .cmp(&a.verified_by_page)
+            .then(b.sites.len().cmp(&a.sites.len()))
+            .then((a.kind != "artist").cmp(&(b.kind != "artist")))
+            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    list.truncate(8);
+    list
 }
 
 #[cfg(test)]
@@ -612,5 +969,76 @@ mod tests {
             normalized_identifier("GTIN", "036000291452"),
             normalized_identifier("GTIN", "0036000291452")
         );
+    }
+    #[test]
+    fn parses_doujin_and_booru_title_creators_and_merges_cross_site_provenance() {
+        let parsed = parse_title_creators("(C104) [Starlight Circle (Hoshino Hana)] Sample Book [Korean]");
+        assert_eq!(
+            parsed,
+            vec![
+                ("group", "Starlight Circle".to_owned()),
+                ("artist", "Hoshino Hana".to_owned())
+            ]
+        );
+        let booru = parse_title_creators("original character drawn by hoshino_hana | Danbooru");
+        assert_eq!(booru, vec![("artist", "hoshino_hana".to_owned())]);
+        assert!(parse_title_creators("[Korean] Untitled Post").is_empty());
+
+        let mut page = PageEvidence::empty("https://www.dlsite.com/maniax/work/=/product_id/RJ01234567.html");
+        page.catalog.creators.push(super::super::page_evidence::Field {
+            label: "원작자".into(),
+            value: "Hoshino Hana".into(),
+            source: "detail:tr[0]".into(),
+        });
+        page.catalog.creators.push(super::super::page_evidence::Field {
+            label: "그룹·서클".into(),
+            value: "Starlight Circle".into(),
+            source: "link:group".into(),
+        });
+        let root_booru = Root {
+            url: "https://danbooru.donmai.us/posts/123456".into(),
+            label: "Google Lens 1".into(),
+            via: None,
+            source_status: None,
+            claims: vec![Claim {
+                provider: "lens",
+                position: 1,
+                title: "character drawn by hoshino_hana | Danbooru".into(),
+                url: "https://danbooru.donmai.us/posts/123456".into(),
+                creator: None,
+                similarity: None,
+                metadata: vec![],
+            }],
+        };
+        let root_x = Root {
+            url: "https://x.com/reposter/status/999".into(),
+            label: "Google Lens 2".into(),
+            via: None,
+            source_status: None,
+            claims: vec![Claim {
+                provider: "lens",
+                position: 2,
+                title: "[Fake Reposter] Stolen Image".into(),
+                url: "https://x.com/reposter/status/999".into(),
+                creator: None,
+                similarity: None,
+                metadata: vec![],
+            }],
+        };
+        let task = Task {
+            url: page.url.clone(),
+            root: root_booru.clone(),
+            depth: 0,
+            trail: vec![],
+        };
+        let summary = summarize_creators(&[root_booru, root_x], &[(task, page)]);
+        assert_eq!(summary.len(), 2);
+        assert_eq!(summary[0].kind, "artist");
+        assert_eq!(summary[0].name, "Hoshino Hana");
+        assert!(summary[0].verified_by_page);
+        assert_eq!(summary[0].sites, vec!["DLsite", "Danbooru"]);
+        assert_eq!(summary[1].kind, "group");
+        assert_eq!(summary[1].name, "Starlight Circle");
+        assert_eq!(summary[1].sites, vec!["DLsite"]);
     }
 }

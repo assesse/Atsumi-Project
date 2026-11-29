@@ -156,7 +156,7 @@ export interface BackendClient {
     expectedRevision: number,
   ): Promise<ApiResult<WindowPlacementSnapshot>>;
   searchSubmit(request: SearchRequest, omittedIds?: readonly GalleryId[]): Promise<ApiResult<SearchSubmission>>;
-  searchPageGet(queryId: string, page: number, requestId: string, omittedIds?: readonly GalleryId[]): Promise<ApiResult<GalleryPage>>;
+  searchPageGet(queryId: string, page: number, requestId: string, omittedIds?: readonly GalleryId[], pageSize?: number): Promise<ApiResult<GalleryPage>>;
   searchPageCancel(requestId: string): Promise<ApiResult<boolean>>;
   galleryDetailGet(galleryId: GalleryDetail["id"], includeRelated?: boolean): Promise<ApiResult<GalleryDetail>>;
   gallerySummaryGet(galleryId: GalleryId): Promise<ApiResult<GallerySummary>>;
@@ -1329,7 +1329,7 @@ class BrowserMockBackend implements BackendClient {
     return ok({ queryId, firstPage });
   }
 
-  async searchPageGet(queryId: string, page: number, requestId: string, omittedIds?: readonly GalleryId[]): Promise<ApiResult<GalleryPage>> {
+  async searchPageGet(queryId: string, page: number, requestId: string, omittedIds?: readonly GalleryId[], pageSize?: number): Promise<ApiResult<GalleryPage>> {
     const normalizedQueryId = queryId.trim();
     const normalizedRequestId = requestId.trim();
     if (!normalizedRequestId || new TextEncoder().encode(normalizedRequestId).length > 200) {
@@ -1340,6 +1340,9 @@ class BrowserMockBackend implements BackendClient {
       return validationError("queryId", "must be at most 200 bytes");
     }
     if (!Number.isInteger(page) || page < 1) return validationError("page", "must be one-based");
+    if (pageSize !== undefined && (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 200)) {
+      return validationError("pageSize", "must be between 1 and 200");
+    }
     const fixture = this.searchQueries.get(normalizedQueryId);
     if (!fixture) {
       return notFoundError(
@@ -1348,7 +1351,7 @@ class BrowserMockBackend implements BackendClient {
         { queryId: normalizedQueryId },
       );
     }
-    const pageResult = searchFixturePage(fixture, page, omittedIds);
+    const pageResult = searchFixturePage(fixture, page, omittedIds, pageSize);
     if ((pageResult.totalPages === 0 && page !== 1) || (pageResult.totalPages > 0 && page > pageResult.totalPages)) {
       return validationError("page", "must not exceed the available search pages");
     }
@@ -3589,8 +3592,14 @@ class TauriBackend implements BackendClient {
     return invoke("search_submit", { request, ...(omittedIds?.length ? { omittedIds } : {}) });
   }
 
-  searchPageGet(queryId: string, page: number, requestId: string, omittedIds?: readonly GalleryId[]): Promise<ApiResult<GalleryPage>> {
-    return invoke("search_page_get", { queryId, page, requestId, ...(omittedIds?.length ? { omittedIds } : {}) });
+  searchPageGet(queryId: string, page: number, requestId: string, omittedIds?: readonly GalleryId[], pageSize?: number): Promise<ApiResult<GalleryPage>> {
+    return invoke("search_page_get", {
+      queryId,
+      page,
+      requestId,
+      ...(omittedIds?.length ? { omittedIds } : {}),
+      ...(pageSize !== undefined ? { pageSize } : {}),
+    });
   }
 
   searchPageCancel(requestId: string): Promise<ApiResult<boolean>> {
