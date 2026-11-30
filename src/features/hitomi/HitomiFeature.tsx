@@ -35,6 +35,7 @@ import type {
   FavoriteKey,
   FavoriteNamespace,
   FavoriteRecord,
+  GalleryIdBounds,
   GalleryPage,
   InternalDuplicateReview,
   InternalDuplicateSnapshot,
@@ -47,6 +48,7 @@ import type {
   SettingsPatch,
   MaintenanceAction,
   MaintenanceResult,
+  NeighborhoodScope,
   ApiResult,
   TagCatalogStatus,
   TagNamespace,
@@ -74,6 +76,7 @@ import { ExcludedAlbumDialog } from "../../components/ExcludedAlbumDialog";
 import { GalleryGrid } from "../../components/GalleryGrid";
 import { GalleryGridSkeleton } from "../../components/GalleryGridSkeleton";
 import { GalleryDisplayModeControl } from "../../components/GalleryDisplayModeControl";
+import { GalleryIdRangeControl } from "../../components/GalleryIdRangeControl";
 import { GalleryScrollPositionHint } from "../../components/GalleryScrollPositionHint";
 import { ProgressiveGallerySlot } from "../../components/ProgressiveGallerySlot";
 import { KeyboardShortcutsDialog } from "../../components/KeyboardShortcutsDialog";
@@ -93,6 +96,12 @@ import { useProgressiveGalleryWindow } from "../../hooks/useProgressiveGalleryWi
 import { resolveCompactGalleryColumns, resolveGalleryColumns } from "../../layout/galleryColumns";
 import { alignPageSizeToColumns } from "../../layout/pageSizeAlignment";
 import { buildSearchSuggestionCatalog, catalogSuggestion } from "../../search/searchSuggestions";
+import {
+  applyGalleryIdBoundFromCard,
+  extractPrimaryGalleryIdRange,
+  replaceGalleryIdRangeInQuery,
+  type GalleryIdRange,
+} from "../../search/galleryIdRange";
 import { activeSearchToken, metadataSearchToken, searchTokenKind } from "../../search/searchTokens";
 import { matchesGlobalSearchRules } from "../../search/globalSearchRules";
 import { applyDownloadChanged } from "../../state/downloadProjection";
@@ -200,6 +209,13 @@ type ExploreContext = {
   resumePage?: { queryId: string | null; page: number };
   visibilityChoice?: string;
   refreshingVisibility?: GalleryQueryState;
+  neighborhood?: {
+    anchorId: GalleryId;
+    anchorPage: number;
+    scope: NeighborhoodScope;
+    languages: Language[];
+    pageSize: number;
+  };
   id: string;
   label: string;
   session: ExplorePageSession;
@@ -403,6 +419,10 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   const [randomOpenPending, setRandomOpenPending] = useState(false);
   const [tagSuggestions, setTagSuggestions] = useState<TagSuggestion[]>([]);
   const tagSuggestionSequence = useRef(0);
+  const [exploreIdBounds, setExploreIdBounds] = useState<GalleryIdBounds | null>(null);
+  const [exploreIdBoundsLoading, setExploreIdBoundsLoading] = useState(false);
+  const exploreIdBoundsCache = useRef(new Map<string, { fetchedAt: number; bounds: GalleryIdBounds | null }>());
+  const exploreIdBoundsSequence = useRef(0);
   const mergeAutoFindGalleries = useCallback((items: AutoFindSnapshot["candidates"]) => {
     if (items.length) setGalleries(current => mergeGalleryPage(current, { page: 1, totalPages: 1, items }).galleries);
   }, []);
@@ -573,6 +593,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   const uiRef = useRef(ui);
   const exploreLifetime = useRef(0);
   const pendingPageScroll = useRef<{ contextId: string; query: GalleryQueryState; top: number } | null>(null);
+  const pendingAnchorScroll = useRef<{ contextId: string; anchorId: GalleryId } | null>(null);
   const exploreRestoreFrame = useRef<number | null>(null);
   exploreContextIdsRef.current = exploreContextIds;
   activeExploreContextIdRef.current = activeExploreContextId;
@@ -1600,6 +1621,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     }
     context.session.clear();
     if (!options.background) explorePageSession.current = context.session;
+    context.neighborhood = undefined;
     context.request = request;
     context.requestKey = key;
     context.displayValue = options.displayValue.trim();
@@ -1680,6 +1702,140 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     return true;
   }, [activateExploreContext, createExploreContext, hydrateSearchHistory, publishExploreContext,
     settings.searchIncludeTags, settings.searchExcludeTags, showToast, snapshotActiveExploreContext, captureNavigationOrigin]);
+
+  const startNeighborhoodSearch = useCallback((
+    anchorId: GalleryId,
+    options: { scope?: NeighborhoodScope; languages?: Language[]; replace?: boolean } = {},
+  ) => {
+    const anchorGallery = galleriesRef.current.get(anchorId);
+    const defaultLanguages = options.languages?.length
+      ? [...options.languages]
+      : uiRef.current.search.explore.languages.length
+        ? [...uiRef.current.search.explore.languages]
+        : (["korean"] as Language[]);
+    const scope: NeighborhoodScope = options.scope
+      ?? (anchorGallery && !defaultLanguages.includes(anchorGallery.language)
+        ? "all_languages"
+        : "selected_languages");
+    const sortedLangs = [...new Set(defaultLanguages)].sort();
+    const key = `neighborhood:${anchorId}:${scope}:${sortedLangs.join(",")}`;
+    const activeId = activeExploreContextIdRef.current;
+    let context = options.replace && activeId ? exploreContexts.current.get(activeId) : undefined;
+    if (!options.replace) {
+      const existing = [...exploreContexts.current.values()].find((item) => item.requestKey === key);
+      if (existing) {
+        if (uiRef.current.detail.activeId !== null && !uiRef.current.detail.minimized) existing.origin = captureNavigationOrigin();
+        pendingAnchorScroll.current = { contextId: existing.id, anchorId };
+        activateExploreContext(existing.id);
+        return true;
+      }
+      if (exploreContexts.current.size >= maximumExploreContexts) {
+        showToast(`검색 탭은 최대 ${maximumExploreContexts}개까지 열 수 있습니다. 사용하지 않는 탭을 닫아 주세요.`);
+        return false;
+      }
+      snapshotActiveExploreContext(true);
+    }
+    const origin = captureNavigationOrigin();
+    context ??= createExploreContext(true);
+    if (!options.replace) context.origin = origin;
+    const target = context;
+    const token = ++searchToken.current;
+    const lifetime = exploreLifetime.current;
+    if (exploreRestoreFrame.current !== null) {
+      window.cancelAnimationFrame(exploreRestoreFrame.current);
+      exploreRestoreFrame.current = null;
+    }
+    const pageSize = explorePageSizeRef.current;
+    context.session.clear();
+    explorePageSession.current = context.session;
+    context.request = null;
+    context.requestKey = key;
+    context.displayValue = "";
+    context.languages = sortedLangs;
+    context.sort = "recent";
+    context.label = `#${anchorId} 인근`;
+    context.neighborhood = {
+      anchorId,
+      anchorPage: 1,
+      scope,
+      languages: sortedLangs,
+      pageSize,
+    };
+    context.scrollTop = 0;
+    context.keyboardFocusId = anchorId;
+    context.selectionIds = [];
+    context.selectionAnchorId = null;
+    const submitting: GalleryQueryState = {
+      phase: "submitting",
+      submitToken: token,
+      queryId: null,
+      page: null,
+      pendingPage: null,
+      error: null,
+    };
+    context.query = submitting;
+    context.exploreIds = [];
+    queryRef.current = submitting;
+    exploreIdsRef.current = [];
+    keyboardFocusIdRef.current = anchorId;
+    dispatch({ type: "navigate", view: "explore" });
+    dispatch({ type: "selection.clear" });
+    dispatchQuery({ type: "restore", state: submitting });
+    setExploreIds([]);
+    setKeyboardFocusId(anchorId);
+    publishExploreContext(context);
+
+    const isCurrent = () => lifetime === exploreLifetime.current
+      && exploreContexts.current.get(target.id) === target
+      && target.query.submitToken === token;
+    const fail = (error: NonNullable<GalleryQueryState["error"]>) => {
+      if (!isCurrent()) return;
+      target.query = { ...target.query, phase: "error", error };
+      publishExploreContext(target);
+    };
+    void backend.searchNeighborhood({
+      anchorId,
+      scope,
+      languages: sortedLangs,
+      pageSize,
+    }).then((result) => {
+      if (!isCurrent()) return;
+      if (!result.ok) {
+        fail(result.error);
+        return;
+      }
+      const ready: GalleryQueryState = {
+        phase: "ready",
+        submitToken: token,
+        queryId: result.data.queryId,
+        page: result.data.firstPage,
+        pendingPage: null,
+        error: null,
+      };
+      const resultIds = result.data.firstPage.items.map((item) => item.id);
+      target.neighborhood = {
+        anchorId: result.data.anchorId,
+        anchorPage: result.data.anchorPage,
+        scope,
+        languages: sortedLangs,
+        pageSize,
+      };
+      target.query = ready;
+      target.exploreIds = resultIds;
+      target.scrollTop = 0;
+      target.session.start(result.data.queryId, result.data.firstPage, [], pageSize);
+      pendingAnchorScroll.current = { contextId: target.id, anchorId: result.data.anchorId };
+      publishExploreContext(target);
+      setGalleries((current) => mergeGalleryPage(current, result.data.firstPage).galleries);
+      if (activeExploreContextIdRef.current !== target.id || uiRef.current.view !== "explore") {
+        target.session.park();
+      }
+      target.session.prefetchAdjacent();
+    }).catch(() => {
+      fail({ code: "BACKEND_UNAVAILABLE", message: "인근 앨범 탐색 backend에 연결하지 못했습니다.", retryable: true, action: "retry" });
+    });
+    return true;
+  }, [activateExploreContext, captureNavigationOrigin, createExploreContext, publishExploreContext, showToast, snapshotActiveExploreContext]);
 
   useEffect(() => {
     if (!shell.backgroundReady) return;
@@ -1873,19 +2029,36 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   searchOmissions.current = omittedIds;
   const omittedSet = useMemo(() => new Set(omittedIds), [omittedIds]);
 
+  const activeNeighborhood = useMemo(() => {
+    if (ui.view !== "explore" || !activeExploreContextId) return null;
+    return exploreContexts.current.get(activeExploreContextId)?.neighborhood ?? null;
+  }, [activeExploreContextId, exploreContextIds, query, ui.view]);
+  const isNeighborhoodExplore = activeNeighborhood !== null;
+
+  useEffect(() => {
+    const pending = pendingAnchorScroll.current;
+    if (!pending || ui.view !== "explore" || activeExploreContextId !== pending.contextId || query.phase !== "ready") return;
+    const anchorCard = galleryViewport.current?.querySelector<HTMLElement>(
+      `.gallery-card[data-gallery-id="${pending.anchorId}"]`,
+    );
+    if (!anchorCard) return;
+    pendingAnchorScroll.current = null;
+    anchorCard.scrollIntoView?.({ block: "center" });
+  }, [activeExploreContextId, exploreIds, query.phase, ui.view]);
+
   const scopedGalleries = useMemo(() => {
     const ids = ui.view === "explore" ? exploreIds : ui.view === "downloads" ? downloadIds : pendingAutoFindIds;
     return ids.flatMap((id) => {
       const gallery = displayGalleries.get(id);
-      return gallery && (ui.view !== "explore" || !omittedSet.has(id)) ? [gallery] : [];
+      return gallery && (ui.view !== "explore" || isNeighborhoodExplore || !omittedSet.has(id)) ? [gallery] : [];
     });
-  }, [displayGalleries, downloadIds, exploreIds, omittedSet, pendingAutoFindIds, ui.view]);
+  }, [displayGalleries, downloadIds, exploreIds, isNeighborhoodExplore, omittedSet, pendingAutoFindIds, ui.view]);
   // Explore is a submitted server query. Draft language/sort controls must not
   // filter or reorder the existing response before the next search is submitted.
   const visible = useVisibleGalleries(ui, scopedGalleries, popularity.ranks);
   const exploreViewportKey = ui.view === "explore" && query.page
     ? `${activeExploreContextId}/${query.submitToken}/${query.page.page}` : null;
-  const refillingExploreCards = exploreViewportKey !== null && query.phase === "ready"
+  const refillingExploreCards = exploreViewportKey !== null && !isNeighborhoodExplore && query.phase === "ready"
     && omittedSet.size > 0 && visible.length < exploreIds.length;
   // A batch may hide an entire page before replacements arrive. Keep the scrolled
   // portion tall enough that the browser cannot clamp the reader back to the top.
@@ -1893,10 +2066,11 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   const refillHeight = refillingExploreCards && readingExtent?.key === exploreViewportKey ? readingExtent.bottom : 0;
   const actionableVisibleIds = useMemo(
     () => visible
-      .filter((gallery) => gallery.download?.state !== "quarantined"
-        && !(ui.view === "explore" && (duplicateHiddenGalleryIds.has(gallery.id) || explorationExcludedGalleryIds.has(gallery.id))))
+      .filter((gallery) => isNeighborhoodExplore
+        || (gallery.download?.state !== "quarantined"
+          && !(ui.view === "explore" && (duplicateHiddenGalleryIds.has(gallery.id) || explorationExcludedGalleryIds.has(gallery.id)))))
       .map((gallery) => gallery.id),
-    [duplicateHiddenGalleryIds, explorationExcludedGalleryIds, ui.view, visible],
+    [duplicateHiddenGalleryIds, explorationExcludedGalleryIds, isNeighborhoodExplore, ui.view, visible],
   );
   galleriesRef.current = displayGalleries;
   const allGalleries = useMemo(() => [...displayGalleries.values()], [displayGalleries]);
@@ -3954,7 +4128,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
 
   useEffect(() => {
     const context = activeExploreContextId ? exploreContexts.current.get(activeExploreContextId) : null;
-    if (ui.view !== "explore" || !context || !query.queryId || !query.page || query.phase === "error") return;
+    if (ui.view !== "explore" || !context || context.neighborhood || !query.queryId || !query.page || query.phase === "error") return;
     const choiceChanged = context.visibilityChoice !== undefined && context.visibilityChoice !== visibilityChoice;
     context.visibilityChoice = visibilityChoice;
     const targetPageSize = galleryViewportMeasured ? explorePageSize : undefined;
@@ -4290,6 +4464,14 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     if (ui.view === "explore") {
       const activeId = activeExploreContextIdRef.current;
       const context = activeId ? exploreContexts.current.get(activeId) : undefined;
+      if (context?.neighborhood) {
+        startNeighborhoodSearch(context.neighborhood.anchorId, {
+          scope: context.neighborhood.scope,
+          languages: context.neighborhood.languages,
+          replace: true,
+        });
+        return;
+      }
       if (!context?.request) {
         showToast("새로고침할 검색 결과가 없습니다. 먼저 검색해 주세요.");
         return;
@@ -4302,7 +4484,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       return;
     }
     setDownloadsRefresh((current) => current + 1);
-  }, [explorePageSize, hydrateAutoFind, showToast, startExploreSearch, ui.view]);
+  }, [explorePageSize, hydrateAutoFind, showToast, startExploreSearch, startNeighborhoodSearch, ui.view]);
   const allVisibleGroupsCollapsed = groupedStorageKeys.length > 0
     && groupedStorageKeys.every((key) => visibleCollapsedGroupKeys.has(key));
   const toggleGroupCollapsed = useCallback((key: string) => {
@@ -4427,22 +4609,28 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       }
 
       const galleryContext = Boolean(target.closest(".gallery-viewport, .selection-toolbar, .download-artist-folder-window"));
-      if (primaryModifier && event.key.toLocaleLowerCase() === "a" && !event.altKey && !event.repeat) {
-        // A freshly opened list still has focus on the view button or body.
-        // Do not require selecting a card before selecting the album list.
+      const isGalleryListActive = () => {
         const foreignLayer = [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"]')]
           .some((element) => !element.hidden && !element.closest('[hidden]')
             && !element.classList.contains("download-artist-folder-window"));
-        if (shell.settingsOpen || shell.activityOpen || shell.exitConfirmOpen || foreignLayer
+        return !(shell.settingsOpen || shell.activityOpen || shell.exitConfirmOpen || foreignLayer
           || ui.overlays.reviewGalleryId !== null || (ui.detail.activeId !== null && !ui.detail.minimized)
-          || target.closest('.detail-workspace, .activity-panel, [role="menu"], [role="textbox"], [contenteditable]')) return;
+          || target.closest('.detail-workspace, .activity-panel, [role="menu"], [role="textbox"], [contenteditable]'));
+      };
+      if (primaryModifier && event.key.toLocaleLowerCase() === "a" && !event.altKey && !event.repeat) {
+        // A freshly opened list still has focus on the view button or body.
+        // Do not require selecting a card before selecting the album list.
+        if (!isGalleryListActive()) return;
         event.preventDefault();
         if (event.shiftKey) dispatch({ type: "selection.clear" });
         else dispatch({ type: "selection.all", ids: selectionScopeIds });
         if (!target.matches(".gallery-card")) activeGalleryViewport.current?.focus({ preventScroll: true });
         return;
       }
-      if (!galleryContext) return;
+      const rootBodyTarget = target === document.body || target === document.documentElement;
+      const selectionShortcutContext = galleryContext
+        || (selectedIds.length > 0 && rootBodyTarget && isGalleryListActive());
+      if (!selectionShortcutContext) return;
 
       const card = target.closest<HTMLElement>(".gallery-card");
       const cardIsDirectTarget = card === target;
@@ -4456,13 +4644,21 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         return;
       }
 
-      if (event.key === "Delete" && !primaryModifier && !event.altKey && !event.repeat && !target.closest("button")) {
+      if (event.key === "Delete" && !primaryModifier && !event.altKey && !event.repeat
+        && (!target.closest("button") || Boolean(target.closest(".card-select-toggle, .selection-toolbar")))) {
         const actionIds = selectedIds.length ? selectedIds : focusedId === null || !selectionScope.has(focusedId) ? [] : [focusedId];
         if (!actionIds.length) return;
         event.preventDefault();
         if (ui.view === "downloads") void quarantineGalleries(actionIds);
         else if (ui.view === "auto-find") void excludeAutoFindCandidates(actionIds);
         else void excludeExploreGalleries(actionIds);
+        return;
+      }
+
+      if (event.key === "Enter" && !primaryModifier && !event.shiftKey && !event.altKey && !event.repeat
+        && multiSelectionMode && rootBodyTarget) {
+        event.preventDefault();
+        openSelectedDetails(selectedIds);
         return;
       }
 
@@ -4488,7 +4684,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     };
     window.addEventListener("keydown", keyDown);
     return () => window.removeEventListener("keydown", keyDown);
-  }, [artistFolderOpen, folderGalleryColumns, personalLibraryOpen, closeActivity, active, effectiveKeyboardFocusId, excludeAutoFindCandidates, excludeExploreGalleries, focusGalleryCard, galleryColumns, keyboardNavigableIds, navigateView, openExitConfirm, quarantineGalleries, queueGalleries, refreshCurrentView, selectionScope, selectionScopeIds, selectedIds, showToast, shell.activityOpen, shell.settingsOpen, shell.exitConfirmOpen, ui.detail.activeId, ui.detail.minimized, ui.overlays, ui.search, ui.selection.anchorId, ui.view, undoLastGalleryAction, closeDetail, closeExploreContext, reopenClosedNavigation, lastUndoAction]);
+  }, [artistFolderOpen, folderGalleryColumns, multiSelectionMode, personalLibraryOpen, closeActivity, active, effectiveKeyboardFocusId, excludeAutoFindCandidates, excludeExploreGalleries, focusGalleryCard, galleryColumns, keyboardNavigableIds, navigateView, openExitConfirm, openSelectedDetails, quarantineGalleries, queueGalleries, refreshCurrentView, selectionScope, selectionScopeIds, selectedIds, showToast, shell.activityOpen, shell.settingsOpen, shell.exitConfirmOpen, ui.detail.activeId, ui.detail.minimized, ui.overlays, ui.search, ui.selection.anchorId, ui.view, undoLastGalleryAction, closeDetail, closeExploreContext, reopenClosedNavigation, lastUndoAction]);
 
   const config = viewConfig[ui.view];
   const currentAutoFindStatus = autoFindStatusLabel(
@@ -4518,6 +4714,89 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     dispatch({ type: "selection.clear" });
   }, [active]);
   const queueGalleryFromMenu = useCallback((id: GalleryId) => { void queueGalleries([id]); }, [queueGalleries]);
+  const exploreLanguageKey = useMemo(
+    () => [...ui.search.explore.languages].sort().join(","),
+    [ui.search.explore.languages],
+  );
+  useEffect(() => {
+    const cached = exploreIdBoundsCache.current.get(exploreLanguageKey);
+    setExploreIdBounds(cached && Date.now() - cached.fetchedAt < 5 * 60_000 ? cached.bounds : null);
+  }, [exploreLanguageKey]);
+  const loadExploreIdBounds = useCallback(async () => {
+    const key = [...ui.search.explore.languages].sort().join(",");
+    const cached = exploreIdBoundsCache.current.get(key);
+    if (cached && Date.now() - cached.fetchedAt < 5 * 60_000) {
+      setExploreIdBounds(cached.bounds);
+      return;
+    }
+    const token = ++exploreIdBoundsSequence.current;
+    setExploreIdBoundsLoading(true);
+    try {
+      const result = await backend.searchIdBounds(ui.search.explore.languages);
+      if (token !== exploreIdBoundsSequence.current) return;
+      if (result.ok) {
+        exploreIdBoundsCache.current.set(key, { fetchedAt: Date.now(), bounds: result.data });
+        setExploreIdBounds(result.data);
+      }
+    } catch {
+      // Non-fatal: manual min/max numeric entry still works without live bounds.
+    } finally {
+      if (token === exploreIdBoundsSequence.current) setExploreIdBoundsLoading(false);
+    }
+  }, [ui.search.explore.languages]);
+  const currentIdRange = useMemo(
+    () => extractPrimaryGalleryIdRange(ui.search[ui.view].draft),
+    [ui.search, ui.view],
+  );
+  const currentViewIdBounds = useMemo<GalleryIdBounds | null>(() => {
+    if (ui.view === "explore") return exploreIdBounds;
+    const ids = ui.view === "auto-find" ? autoFindIds : downloadIds;
+    if (!ids.length) return null;
+    let minId = Number(ids[0]!);
+    let maxId = minId;
+    for (const id of ids) {
+      const value = Number(id);
+      if (value < minId) minId = value;
+      if (value > maxId) maxId = value;
+    }
+    return { minId, maxId };
+  }, [autoFindIds, downloadIds, exploreIdBounds, ui.view]);
+  const applyViewQuery = useCallback((nextQuery: string, toastMessage?: string) => {
+    const trimmed = nextQuery.trim();
+    if (ui.view === "explore") {
+      startExploreSearch({
+        text: trimmed,
+        includeTags: [],
+        excludeTags: [],
+        languages: [...ui.search.explore.languages],
+        sort: ui.exploreSort,
+        pageSize: explorePageSize,
+      }, { displayValue: trimmed, label: trimmed || "전체 탐색" });
+      return;
+    }
+    dispatch({ type: "search.commit", view: ui.view, value: trimmed });
+    if (toastMessage) showToast(toastMessage);
+  }, [explorePageSize, showToast, startExploreSearch, ui.exploreSort, ui.search.explore.languages, ui.view]);
+  const draftIdRange = useCallback((nextRange: GalleryIdRange) => {
+    const nextQuery = replaceGalleryIdRangeInQuery(ui.search[ui.view].draft, nextRange);
+    dispatch({ type: "search.draft", view: ui.view, value: nextQuery });
+  }, [ui.search, ui.view]);
+  const applyIdRange = useCallback((nextRange: GalleryIdRange) => {
+    const nextQuery = replaceGalleryIdRangeInQuery(ui.search[ui.view].draft, nextRange);
+    applyViewQuery(nextQuery, "번호 범위로 현재 결과를 필터했습니다.");
+  }, [applyViewQuery, ui.search, ui.view]);
+  const setIdRangeBoundFromCard = useCallback((id: GalleryId, edge: "min" | "max") => {
+    const nextQuery = applyGalleryIdBoundFromCard(ui.search[ui.view].draft, id, edge);
+    applyViewQuery(
+      nextQuery,
+      edge === "min"
+        ? `#${id} 이후 번호로 필터했습니다.`
+        : `#${id} 이전 번호로 필터했습니다.`,
+    );
+  }, [applyViewQuery, ui.search, ui.view]);
+  const openNeighborhoodFromMenu = useCallback((id: GalleryId) => {
+    startNeighborhoodSearch(id);
+  }, [startNeighborhoodSearch]);
   const excludeGalleryFromMenu = useCallback((id: GalleryId) => {
     if (ui.view === "downloads") void quarantineGalleries([id]);
     else if (ui.view === "auto-find") void excludeAutoFindCandidates([id]);
@@ -4598,6 +4877,8 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
           explorationExcluded={duplicateHiddenGalleryIds.has(gallery.id) || explorationExcludedGalleryIds.has(gallery.id)}
           explorationExcludedLabel={duplicateHiddenGalleryIds.has(gallery.id) ? "중복 판정으로 제외" : "탐색에서 제외"}
           selected={ui.selection.ids.has(gallery.id)}
+          neighborhoodAnchor={isNeighborhoodExplore && activeNeighborhood?.anchorId === gallery.id}
+          disableBlindOverlay={isNeighborhoodExplore}
           selectionContext={multiSelectionMode}
           favoriteMetadata={favoriteMetadataForDisplay}
           duplicateCandidateCount={duplicateCandidateCounts.get(gallery.id) ?? 0}
@@ -4610,9 +4891,10 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
             && gallery.id === internalArtifactProgress.galleryId
             ? internalArtifactProgress
             : undefined}
-          keyboardFocusable={gallery.download?.state !== "quarantined"
-            && !duplicateHiddenGalleryIds.has(gallery.id)
-            && !(ui.view === "explore" && explorationExcludedGalleryIds.has(gallery.id))
+          keyboardFocusable={(isNeighborhoodExplore
+            || (gallery.download?.state !== "quarantined"
+              && !duplicateHiddenGalleryIds.has(gallery.id)
+              && !(ui.view === "explore" && explorationExcludedGalleryIds.has(gallery.id))))
             && gallery.id === effectiveKeyboardFocusId}
           onKeyboardFocus={setKeyboardFocusId}
           onSelect={selectGallery}
@@ -4627,6 +4909,8 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
           onMetadataFavorite={toggleMetadataFavorite}
           pendingAction={restoringExclusions.has(gallery.id) || Boolean(gallery.download && pendingDownloadEntries.has(gallery.download.entryId))}
           onQueue={queueGalleryFromMenu}
+          onOpenNeighborhood={openNeighborhoodFromMenu}
+          onSetIdRangeBound={setIdRangeBoundFromCard}
           onExclude={excludeGalleryFromMenu}
           onInspectExclusion={inspectExclusion}
           onRestoreExclusion={restoreExclusionFromMenu}
@@ -4644,10 +4928,11 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       })}
     </GalleryGrid>
   ), [galleryColumns, previewWidth, multiSelectionMode, currentGalleryDisplayMode, ui.view, ui.selection.ids,
+    isNeighborhoodExplore, activeNeighborhood?.anchorId,
     duplicateHiddenGalleryIds, explorationExcludedGalleryIds, favoriteMetadataForDisplay, duplicateCandidateCounts,
     internalDuplicateResultCounts, internalArtifactProgress, effectiveKeyboardFocusId, selectGallery, openDetail, openDownloadPreview,
     openArtifact, openDownloadFolder, openReview, openInternalReview, openStatusDetail, searchMetadata,
-    toggleMetadataFavorite, restoringExclusions, pendingDownloadEntries, queueGalleryFromMenu, excludeGalleryFromMenu,
+    toggleMetadataFavorite, restoringExclusions, pendingDownloadEntries, queueGalleryFromMenu, openNeighborhoodFromMenu, setIdRangeBoundFromCard, excludeGalleryFromMenu,
     inspectExclusion, restoreExclusionFromMenu, nearbyDownloadIds]);
   const galleryGridContent = useMemo(() => ui.view !== "explore" && ui.grouping[ui.view] !== "all" ? null
     : renderGalleryGrid(renderedVisible, ui.view === "explore" ? config.title : `${config.title} 전체 목록`),
@@ -4717,6 +5002,18 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
                 onChange={(event) => dispatch({ type: "sort.set", sort: event.target.value as SearchSort })}>{sortOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
               <FluentIcon glyph="\uE70D" />
             </div> : null}
+            rangeControl={<GalleryIdRangeControl
+              range={currentIdRange}
+              bounds={currentViewIdBounds}
+              boundsLoading={ui.view === "explore" && exploreIdBoundsLoading}
+              disabled={settingsLoading}
+              onOpen={() => {
+                dispatch({ type: "search.suggestions", view: ui.view, open: false, active: null });
+                if (ui.view === "explore") void loadExploreIdBounds();
+              }}
+              onDraftRange={draftIdRange}
+              onApplyRange={applyIdRange}
+            />}
             activityCount={activityBadgeCount}
             activityOpen={shell.activityOpen}
             onDraft={(value) => dispatch({ type: "search.draft", view: ui.view, value })}
@@ -4942,7 +5239,65 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
               </details> : null}
               {duplicateError ? <button type="button" className="text-button compact" onClick={() => void hydrateDuplicateSnapshot(true)}>결과 다시 불러오기</button> : null}
               {internalError ? <button type="button" className="text-button compact" onClick={() => void hydrateInternalSnapshot(true)}>내부 결과 다시 불러오기</button> : null}
-            </ResultDetails> : <div className="explore-results-summary">
+            </ResultDetails> : isNeighborhoodExplore && activeNeighborhood ? <div className="explore-results-summary neighborhood-context-strip">
+              <button
+                type="button"
+                className="neighborhood-anchor-jump"
+                title={`기준 앨범 #${activeNeighborhood.anchorId} 위치로 이동`}
+                onClick={() => {
+                  const contextId = activeExploreContextIdRef.current;
+                  if (!contextId) return;
+                  pendingAnchorScroll.current = { contextId, anchorId: activeNeighborhood.anchorId };
+                  if (query.page?.page === activeNeighborhood.anchorPage) {
+                    const card = galleryViewport.current?.querySelector<HTMLElement>(
+                      `.gallery-card[data-gallery-id="${activeNeighborhood.anchorId}"]`,
+                    );
+                    if (card) {
+                      pendingAnchorScroll.current = null;
+                      card.scrollIntoView?.({ block: "center" });
+                    }
+                  } else {
+                    void loadExplorePage(activeNeighborhood.anchorPage);
+                  }
+                }}
+              >
+                기준 #{activeNeighborhood.anchorId}
+              </button>
+              <div className="neighborhood-scope-toggle" role="group" aria-label="인근 탐색 언어 범위">
+                <button
+                  type="button"
+                  className={activeNeighborhood.scope === "selected_languages" ? "is-active" : undefined}
+                  aria-pressed={activeNeighborhood.scope === "selected_languages"}
+                  onClick={() => {
+                    if (activeNeighborhood.scope === "selected_languages") return;
+                    startNeighborhoodSearch(activeNeighborhood.anchorId, {
+                      scope: "selected_languages",
+                      languages: activeNeighborhood.languages,
+                      replace: true,
+                    });
+                  }}
+                >
+                  현재 언어
+                </button>
+                <button
+                  type="button"
+                  className={activeNeighborhood.scope === "all_languages" ? "is-active" : undefined}
+                  aria-pressed={activeNeighborhood.scope === "all_languages"}
+                  onClick={() => {
+                    if (activeNeighborhood.scope === "all_languages") return;
+                    startNeighborhoodSearch(activeNeighborhood.anchorId, {
+                      scope: "all_languages",
+                      languages: activeNeighborhood.languages,
+                      replace: true,
+                    });
+                  }}
+                >
+                  전체 언어
+                </button>
+              </div>
+              <span className="neighborhood-visibility-note">다운로드·중복·제외 포함 전체 노출</span>
+              <span className="context-summary">{visible.length}개 결과</span>
+            </div> : <div className="explore-results-summary">
               <GalleryVisibilityControls label="탐색 결과 표시" visibility={exploreVisibility} onChange={changeExploreVisibility} />
               <span className="context-summary">{visible.length}개 결과</span>
             </div>}
@@ -4992,7 +5347,15 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
               <div className="empty-state" role="alert"><FluentIcon glyph="\uE7BA" /><h2>검색 결과를 불러오지 못했습니다</h2><p>{query.error.message}</p><button type="button" className="text-button" onClick={() => {
                 const activeId = activeExploreContextIdRef.current;
                 const context = activeId ? exploreContexts.current.get(activeId) : undefined;
-                if (context?.request) startExploreSearch({ ...context.request, pageSize: explorePageSize }, { displayValue: context.displayValue, label: context.label, replace: true });
+                if (context?.neighborhood) {
+                  startNeighborhoodSearch(context.neighborhood.anchorId, {
+                    scope: context.neighborhood.scope,
+                    languages: context.neighborhood.languages,
+                    replace: true,
+                  });
+                } else if (context?.request) {
+                  startExploreSearch({ ...context.request, pageSize: explorePageSize }, { displayValue: context.displayValue, label: context.label, replace: true });
+                }
               }}>다시 시도</button></div>
             ) : ui.view === "downloads" && downloadsError && !visible.length ? (
               <div className="empty-state" role="alert"><FluentIcon glyph="\uE7BA" /><h2>다운로드 목록을 불러오지 못했습니다</h2><p>{downloadsError}</p><button type="button" className="text-button" onClick={() => setDownloadsRefresh((value) => value + 1)}>다시 시도</button></div>

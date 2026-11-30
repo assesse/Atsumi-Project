@@ -74,8 +74,11 @@ pub use maintenance::{
 };
 pub(crate) use search::normalize_search_tags;
 pub use search::{
-    GalleryDetail, GalleryPage, GalleryPageDimension, GallerySummary, Language, SearchRequest,
-    SearchSort, SearchSubmission,
+    extract_gallery_id_filters, neighborhood_page_slice, parse_gallery_id_range_token,
+    plan_neighborhood_window, GalleryDetail, GalleryIdBounds, GalleryIdRangeFilter, GalleryPage,
+    GalleryPageDimension, GallerySummary, Language, NeighborhoodScope, NeighborhoodSearchRequest,
+    NeighborhoodSearchSubmission, NeighborhoodWindowPlan, SearchRequest, SearchSort,
+    SearchSubmission,
 };
 pub use settings::{
     download_root_for_display, gallery_preview_preset_widths, is_gallery_preview_width,

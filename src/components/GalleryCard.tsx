@@ -42,6 +42,10 @@ type GalleryCardProps = {
   explorationExcluded?: boolean;
   explorationExcludedLabel?: string;
   selected: boolean;
+  /** Highlights the anchor gallery during neighborhood exploration independently of selection. */
+  neighborhoodAnchor?: boolean;
+  /** Disables excluded/quarantined blind overlays during neighborhood exploration. */
+  disableBlindOverlay?: boolean;
   /** True only for the derived two-or-more-card batch selection mode. */
   selectionContext: boolean;
   favoriteMetadata: ReadonlySet<string>;
@@ -61,6 +65,8 @@ type GalleryCardProps = {
   onMetadataSearch: (value: string, options?: BackgroundOpenOptions) => void;
   onMetadataFavorite: (value: string) => void;
   onQueue?: (id: GalleryId) => void;
+  onOpenNeighborhood?: (id: GalleryId) => void;
+  onSetIdRangeBound?: (id: GalleryId, edge: "min" | "max") => void;
   onExclude?: (id: GalleryId) => void;
   onInspectExclusion?: (id: GalleryId, context: ExplorationExclusionContext) => void;
   onRestoreExclusion?: (id: GalleryId) => void;
@@ -102,6 +108,8 @@ function GalleryCardComponent({
   explorationExcluded = false,
   explorationExcludedLabel = "중복 판정으로 제외",
   selected,
+  neighborhoodAnchor = false,
+  disableBlindOverlay = false,
   selectionContext,
   favoriteMetadata,
   duplicateCandidateCount = 0,
@@ -120,6 +128,8 @@ function GalleryCardComponent({
   onMetadataSearch,
   onMetadataFavorite,
   onQueue,
+  onOpenNeighborhood,
+  onSetIdRangeBound,
   onExclude,
   onInspectExclusion,
   onRestoreExclusion,
@@ -127,7 +137,7 @@ function GalleryCardComponent({
 }: GalleryCardProps) {
   const menu = useCardContextMenu();
   const download = useGalleryDownload(gallery.id, gallery.download);
-  const isExplorationBlind = download?.state === "quarantined" || explorationExcluded;
+  const isExplorationBlind = !disableBlindOverlay && (download?.state === "quarantined" || explorationExcluded);
   const explorationBlindLabel = download?.state === "quarantined"
     ? "격리된 앨범"
     : explorationExcludedLabel;
@@ -213,13 +223,26 @@ function GalleryCardComponent({
     }
   }, [isExplorationBlind, displayMode, selectionContext]);
 
+  const focusContainingViewport = useCallback(() => {
+    const viewport = cardRef.current?.closest<HTMLElement>(
+      ".gallery-viewport, .download-artist-folder-window-scroll",
+    );
+    if (viewport) {
+      viewport.focus({ preventScroll: true });
+      return true;
+    }
+    return false;
+  }, []);
+
   useLayoutEffect(() => {
     if (wasSelected.current && !selected && pointerFocus.current) {
       const focused = document.activeElement;
-      if (focused instanceof HTMLElement && cardRef.current?.contains(focused)) focused.blur();
+      if (focused instanceof HTMLElement && cardRef.current?.contains(focused)) {
+        if (!focusContainingViewport()) focused.blur();
+      }
     }
     wasSelected.current = selected;
-  }, [selected]);
+  }, [focusContainingViewport, selected]);
 
   useLayoutEffect(() => {
     const content = contentRef.current;
@@ -330,6 +353,9 @@ function GalleryCardComponent({
     review: hasDuplicateCandidates || isDownloadOverlapReview ? () => onOpenReview(gallery.id) : undefined,
     internalReview: hasInternalDuplicateResult && download && onOpenInternalReview ? () => onOpenInternalReview(download.entryId) : undefined,
     status: () => onStatusDetail(gallery.id),
+    openNeighborhood: onOpenNeighborhood ? () => onOpenNeighborhood(gallery.id) : undefined,
+    setIdRangeMin: onSetIdRangeBound ? () => onSetIdRangeBound(gallery.id, "min") : undefined,
+    setIdRangeMax: onSetIdRangeBound ? () => onSetIdRangeBound(gallery.id, "max") : undefined,
     exclude: onExclude ? () => onExclude(gallery.id) : undefined,
     excludeLabel: view === "downloads" ? download?.state === "quarantined" ? "격리 해제·복원" : "목록에서 제외·격리…" : "앞으로 탐색에서 제외",
     excludeDisabled: view === "downloads" && download?.state !== "completed" && download?.state !== "quarantined",
@@ -338,11 +364,12 @@ function GalleryCardComponent({
   return (
     <>
     <article
-      className={`gallery-card${displayMode === "compact" ? " is-compact" : ""}${compactFavoriteTagCount ? " has-compact-favorites" : ""}${selected ? " is-selected" : ""}${gallery.favorite ? " is-favorite" : ""}${cardStatusClass}${visibleInternalDuplicateProgress ? " is-internal-scanning" : ""}${isExplorationBlind ? " is-quarantined-blind is-exploration-blind" : ""}${isExplorationBlind && menu.anchor ? " is-exclusion-menu-open" : ""}`}
+      className={`gallery-card${displayMode === "compact" ? " is-compact" : ""}${compactFavoriteTagCount ? " has-compact-favorites" : ""}${selected ? " is-selected" : ""}${neighborhoodAnchor ? " is-neighborhood-anchor" : ""}${gallery.favorite ? " is-favorite" : ""}${cardStatusClass}${visibleInternalDuplicateProgress ? " is-internal-scanning" : ""}${isExplorationBlind ? " is-quarantined-blind is-exploration-blind" : ""}${isExplorationBlind && menu.anchor ? " is-exclusion-menu-open" : ""}`}
       ref={cardRef}
       data-gallery-id={gallery.id}
+      data-neighborhood-anchor={neighborhoodAnchor ? "true" : undefined}
       data-tour="hitomi-album"
-      {...processingSurfaceAttributes(download, view === "explore", { duplicateCount: showsGlobalDuplicate ? duplicateCandidateCount : 0, exclusionLabel: explorationExcluded ? explorationExcludedLabel : undefined })}
+      {...processingSurfaceAttributes(download, view === "explore" && !disableBlindOverlay, { duplicateCount: showsGlobalDuplicate ? duplicateCandidateCount : 0, exclusionLabel: explorationExcluded ? explorationExcludedLabel : undefined })}
       data-display-mode={displayMode}
       style={{ "--download-progress": `${progress}%` } as CSSProperties}
       role="listitem"
@@ -350,6 +377,7 @@ function GalleryCardComponent({
       aria-label={[
         gallery.title,
         subtitle || null,
+        neighborhoodAnchor ? "기준 앨범" : null,
         download?.state === "completed" ? "다운로드 완료" : null,
         visibleInternalDuplicateProgress ? `내부 중복 검사 ${internalScanPercent}%` : null,
         isExplorationBlind ? `${explorationBlindLabel}, 호버 미리보기·우클릭 관리` : null,
@@ -383,7 +411,14 @@ function GalleryCardComponent({
           highlight; checkboxes only appear in a multi-selection context. */}
       {!isExplorationBlind && selectionContext ? <button type="button" className="card-select-toggle"
         aria-label={`${gallery.title} 선택 전환`} aria-pressed={selected}
-        onClick={(event) => { event.stopPropagation(); onSelect(gallery.id, { ctrlKey:true, shiftKey:event.shiftKey }); }}>
+        onClick={(event) => {
+          event.stopPropagation();
+          if (event.detail > 0) {
+            if (selected && !event.shiftKey) focusContainingViewport();
+            else cardRef.current?.focus({ preventScroll: true });
+          }
+          onSelect(gallery.id, { ctrlKey: true, shiftKey: event.shiftKey });
+        }}>
         {selected ? "✓" : ""}
       </button> : null}
       <GalleryThumbnail
@@ -400,6 +435,9 @@ function GalleryCardComponent({
         alt={`${gallery.title} 표지`}
       >
         <span className="processing-preview-wash" aria-hidden="true" />
+        {neighborhoodAnchor ? (
+          <span className="neighborhood-anchor-badge" aria-hidden="true">기준</span>
+        ) : null}
         <GalleryProcessingBadge gallery={gallery} overlay duplicateCount={showsGlobalDuplicate ? duplicateCandidateCount : 0}
           exclusionLabel={explorationExcluded ? explorationExcludedLabel : undefined}
           label={isExplorationBlind ? gallery.title + ", " + explorationBlindLabel : statusLabel} onClick={openStatus} />

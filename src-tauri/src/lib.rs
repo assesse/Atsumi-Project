@@ -1902,6 +1902,8 @@ pub fn run_with_context(context: tauri::Context<tauri::Wry>) -> tauri::Result<()
             interface::commands::window_placement_get,
             interface::commands::window_placement_update,
             interface::commands::search_submit,
+            interface::commands::search_id_bounds,
+            interface::commands::search_neighborhood,
             interface::commands::search_page_get,
             interface::commands::search_page_cancel,
             interface::commands::gallery_detail_get,

@@ -8,8 +8,10 @@ use serde::Deserialize;
 use crate::{
     application::{RepositoryError, SearchRepository},
     domain::{
-        GalleryDetail, GalleryId, GalleryPage, GalleryPageDimension, GallerySummary, Language,
-        SearchRequest, SearchSort, SearchSubmission,
+        extract_gallery_id_filters, neighborhood_page_slice, plan_neighborhood_window,
+        GalleryDetail, GalleryId, GalleryIdBounds, GalleryPage, GalleryPageDimension,
+        GallerySummary, Language, NeighborhoodScope, NeighborhoodSearchRequest,
+        NeighborhoodSearchSubmission, SearchRequest, SearchSort, SearchSubmission,
     },
 };
 
@@ -34,9 +36,19 @@ struct FixtureGallery {
     related: Vec<i64>,
 }
 
+#[derive(Debug, Clone)]
+enum StoredFixtureQuery {
+    Standard(SearchRequest),
+    Neighborhood {
+        ids: Vec<u64>,
+        page_size: usize,
+        page_lead_offset: Option<usize>,
+    },
+}
+
 pub struct FixtureSearchRepository {
     galleries: BTreeMap<GalleryId, FixtureGallery>,
-    queries: Mutex<HashMap<String, SearchRequest>>,
+    queries: Mutex<HashMap<String, StoredFixtureQuery>>,
 }
 
 impl FixtureSearchRepository {
@@ -96,7 +108,7 @@ impl FixtureSearchRepository {
         })
     }
 
-    fn queries(&self) -> Result<MutexGuard<'_, HashMap<String, SearchRequest>>, RepositoryError> {
+    fn queries(&self) -> Result<MutexGuard<'_, HashMap<String, StoredFixtureQuery>>, RepositoryError> {
         self.queries
             .lock()
             .map_err(|_| RepositoryError::Other("search query mutex was poisoned".into()))
@@ -139,12 +151,51 @@ impl FixtureSearchRepository {
             items,
         }
     }
+
+    fn page_for_stored(
+        &self,
+        stored: &StoredFixtureQuery,
+        page: u32,
+        omitted_ids: &[u64],
+        page_size_override: Option<u32>,
+    ) -> GalleryPage {
+        match stored {
+            StoredFixtureQuery::Standard(request) => {
+                let mut req = request.clone();
+                if let Some(size) = page_size_override {
+                    req.page_size = size;
+                }
+                self.page_for(&req, page, omitted_ids)
+            }
+            StoredFixtureQuery::Neighborhood {
+                ids,
+                page_size,
+                page_lead_offset,
+            } => {
+                let effective_size = page_size_override.map_or(*page_size, |size| size as usize);
+                let (start, end, total_pages) =
+                    neighborhood_page_slice(ids.len(), page, effective_size, *page_lead_offset);
+                let items = ids[start..end]
+                    .iter()
+                    .filter_map(|&id| GalleryId::new(id as i64).ok())
+                    .filter_map(|id| self.galleries.get(&id))
+                    .map(gallery_summary)
+                    .collect();
+                GalleryPage {
+                    page,
+                    total_pages,
+                    items,
+                }
+            }
+        }
+    }
 }
 
 impl SearchRepository for FixtureSearchRepository {
     fn search_submit(&self, request: &SearchRequest) -> Result<SearchSubmission, RepositoryError> {
         let query_id = Self::query_id(request)?;
-        self.queries()?.insert(query_id.clone(), request.clone());
+        self.queries()?
+            .insert(query_id.clone(), StoredFixtureQuery::Standard(request.clone()));
         Ok(SearchSubmission {
             query_id,
             first_page: self.page_for(request, 1, &[]),
@@ -156,8 +207,8 @@ impl SearchRepository for FixtureSearchRepository {
         query_id: &str,
         page: u32,
     ) -> Result<Option<GalleryPage>, RepositoryError> {
-        let request = self.queries()?.get(query_id).cloned();
-        Ok(request.map(|request| self.page_for(&request, page, &[])))
+        let stored = self.queries()?.get(query_id).cloned();
+        Ok(stored.map(|entry| self.page_for_stored(&entry, page, &[], None)))
     }
 
     fn search_page_get_cancellable(
@@ -171,13 +222,8 @@ impl SearchRepository for FixtureSearchRepository {
         if cancellation.is_cancelled() {
             return Err(crate::source::SourceContractError::cancelled().into());
         }
-        let request = self.queries()?.get(query_id).cloned().map(|mut req| {
-            if let Some(size) = page_size {
-                req.page_size = size;
-            }
-            req
-        });
-        let result = request.map(|request| self.page_for(&request, page, omitted_ids));
+        let stored = self.queries()?.get(query_id).cloned();
+        let result = stored.map(|entry| self.page_for_stored(&entry, page, omitted_ids, page_size));
         if cancellation.is_cancelled() {
             return Err(crate::source::SourceContractError::cancelled().into());
         }
@@ -210,6 +256,66 @@ impl SearchRepository for FixtureSearchRepository {
                 })
                 .collect(),
         }))
+    }
+
+    fn search_id_bounds(
+        &self,
+        languages: &[Language],
+    ) -> Result<Option<GalleryIdBounds>, RepositoryError> {
+        let mut min_id: Option<u64> = None;
+        let mut max_id: Option<u64> = None;
+        for gallery in self.galleries.values() {
+            if !languages.is_empty() && !languages.contains(&gallery.language) {
+                continue;
+            }
+            let Ok(id) = u64::try_from(gallery.id) else {
+                continue;
+            };
+            min_id = Some(min_id.map_or(id, |current| current.min(id)));
+            max_id = Some(max_id.map_or(id, |current| current.max(id)));
+        }
+        Ok(min_id
+            .zip(max_id)
+            .map(|(min_id, max_id)| GalleryIdBounds { min_id, max_id }))
+    }
+
+    fn search_neighborhood(
+        &self,
+        request: &NeighborhoodSearchRequest,
+    ) -> Result<NeighborhoodSearchSubmission, RepositoryError> {
+        let mut ordered = self
+            .galleries
+            .values()
+            .filter(|gallery| {
+                request.scope == NeighborhoodScope::AllLanguages
+                    || request.languages.is_empty()
+                    || request.languages.contains(&gallery.language)
+            })
+            .filter_map(|gallery| u64::try_from(gallery.id).ok())
+            .collect::<Vec<_>>();
+        ordered.sort_unstable_by(|left, right| right.cmp(left));
+        ordered.dedup();
+        let page_size = request.page_size as usize;
+        let plan = plan_neighborhood_window(&ordered, request.anchor_id.get() as u64, page_size, 50);
+        let stored = StoredFixtureQuery::Neighborhood {
+            ids: plan.ids,
+            page_size,
+            page_lead_offset: plan.page_lead_offset,
+        };
+        let first_page = self.page_for_stored(&stored, plan.anchor_page, &[], None);
+        let query_id = format!(
+            "fixture-nb-{}-{:?}-{}",
+            request.anchor_id.get(),
+            request.scope,
+            page_size
+        );
+        self.queries()?.insert(query_id.clone(), stored);
+        Ok(NeighborhoodSearchSubmission {
+            query_id,
+            anchor_id: request.anchor_id,
+            anchor_page: plan.anchor_page,
+            first_page,
+        })
     }
 }
 
@@ -264,7 +370,16 @@ fn gallery_matches(gallery: &FixtureGallery, request: &SearchRequest) -> bool {
     {
         return false;
     }
-    if request.text.is_empty() {
+    let (id_filters, remaining_text) = extract_gallery_id_filters(&request.text);
+    if !id_filters.is_empty() {
+        let Ok(id) = u64::try_from(gallery.id) else {
+            return false;
+        };
+        if !id_filters.iter().all(|filter| filter.matches(id)) {
+            return false;
+        }
+    }
+    if remaining_text.is_empty() {
         return true;
     }
 
@@ -299,7 +414,7 @@ fn gallery_matches(gallery: &FixtureGallery, request: &SearchRequest) -> bool {
         searchable.push(' ');
         searchable.push_str(tag);
     }
-    searchable.contains(&request.text)
+    searchable.contains(&remaining_text)
 }
 
 fn sort_galleries(galleries: &mut [&FixtureGallery], sort: SearchSort) {

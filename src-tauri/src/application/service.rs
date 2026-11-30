@@ -9,7 +9,8 @@ use crate::domain::{
     DownloadLibraryPage, DownloadListRequest, DownloadPage, ExplorationDataResetRequest,
     ExplorationDataResetResult, ExplorationExclusion, ExplorationExclusionRestoreResult,
     FavoriteKey, FavoriteMutationResult, FavoriteRecord, FixtureDownloadJobStep, Gallery,
-    GalleryDetail, GalleryId, GalleryMetadata, GalleryPage, GallerySummary, JobRef,
+    GalleryDetail, GalleryId, GalleryIdBounds, GalleryMetadata, GalleryPage, GallerySummary,
+    JobRef, Language, NeighborhoodSearchRequest, NeighborhoodSearchSubmission,
     SearchHistoryEntry, SearchRequest, SearchSubmission, SettingsPatch, SettingsSnapshot,
     TagCatalogStatus, TagSuggestion, TagSuggestionRequest, ValidationError, WindowPlacement,
     WindowPlacementSnapshot,
@@ -346,6 +347,27 @@ impl ApplicationService {
             }
         }
         Ok(submission)
+    }
+
+    pub fn search_id_bounds(
+        &self,
+        mut languages: Vec<Language>,
+    ) -> Result<Option<GalleryIdBounds>, ApplicationError> {
+        languages.sort_unstable();
+        languages.dedup();
+        self.search_repository()?
+            .search_id_bounds(&languages)
+            .map_err(ApplicationError::from)
+    }
+
+    pub fn search_neighborhood(
+        &self,
+        request: NeighborhoodSearchRequest,
+    ) -> Result<NeighborhoodSearchSubmission, ApplicationError> {
+        let request = request.normalized()?;
+        self.search_repository()?
+            .search_neighborhood(&request)
+            .map_err(ApplicationError::from)
     }
 
     pub fn search_page_get(

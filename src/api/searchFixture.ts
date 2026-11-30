@@ -1,7 +1,16 @@
 import rawSearchFixture from "../../src-tauri/fixtures/search_galleries.json";
 import { galleryId, type Language } from "../core/types";
+import { extractGalleryIdFilters, matchesGalleryIdRangeFilter } from "../search/galleryIdRange";
 import { normalizeTokenValue } from "../search/searchTokens";
-import type { GalleryDetail, GalleryPage, GallerySummary, SearchRequest } from "./contracts";
+import type {
+  GalleryDetail,
+  GalleryIdBounds,
+  GalleryPage,
+  GallerySummary,
+  NeighborhoodSearchRequest,
+  NeighborhoodSearchSubmission,
+  SearchRequest,
+} from "./contracts";
 
 type FixtureGallery = {
   id: number;
@@ -126,13 +135,17 @@ export function runSearchFixture(input: SearchRequest): SearchFixtureResult {
   const request = normalizeSearchRequest(input);
   const included = new Set(request.includeTags);
   const excluded = new Set(request.excludeTags);
+  const { filters: idFilters, remainingText } = extractGalleryIdFilters(request.text);
 
   const galleries = fixture.filter((gallery) => {
     if (request.languages.length && !request.languages.includes(gallery.language)) return false;
     const tags = new Set(normalizedFixtureTags(gallery));
     if ([...included].some((tag) => !tags.has(tag))) return false;
     if ([...excluded].some((tag) => tags.has(tag))) return false;
-    return !request.text || searchableText(gallery).includes(request.text);
+    if (idFilters.length && !idFilters.every((filter) => matchesGalleryIdRangeFilter(gallery.id, filter))) {
+      return false;
+    }
+    return !remainingText || searchableText(gallery).includes(remainingText);
   });
 
   if (request.sort === "recent") {
@@ -148,6 +161,78 @@ export function runSearchFixture(input: SearchRequest): SearchFixtureResult {
   }
 
   return { request, items: galleries.map(toSummary) };
+}
+
+export function searchFixtureIdBounds(languages: readonly Language[]): GalleryIdBounds | null {
+  let minId: number | undefined;
+  let maxId: number | undefined;
+  for (const gallery of fixture) {
+    if (languages.length && !languages.includes(gallery.language)) continue;
+    minId = minId === undefined ? gallery.id : Math.min(minId, gallery.id);
+    maxId = maxId === undefined ? gallery.id : Math.max(maxId, gallery.id);
+  }
+  return minId !== undefined && maxId !== undefined ? { minId, maxId } : null;
+}
+
+export type NeighborhoodFixtureResult = {
+  items: GallerySummary[];
+  pageSize: number;
+  pageLeadOffset?: number;
+  anchorPage: number;
+};
+
+export function runNeighborhoodFixture(request: NeighborhoodSearchRequest): NeighborhoodFixtureResult {
+  const pageSize = Math.max(1, request.pageSize);
+  const matching = fixture
+    .filter((gallery) => request.scope === "all_languages"
+      || !request.languages.length
+      || request.languages.includes(gallery.language))
+    .sort((left, right) => right.id - left.id);
+  const anchorGallery = fixture.find((gallery) => gallery.id === Number(request.anchorId));
+  let items = matching.map(toSummary);
+  let anchorIndex = items.findIndex((item) => item.id === request.anchorId);
+  if (anchorIndex < 0 && anchorGallery) {
+    const summary = toSummary(anchorGallery);
+    const insertAt = items.findIndex((item) => item.id < request.anchorId);
+    anchorIndex = insertAt < 0 ? items.length : insertAt;
+    items = [...items.slice(0, anchorIndex), summary, ...items.slice(anchorIndex)];
+  }
+  const half = Math.floor((pageSize - 1) / 2);
+  let anchorPage = 1;
+  let pageLeadOffset: number | undefined;
+  if (anchorIndex > half) {
+    const anchorPageStart = anchorIndex - half;
+    const fullBefore = Math.floor(anchorPageStart / pageSize);
+    const leadRem = anchorPageStart % pageSize;
+    if (leadRem === 0) anchorPage = fullBefore + 1;
+    else {
+      anchorPage = fullBefore + 2;
+      pageLeadOffset = leadRem;
+    }
+  }
+  return { items, pageSize, pageLeadOffset, anchorPage };
+}
+
+export function neighborhoodFixturePage(
+  result: NeighborhoodFixtureResult,
+  page: number,
+  pageSizeOverride?: number,
+): GalleryPage {
+  const pageSize = Math.max(1, pageSizeOverride ?? result.pageSize);
+  const total = result.items.length;
+  if (total === 0) return { page, totalPages: 0, items: [] };
+  const lead = result.pageLeadOffset && result.pageLeadOffset > 0 && result.pageLeadOffset < total
+    ? result.pageLeadOffset
+    : undefined;
+  if (lead !== undefined) {
+    const totalPages = 1 + Math.ceil((total - lead) / pageSize);
+    if (page <= 1) return { page, totalPages, items: result.items.slice(0, lead) };
+    const start = lead + (page - 2) * pageSize;
+    return { page, totalPages, items: result.items.slice(start, start + pageSize) };
+  }
+  const totalPages = Math.ceil(total / pageSize);
+  const start = (page - 1) * pageSize;
+  return { page, totalPages, items: result.items.slice(start, start + pageSize) };
 }
 
 export function searchFixturePage(

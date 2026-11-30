@@ -13,6 +13,9 @@ export function useAlbumMenuItems(gallery: Gallery | undefined, actions: {
   review?(): void;
   internalReview?(): void;
   status?(): void;
+  openNeighborhood?(): void;
+  setIdRangeMin?(): void;
+  setIdRangeMax?(): void;
   exclude?(): void;
   excludeLabel?: string;
   excludeDisabled?: boolean;
@@ -33,6 +36,9 @@ export function useAlbumMenuItems(gallery: Gallery | undefined, actions: {
     ...(actions.review ? [{ id: "review", label: "중복 판본 검토", separator: true, action: actions.review }] : []),
     ...(actions.internalReview ? [{ id: "internal-review", label: "내부 중복 검토", action: actions.internalReview }] : []),
     ...(actions.status && download ? [{ id: "status", label: "작업 상태 보기", action: actions.status }] : []),
+    ...(actions.openNeighborhood ? [{ id: "neighborhood", label: `인근 앨범 탐색 (#${gallery.id} 전후)`, separator: true, action: actions.openNeighborhood }] : []),
+    ...(actions.setIdRangeMin ? [{ id: "id-range-min", label: `이 번호 이후만 검색 (#${gallery.id}~)`, separator: !actions.openNeighborhood, action: actions.setIdRangeMin }] : []),
+    ...(actions.setIdRangeMax ? [{ id: "id-range-max", label: `이 번호 이전만 검색 (~#${gallery.id})`, separator: !actions.openNeighborhood && !actions.setIdRangeMin, action: actions.setIdRangeMax }] : []),
     ...(actions.exclude ? [{ id: "exclude", label: actions.excludeLabel ?? "앞으로 탐색에서 제외", shortcut: "Delete", separator: true, danger: true, disabled: actions.excludeDisabled || actions.pending, action: actions.exclude }] : []),
   ];
 }

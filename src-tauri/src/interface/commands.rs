@@ -28,11 +28,13 @@ use crate::{
         DownloadOverlapDecisionResult, DownloadOverlapReview, DownloadPage,
         DuplicateDecisionRequest, DuplicateReview, DuplicateScanRun, DuplicateSnapshot,
         ExplorationDataResetRequest, ExplorationDataResetResult, FavoriteKey,
-        FavoriteMutationResult, FavoriteRecord, GalleryDetail, GalleryPage, GallerySummary,
-        InternalArtifactScanProgress, InternalDuplicateReview, InternalDuplicateSnapshot,
-        InternalRemovalApplyRequest, InternalRemovalPlan, InternalRemovalPlanRequest,
-        InternalRemovalResult, InternalRemovalUndoRequest, InternalScanRequest, InternalScanRun,
-        JobRef, MaintenanceAction, MaintenancePreview, MaintenanceResult, SearchHistoryEntry,
+        FavoriteMutationResult, FavoriteRecord, GalleryDetail, GalleryIdBounds, GalleryPage,
+        GallerySummary, InternalArtifactScanProgress, InternalDuplicateReview,
+        InternalDuplicateSnapshot, InternalRemovalApplyRequest, InternalRemovalPlan,
+        InternalRemovalPlanRequest, InternalRemovalResult, InternalRemovalUndoRequest,
+        InternalScanRequest, InternalScanRun, JobRef, Language, MaintenanceAction,
+        MaintenancePreview, MaintenanceResult, NeighborhoodSearchRequest,
+        NeighborhoodSearchSubmission, SearchHistoryEntry,
         SearchRequest, SearchSubmission, SettingsPatch, SettingsSnapshot, TagCatalogStatus,
         TagSuggestion, TagSuggestionRequest, ValidationError, WindowPlacement,
         WindowPlacementSnapshot,
@@ -2140,6 +2142,24 @@ pub async fn search_submit(
 ) -> Result<ApiResult<SearchSubmission>, ApiError> {
     let service = state.service.clone();
     Ok(run_application_blocking("search_submit", move || service.search_submit_visible(request, omitted_ids.unwrap_or_default())).await)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn search_id_bounds(
+    state: State<'_, AppState>,
+    languages: Vec<Language>,
+) -> Result<ApiResult<Option<GalleryIdBounds>>, ApiError> {
+    let service = state.service.clone();
+    Ok(run_application_blocking("search_id_bounds", move || service.search_id_bounds(languages)).await)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn search_neighborhood(
+    state: State<'_, AppState>,
+    request: NeighborhoodSearchRequest,
+) -> Result<ApiResult<NeighborhoodSearchSubmission>, ApiError> {
+    let service = state.service.clone();
+    Ok(run_application_blocking("search_neighborhood", move || service.search_neighborhood(request)).await)
 }
 
 #[tauri::command(rename_all = "camelCase")]

@@ -1,6 +1,6 @@
-export type SearchTokenKind = "artist" | "group" | "series" | "character" | "tag" | "female" | "male";
+export type SearchTokenKind = "artist" | "group" | "series" | "character" | "tag" | "female" | "male" | "id";
 
-const knownKinds = new Set<SearchTokenKind>(["artist", "group", "series", "character", "tag", "female", "male"]);
+const knownKinds = new Set<SearchTokenKind>(["artist", "group", "series", "character", "tag", "female", "male", "id"]);
 
 export function normalizeTokenValue(value: string): string {
   return value.trim().toLocaleLowerCase().replace(/\\_/g, "_").replace(/[\s_]+/g, "_");

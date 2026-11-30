@@ -7,9 +7,10 @@ use crate::domain::{
     DuplicateScanRun, DuplicateScanState, DuplicateSnapshot, ExplorationDataResetResult,
     ExplorationExclusion, ExplorationExclusionRestoreResult, ExternalRelationEvidence, FavoriteKey,
     FavoriteMutationResult, FavoriteRecord, FixtureDownloadJobStep, GalleryDetail, GalleryId,
-    GalleryPage, GallerySummary, InternalDuplicateReview, InternalDuplicateSnapshot,
+    GalleryIdBounds, GalleryPage, GallerySummary, InternalDuplicateReview, InternalDuplicateSnapshot,
     InternalGroupRecord, InternalRemovalPlan, InternalRemovalSelection, InternalScanRun,
-    InternalScanState, JobRef, JobState, PageQuarantineRecord, PageQuarantineSaga,
+    InternalScanState, JobRef, JobState, Language, NeighborhoodSearchRequest,
+    NeighborhoodSearchSubmission, PageQuarantineRecord, PageQuarantineSaga,
     SearchHistoryEntry, SearchRequest, SearchSubmission, SettingsSnapshot, SourcePageNumber,
     TagCatalogEntry, TagCatalogStatus, TagSuggestion, TagSuggestionRequest,
     WindowPlacementSnapshot,
@@ -139,6 +140,22 @@ pub trait SearchRepository: Send + Sync {
         Ok(self
             .gallery_detail_get(gallery_id)?
             .map(|detail| detail.summary))
+    }
+
+    fn search_id_bounds(
+        &self,
+        _languages: &[Language],
+    ) -> Result<Option<GalleryIdBounds>, RepositoryError> {
+        Ok(None)
+    }
+
+    fn search_neighborhood(
+        &self,
+        _request: &NeighborhoodSearchRequest,
+    ) -> Result<NeighborhoodSearchSubmission, RepositoryError> {
+        Err(RepositoryError::Other(
+            "neighborhood search is unsupported by this repository".into(),
+        ))
     }
 }
 

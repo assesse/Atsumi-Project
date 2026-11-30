@@ -1852,3 +1852,54 @@ it.each(["detail","compact"] as const)("routes a completed download double-click
     expect(detail).toHaveBeenCalledTimes(2);expect(preview).not.toHaveBeenCalled();
   } finally {await act(async()=>root.unmount());container.remove();}
 });
+
+it("moves focus to the containing gallery viewport instead of document.body on pointer deselect", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const gallery = { ...mockGalleries[0]!, download: undefined };
+  const render = (selected: boolean, selectionContext: boolean) => root.render(
+    <section className="gallery-viewport" tabIndex={-1}>
+      <GalleryCard
+        gallery={gallery}
+        view="explore"
+        selected={selected}
+        selectionContext={selectionContext}
+        favoriteMetadata={new Set()}
+        {...callbacks}
+      />
+    </section>,
+  );
+  try {
+    await act(async () => render(true, true));
+    const viewport = container.querySelector<HTMLElement>(".gallery-viewport")!;
+    const article = container.querySelector<HTMLElement>("article.gallery-card")!;
+    await act(async () => {
+      article.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      article.focus();
+    });
+    expect(document.activeElement).toBe(article);
+    await act(async () => render(false, true));
+    expect(document.activeElement).toBe(viewport);
+
+    const toggle = article.querySelector<HTMLButtonElement>(".card-select-toggle")!;
+    await act(async () => {
+      toggle.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      toggle.focus();
+      toggle.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    });
+    expect(document.activeElement).toBe(article);
+
+    await act(async () => render(true, true));
+    const selectedToggle = article.querySelector<HTMLButtonElement>(".card-select-toggle")!;
+    await act(async () => {
+      selectedToggle.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      selectedToggle.focus();
+      selectedToggle.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    });
+    expect(document.activeElement).toBe(viewport);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

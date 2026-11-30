@@ -1,6 +1,8 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
+    thread,
+    time::Instant,
 };
 
 use uuid::Uuid;
@@ -11,8 +13,10 @@ use crate::{
         SearchRepository,
     },
     domain::{
-        GalleryDetail, GalleryId, GalleryPage, GalleryPageDimension, GallerySummary, Language,
-        SearchRequest, SearchSort, SearchSubmission,
+        neighborhood_page_slice, parse_gallery_id_range_token, plan_neighborhood_window,
+        GalleryDetail, GalleryId, GalleryIdBounds, GalleryPage, GalleryPageDimension,
+        GallerySummary, Language, NeighborhoodScope, NeighborhoodSearchRequest,
+        NeighborhoodSearchSubmission, SearchRequest, SearchSort, SearchSubmission,
     },
     source::{
         hitomi::{
@@ -28,7 +32,8 @@ use crate::{
 
 use super::{
     check_cancelled, http::ExpectedContent, http::HttpPriority, http::HttpRequest, unpoison,
-    HitomiLiveAdapter, NOZOMI_RESPONSE_LIMIT,
+    HitomiLiveAdapter, TimedValue, ID_BOUNDS_CACHE_TTL, NOZOMI_BOUNDARY_SAMPLE_BYTES,
+    NOZOMI_RESPONSE_LIMIT,
 };
 
 const AUTO_FIND_CANDIDATE_LIMIT: u32 = 50_000;
@@ -76,6 +81,8 @@ struct QuerySnapshot {
     request: SearchRequest,
     source: Arc<QuerySequence>,
     filtered: Mutex<Option<(Vec<u64>, Arc<QuerySequence>)>>,
+    random_access: bool,
+    page_lead_offset: Option<usize>,
 }
 
 struct QuerySequence {
@@ -134,6 +141,7 @@ impl HitomiLiveAdapter {
         };
         let language_ids = ordered.iter().copied().collect::<HashSet<_>>();
         let mut structured = Vec::new();
+        let mut id_ranges = Vec::new();
         let mut title_terms = Vec::new();
 
         for value in &request.include_tags {
@@ -142,14 +150,18 @@ impl HitomiLiveAdapter {
         for value in &request.exclude_tags {
             structured.push((tag_nozomi_path(value), true));
         }
-        for token in request
+        for raw_token in request
             .text
             .split_whitespace()
             .filter(|_| direct_gallery_id.is_none())
         {
-            let (negative, token) = token
+            if let Some(filter) = parse_gallery_id_range_token(raw_token) {
+                id_ranges.push(filter);
+                continue;
+            }
+            let (negative, token) = raw_token
                 .strip_prefix('-')
-                .map_or((false, token), |value| (true, value));
+                .map_or((false, raw_token), |value| (true, value));
             if token.is_empty() {
                 continue;
             }
@@ -166,8 +178,12 @@ impl HitomiLiveAdapter {
         }
 
         // The selected-language order is canonical for paging. Structured
-        // indexes only remove IDs from that order, so recent/popular rank stays stable.
+        // indexes and ID ranges only remove IDs from that order, so
+        // recent/popular rank stays stable and older ranges escape truncation.
         ordered.retain(|id| language_ids.contains(id));
+        if !id_ranges.is_empty() {
+            ordered.retain(|&id| id_ranges.iter().all(|filter| filter.matches(id)));
+        }
         for (path, negative) in structured {
             let Some(path) = path else {
                 continue;
@@ -216,6 +232,8 @@ impl HitomiLiveAdapter {
             request: request.clone(),
             source: Arc::new(QuerySequence::new(ordered)),
             filtered: Mutex::new(None),
+            random_access: false,
+            page_lead_offset: None,
         }))
     }
 
@@ -340,6 +358,22 @@ impl HitomiLiveAdapter {
         }
         let mut seen = HashSet::new();
         ids.retain(|id| seen.insert(*id));
+        if popular_key.is_none() {
+            let mut key = languages.to_vec();
+            key.sort_unstable();
+            key.dedup();
+            let bounds = ids
+                .first()
+                .zip(ids.last())
+                .map(|(&max_id, &min_id)| GalleryIdBounds { min_id, max_id });
+            unpoison(self.id_bounds_cache.lock()).insert(
+                key,
+                TimedValue {
+                    inserted: Instant::now(),
+                    value: bounds,
+                },
+            );
+        }
         Ok(ids)
     }
 
@@ -366,6 +400,69 @@ impl HitomiLiveAdapter {
             check_cancelled(cancellation)?;
         }
         let page_size = requested_page_size.unwrap_or(snapshot.request.page_size) as usize;
+        if snapshot.random_access {
+            // Neighborhood queries deliberately show all chronological neighbors
+            // (ignoring omitted_ids) and fetch only the requested page's metadata.
+            let candidate_ids = &snapshot.source.candidate_ids;
+            let (start, end, total_pages) = neighborhood_page_slice(
+                candidate_ids.len(),
+                page,
+                page_size,
+                snapshot.page_lead_offset,
+            );
+            let slice = &candidate_ids[start..end];
+            let mut items = Vec::with_capacity(slice.len());
+            for batch in slice.chunks(5) {
+                if let Some(cancellation) = cancellation {
+                    check_cancelled(cancellation)?;
+                }
+                let batch_results = thread::scope(|scope| {
+                    let handles = batch
+                        .iter()
+                        .enumerate()
+                        .map(|(offset, &id)| {
+                            let rank = start + items.len() + offset;
+                            scope.spawn(move || {
+                                (
+                                    rank,
+                                    self.fetch_metadata_and_cache_summary(id, cancellation),
+                                )
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    handles
+                        .into_iter()
+                        .map(|handle| {
+                            handle.join().unwrap_or_else(|_| {
+                                (
+                                    0,
+                                    Err(SourceContractError::protocol(
+                                        "Hitomi neighborhood metadata worker panicked",
+                                    )),
+                                )
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                });
+                for (rank, result) in batch_results {
+                    match result {
+                        Ok(metadata) => {
+                            if let Some(cancellation) = cancellation {
+                                check_cancelled(cancellation)?;
+                            }
+                            items.push(gallery_summary(&metadata, snapshot.request.sort, rank)?);
+                        }
+                        Err(error) if error.code == SourceErrorCode::NotFound => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            return Ok(GalleryPage {
+                page,
+                total_pages,
+                items,
+            });
+        }
         let wanted = page as usize * page_size;
         let sequence = snapshot.sequence(omitted_ids);
         let mut progress = unpoison(sequence.progress.lock());
@@ -489,6 +586,130 @@ impl SearchRepository for HitomiLiveAdapter {
     }
     fn gallery_detail_main_get(&self, gallery_id: GalleryId) -> Result<Option<GalleryDetail>, RepositoryError> {
         self.detail_with_related(gallery_id, false)
+    }
+
+    fn search_id_bounds(
+        &self,
+        languages: &[Language],
+    ) -> Result<Option<GalleryIdBounds>, RepositoryError> {
+        let mut key = if languages.is_empty() {
+            vec![Language::Korean]
+        } else {
+            languages.to_vec()
+        };
+        key.sort_unstable();
+        key.dedup();
+        if let Some(cached) = unpoison(self.id_bounds_cache.lock())
+            .get(&key)
+            .filter(|entry| entry.inserted.elapsed() < ID_BOUNDS_CACHE_TTL)
+        {
+            return Ok(cached.value);
+        }
+
+        let head_range = format!("bytes=0-{}", NOZOMI_BOUNDARY_SAMPLE_BYTES - 1);
+        let tail_range = format!("bytes=-{NOZOMI_BOUNDARY_SAMPLE_BYTES}");
+        let paths = key
+            .iter()
+            .map(|language| format!("n/index-{}.nozomi", language_slug(*language)))
+            .collect::<Vec<_>>();
+        let sampled = thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(paths.len() * 2);
+            for path in &paths {
+                let head = head_range.as_str();
+                let tail = tail_range.as_str();
+                handles.push(scope.spawn(move || self.fetch_nozomi_boundary_ids(path, head)));
+                handles.push(scope.spawn(move || self.fetch_nozomi_boundary_ids(path, tail)));
+            }
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle.join().unwrap_or_else(|_| {
+                        Err(SourceContractError::protocol(
+                            "Hitomi ID bounds worker panicked",
+                        ))
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+
+        let mut min_id: Option<u64> = None;
+        let mut max_id: Option<u64> = None;
+        for result in sampled {
+            for id in result? {
+                min_id = Some(min_id.map_or(id, |current| current.min(id)));
+                max_id = Some(max_id.map_or(id, |current| current.max(id)));
+            }
+        }
+        let bounds = min_id
+            .zip(max_id)
+            .map(|(min_id, max_id)| GalleryIdBounds { min_id, max_id });
+        unpoison(self.id_bounds_cache.lock()).insert(
+            key,
+            TimedValue {
+                inserted: Instant::now(),
+                value: bounds,
+            },
+        );
+        Ok(bounds)
+    }
+
+    fn search_neighborhood(
+        &self,
+        request: &NeighborhoodSearchRequest,
+    ) -> Result<NeighborhoodSearchSubmission, RepositoryError> {
+        let languages = if request.languages.is_empty() {
+            vec![Language::Korean]
+        } else {
+            request.languages.clone()
+        };
+        let mut ordered = match request.scope {
+            NeighborhoodScope::AllLanguages => {
+                self.fetch_cached_nozomi_index("index-all.nozomi")?.to_vec()
+            }
+            NeighborhoodScope::SelectedLanguages => {
+                let mut combined = Vec::new();
+                for language in &languages {
+                    let path = format!("n/index-{}.nozomi", language_slug(*language));
+                    combined.extend_from_slice(&self.fetch_cached_nozomi_index(&path)?);
+                }
+                combined
+            }
+        };
+        ordered.sort_unstable_by(|left, right| right.cmp(left));
+        ordered.dedup();
+
+        let page_size = request.page_size as usize;
+        let max_pages_each_side = (self.config.max_candidate_ids / page_size.max(1) / 2).clamp(1, 50);
+        let plan = plan_neighborhood_window(
+            &ordered,
+            request.anchor_id.get() as u64,
+            page_size,
+            max_pages_each_side,
+        );
+        let snapshot = Arc::new(QuerySnapshot {
+            request: SearchRequest {
+                text: String::new(),
+                include_tags: Vec::new(),
+                exclude_tags: Vec::new(),
+                languages,
+                sort: SearchSort::Recent,
+                page_size: request.page_size,
+            },
+            source: Arc::new(QuerySequence::new(plan.ids)),
+            filtered: Mutex::new(None),
+            random_access: true,
+            page_lead_offset: plan.page_lead_offset,
+        });
+        let first_page =
+            self.query_page_with_cancellation(&snapshot, plan.anchor_page, &[], None, None)?;
+        let query_id = format!("hitomi-nb-{}", Uuid::new_v4());
+        unpoison(self.queries.lock()).insert(query_id.clone(), snapshot);
+        Ok(NeighborhoodSearchSubmission {
+            query_id,
+            anchor_id: request.anchor_id,
+            anchor_page: plan.anchor_page,
+            first_page,
+        })
     }
 }
 

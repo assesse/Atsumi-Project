@@ -491,6 +491,27 @@ export type SearchSubmission = {
   firstPage: GalleryPage;
 };
 
+export type GalleryIdBounds = {
+  minId: number;
+  maxId: number;
+};
+
+export type NeighborhoodScope = "selected_languages" | "all_languages";
+
+export type NeighborhoodSearchRequest = {
+  anchorId: GalleryId;
+  scope: NeighborhoodScope;
+  languages: Language[];
+  pageSize: number;
+};
+
+export type NeighborhoodSearchSubmission = {
+  queryId: string;
+  anchorId: GalleryId;
+  anchorPage: number;
+  firstPage: GalleryPage;
+};
+
 export type FavoriteNamespace = "artist" | "group" | "series" | "character" | "tag";
 
 export type FavoriteKey = {

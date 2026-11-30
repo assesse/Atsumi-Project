@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isProcessingMode, resolveProcessingMode } from "../state/processingMode";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { galleryId, type GalleryId } from "../core/types";
+import { galleryId, type GalleryId, type Language } from "../core/types";
 import { mergeOutputPages } from "../downloadOverlap/mergeSelection";
 import { automaticUncensoredMerge } from "../state/downloadOverlapAuto";
 import {
@@ -63,6 +63,7 @@ import type {
   FavoriteMutationResult,
   FavoriteRecord,
   GalleryDetail,
+  GalleryIdBounds,
   GallerySummary,
   GalleryPage,
   GalleryPreview,
@@ -83,6 +84,8 @@ import type {
   MaintenanceAction,
   MaintenancePreview,
   MaintenanceResult,
+  NeighborhoodSearchRequest,
+  NeighborhoodSearchSubmission,
   ReconcileReport,
   SearchHistoryEntry,
   SearchRequest,
@@ -110,10 +113,14 @@ import {
   galleryDetailFixture,
   gallerySummaryFixture,
   normalizeSearchRequest,
+  neighborhoodFixturePage,
+  runNeighborhoodFixture,
   runSearchFixture,
+  searchFixtureIdBounds,
   searchFixturePage,
   searchFixtureQueryId,
   searchRequestValidationError,
+  type NeighborhoodFixtureResult,
   type SearchFixtureResult,
 } from "./searchFixture";
 
@@ -156,6 +163,8 @@ export interface BackendClient {
     expectedRevision: number,
   ): Promise<ApiResult<WindowPlacementSnapshot>>;
   searchSubmit(request: SearchRequest, omittedIds?: readonly GalleryId[]): Promise<ApiResult<SearchSubmission>>;
+  searchIdBounds(languages: readonly Language[]): Promise<ApiResult<GalleryIdBounds | null>>;
+  searchNeighborhood(request: NeighborhoodSearchRequest): Promise<ApiResult<NeighborhoodSearchSubmission>>;
   searchPageGet(queryId: string, page: number, requestId: string, omittedIds?: readonly GalleryId[], pageSize?: number): Promise<ApiResult<GalleryPage>>;
   searchPageCancel(requestId: string): Promise<ApiResult<boolean>>;
   galleryDetailGet(galleryId: GalleryDetail["id"], includeRelated?: boolean): Promise<ApiResult<GalleryDetail>>;
@@ -943,6 +952,7 @@ class BrowserMockBackend implements BackendClient {
     "app:exit-requested": new Set(),
   };
   private searchQueries = new Map<string, SearchFixtureResult>();
+  private neighborhoodQueries = new Map<string, NeighborhoodFixtureResult>();
   private downloadEntries = new Map<string, DownloadEntry>();
   private galleryPreviews = new Map<GalleryId, GalleryPreview>(readBrowserPreviewRecords().galleries.map((item) => [item.galleryId, item]));
   private artistPreviews = new Map<string, ArtistPreview>(readBrowserPreviewRecords().artists.map((item) => [item.artist.toLocaleLowerCase(), item]));
@@ -1329,6 +1339,26 @@ class BrowserMockBackend implements BackendClient {
     return ok({ queryId, firstPage });
   }
 
+  async searchIdBounds(languages: readonly Language[]): Promise<ApiResult<GalleryIdBounds | null>> {
+    return ok(searchFixtureIdBounds(languages));
+  }
+
+  async searchNeighborhood(request: NeighborhoodSearchRequest): Promise<ApiResult<NeighborhoodSearchSubmission>> {
+    if (!Number.isInteger(request.pageSize) || request.pageSize < 1 || request.pageSize > 200) {
+      return validationError("pageSize", "must be between 1 and 200");
+    }
+    const result = runNeighborhoodFixture(request);
+    const queryId = `fixture-nb-${request.anchorId}-${request.scope}-${request.pageSize}`;
+    this.neighborhoodQueries.set(queryId, result);
+    const firstPage = neighborhoodFixturePage(result, result.anchorPage);
+    return ok({
+      queryId,
+      anchorId: request.anchorId,
+      anchorPage: result.anchorPage,
+      firstPage,
+    });
+  }
+
   async searchPageGet(queryId: string, page: number, requestId: string, omittedIds?: readonly GalleryId[], pageSize?: number): Promise<ApiResult<GalleryPage>> {
     const normalizedQueryId = queryId.trim();
     const normalizedRequestId = requestId.trim();
@@ -1342,6 +1372,14 @@ class BrowserMockBackend implements BackendClient {
     if (!Number.isInteger(page) || page < 1) return validationError("page", "must be one-based");
     if (pageSize !== undefined && (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 200)) {
       return validationError("pageSize", "must be between 1 and 200");
+    }
+    const neighborhood = this.neighborhoodQueries.get(normalizedQueryId);
+    if (neighborhood) {
+      const pageResult = neighborhoodFixturePage(neighborhood, page, pageSize);
+      if ((pageResult.totalPages === 0 && page !== 1) || (pageResult.totalPages > 0 && page > pageResult.totalPages)) {
+        return validationError("page", "must not exceed the available search pages");
+      }
+      return ok(pageResult);
     }
     const fixture = this.searchQueries.get(normalizedQueryId);
     if (!fixture) {
@@ -3590,6 +3628,14 @@ class TauriBackend implements BackendClient {
 
   searchSubmit(request: SearchRequest, omittedIds?: readonly GalleryId[]): Promise<ApiResult<SearchSubmission>> {
     return invoke("search_submit", { request, ...(omittedIds?.length ? { omittedIds } : {}) });
+  }
+
+  searchIdBounds(languages: readonly Language[]): Promise<ApiResult<GalleryIdBounds | null>> {
+    return invoke("search_id_bounds", { languages: [...languages] });
+  }
+
+  searchNeighborhood(request: NeighborhoodSearchRequest): Promise<ApiResult<NeighborhoodSearchSubmission>> {
+    return invoke("search_neighborhood", { request });
   }
 
   searchPageGet(queryId: string, page: number, requestId: string, omittedIds?: readonly GalleryId[], pageSize?: number): Promise<ApiResult<GalleryPage>> {

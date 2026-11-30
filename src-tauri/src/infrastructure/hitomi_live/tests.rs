@@ -13,7 +13,10 @@ use crate::{
         ExistingPageVerification, GallerySummaryCache, RepositoryError, SearchRepository,
         TagCatalogSource,
     },
-    domain::{ArtifactRelativePath, GalleryId, Language, SearchRequest, SearchSort},
+    domain::{
+        ArtifactRelativePath, GalleryId, Language, NeighborhoodScope, NeighborhoodSearchRequest,
+        SearchRequest, SearchSort,
+    },
     infrastructure::{FilesystemArtifactStore, SqliteRepository},
     source::{
         hitomi::{
@@ -1750,6 +1753,143 @@ fn live_search_contract_covers_paging_filters_popular_and_related_without_networ
             .map(|gallery| gallery.id.get())
             .collect::<Vec<_>>(),
         vec![1002]
+    );
+}
+
+#[test]
+fn id_range_tokens_filter_before_candidate_truncation_and_bounds_use_ranged_samples() {
+    let origin = HITOMI_METADATA_ORIGIN;
+    let transport = Arc::new(FakeTransport::default());
+    let kr_url = format!("{origin}/n/index-korean.nozomi");
+    transport.respond(kr_url.clone(), "application/x-nozomi", nozomi(&[4_367_066, 4_367_060]));
+    transport.respond(kr_url.clone(), "application/x-nozomi", nozomi(&[8_090, 8_035]));
+
+    let adapter = HitomiLiveAdapter::with_transport(
+        HitomiLiveConfig {
+            max_candidate_ids: 2,
+            ..HitomiLiveConfig::default()
+        },
+        transport.clone(),
+    );
+    let bounds = adapter
+        .search_id_bounds(&[Language::Korean])
+        .unwrap()
+        .expect("korean bounds");
+    assert_eq!(bounds.min_id, 8_035);
+    assert_eq!(bounds.max_id, 4_367_066);
+    let mut ranges = transport.ranges_for(&kr_url);
+    ranges.sort();
+    assert_eq!(
+        ranges,
+        vec![Some("bytes=-64".to_owned()), Some("bytes=0-63".to_owned())]
+    );
+
+    // Repeat call hits in-memory TTL cache with zero extra requests.
+    let cached = adapter
+        .search_id_bounds(&[Language::Korean])
+        .unwrap()
+        .expect("cached bounds");
+    assert_eq!(cached, bounds);
+    assert_eq!(transport.call_count(&kr_url), 2);
+
+    // Search with an older range must filter BEFORE max_candidate_ids=2 truncation.
+    transport.respond(
+        kr_url.clone(),
+        "application/x-nozomi",
+        nozomi(&[4_367_066, 3_500_000, 2_200_000, 1_500_000, 8_035]),
+    );
+    transport.respond(
+        galleryinfo_script_url(2_200_000).unwrap(),
+        "text/javascript",
+        gallery_script(2_200_000, "Mid Gallery", "[]").into_bytes(),
+    );
+    transport.respond(
+        galleryinfo_script_url(1_500_000).unwrap(),
+        "text/javascript",
+        gallery_script(1_500_000, "Older Gallery", "[]").into_bytes(),
+    );
+    let ranged = adapter
+        .search_submit(&SearchRequest {
+            text: "id:1000000..2500000".into(),
+            include_tags: Vec::new(),
+            exclude_tags: Vec::new(),
+            languages: vec![Language::Korean],
+            sort: SearchSort::Recent,
+            page_size: 20,
+        })
+        .unwrap();
+    assert_eq!(
+        ranged
+            .first_page
+            .items
+            .iter()
+            .map(|item| item.id.get())
+            .collect::<Vec<_>>(),
+        vec![2_200_000, 1_500_000]
+    );
+}
+
+#[test]
+fn neighborhood_search_centers_anchor_fetches_only_active_page_and_ignores_omissions() {
+    let origin = HITOMI_METADATA_ORIGIN;
+    let transport = Arc::new(FakeTransport::default());
+    let all_url = format!("{origin}/index-all.nozomi");
+    // 9 galleries descending: 5000..=4992; page_size=3 -> anchor 4996 sits in the center of page 2 [4997, 4996, 4995].
+    let ids = [5000_u32, 4999, 4998, 4997, 4996, 4995, 4994, 4993, 4992];
+    transport.respond(all_url.clone(), "application/x-nozomi", nozomi(&ids));
+    for id in [4997_u64, 4996, 4995, 5000, 4999, 4998] {
+        transport.respond(
+            galleryinfo_script_url(id).unwrap(),
+            "text/javascript",
+            gallery_script(id, &format!("Neighbor {id}"), "[]").into_bytes(),
+        );
+    }
+
+    let adapter = HitomiLiveAdapter::with_transport(
+        HitomiLiveConfig {
+            max_candidate_ids: 9,
+            ..HitomiLiveConfig::default()
+        },
+        transport.clone(),
+    );
+    let submission = adapter
+        .search_neighborhood(&NeighborhoodSearchRequest {
+            anchor_id: GalleryId::new(4996).unwrap(),
+            scope: NeighborhoodScope::AllLanguages,
+            languages: vec![Language::Korean],
+            page_size: 3,
+        })
+        .unwrap();
+    assert_eq!(submission.anchor_page, 2);
+    assert_eq!(submission.first_page.page, 2);
+    assert_eq!(submission.first_page.total_pages, 3);
+    assert_eq!(
+        submission
+            .first_page
+            .items
+            .iter()
+            .map(|item| item.id.get())
+            .collect::<Vec<_>>(),
+        vec![4997, 4996, 4995]
+    );
+    // Page 1 and Page 3 metadata were NOT fetched just to open Page 2!
+    assert_eq!(transport.call_count(&galleryinfo_script_url(5000).unwrap()), 0);
+    assert_eq!(transport.call_count(&galleryinfo_script_url(4992).unwrap()), 0);
+
+    // Passing omitted_ids on a neighborhood page must NOT hide any gallery.
+    let page1 = adapter
+        .search_page_get_cancellable(
+            &submission.query_id,
+            1,
+            &[5000, 4999, 4996],
+            None,
+            &CancellationToken::new(),
+        )
+        .unwrap()
+        .expect("page 1 exists");
+    assert_eq!(
+        page1.items.iter().map(|item| item.id.get()).collect::<Vec<_>>(),
+        vec![5000, 4999, 4998]
     );
 }
 

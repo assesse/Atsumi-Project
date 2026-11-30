@@ -22,8 +22,8 @@ use crate::{
         TagCatalogSource,
     },
     domain::{
-        Gallery, GalleryId, GalleryMetadata, GallerySummary, SearchSort, SourcePageNumber,
-        TagCatalogEntry,
+        Gallery, GalleryId, GalleryIdBounds, GalleryMetadata, GallerySummary, Language,
+        SearchSort, SourcePageNumber, TagCatalogEntry,
     },
     source::{
         hitomi::{
@@ -55,6 +55,8 @@ const CATALOG_RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION: u32 = 16_384;
 const MAX_IMAGE_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
 const SOURCE_PAGE_FALLBACK_MAX_EDGE: u32 = 768;
+const ID_BOUNDS_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+const NOZOMI_BOUNDARY_SAMPLE_BYTES: usize = 64;
 
 #[derive(Debug, Clone)]
 pub struct HitomiLiveConfig {
@@ -104,6 +106,8 @@ pub struct HitomiLiveAdapter {
     metadata_cache: Mutex<TimedCache<u64, Arc<HitomiGalleryMetadata>>>,
     metadata_inflight: Mutex<HashMap<u64, Weak<Mutex<()>>>>,
     gg_cache: Mutex<Option<TimedValue<Arc<GgRoutingTable>>>>,
+    id_bounds_cache: Mutex<HashMap<Vec<Language>, TimedValue<Option<GalleryIdBounds>>>>,
+    nozomi_index_cache: Mutex<HashMap<String, TimedValue<Arc<Vec<u64>>>>>,
     queries: Mutex<QueryCache>,
     source_page_fallback_decode: Mutex<()>,
 }
@@ -159,6 +163,8 @@ impl HitomiLiveAdapter {
             metadata_cache: Mutex::new(TimedCache::new(metadata_capacity)),
             metadata_inflight: Mutex::new(HashMap::new()),
             gg_cache: Mutex::new(None),
+            id_bounds_cache: Mutex::new(HashMap::new()),
+            nozomi_index_cache: Mutex::new(HashMap::new()),
             queries: Mutex::new(QueryCache::new(query_capacity)),
             source_page_fallback_decode: Mutex::new(()),
         }
@@ -177,6 +183,8 @@ impl HitomiLiveAdapter {
         unpoison(self.metadata_cache.lock()).values.clear();
         unpoison(self.metadata_inflight.lock()).clear();
         *unpoison(self.gg_cache.lock()) = None;
+        unpoison(self.id_bounds_cache.lock()).clear();
+        unpoison(self.nozomi_index_cache.lock()).clear();
         unpoison(self.queries.lock()).clear();
         if let Some(cache) = &self.summary_cache {
             if let Err(error) = cache.gallery_summary_cache_clear() {
@@ -411,6 +419,54 @@ impl HitomiLiveAdapter {
         match self.fetch_nozomi_path(path) {
             Err(error) if error.code == SourceErrorCode::NotFound => Ok(Vec::new()),
             result => result,
+        }
+    }
+
+    fn fetch_cached_nozomi_index(&self, path: &str) -> Result<Arc<Vec<u64>>, SourceContractError> {
+        if let Some(cached) = unpoison(self.nozomi_index_cache.lock())
+            .get(path)
+            .filter(|entry| entry.inserted.elapsed() < ID_BOUNDS_CACHE_TTL)
+        {
+            return Ok(Arc::clone(&cached.value));
+        }
+        let ids = Arc::new(self.fetch_optional_nozomi_path(path)?);
+        let mut cache = unpoison(self.nozomi_index_cache.lock());
+        if cache.len() >= 12 {
+            cache.clear();
+        }
+        cache.insert(
+            path.to_owned(),
+            TimedValue {
+                inserted: Instant::now(),
+                value: Arc::clone(&ids),
+            },
+        );
+        Ok(ids)
+    }
+
+    fn fetch_nozomi_boundary_ids(
+        &self,
+        path: &str,
+        range: &str,
+    ) -> Result<Vec<u64>, SourceContractError> {
+        let payload = self.transport.execute(HttpRequest {
+            url: format!("{HITOMI_METADATA_ORIGIN}/{path}"),
+            expected: ExpectedContent::Nozomi,
+            max_bytes: NOZOMI_BOUNDARY_SAMPLE_BYTES * 4,
+            range: Some(range.to_owned()),
+            priority: HttpPriority::Critical,
+            cancellation: None,
+        });
+        match payload {
+            Ok(payload) => parse_nozomi_ids(&payload.bytes),
+            Err(error) if error.code == SourceErrorCode::NotFound => Ok(Vec::new()),
+            Err(error)
+                if error.http_status == Some(416)
+                    || error.code == SourceErrorCode::Protocol =>
+            {
+                self.fetch_optional_nozomi_path(path)
+            }
+            Err(error) => Err(error),
         }
     }
 

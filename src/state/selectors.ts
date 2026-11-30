@@ -1,4 +1,5 @@
 import type { Gallery, GalleryId, UiState } from "../core/types";
+import { matchesGalleryIdRangeFilter, parseGalleryIdRangeToken } from "../search/galleryIdRange";
 import { normalizeTokenValue } from "../search/searchTokens";
 import { participatingArtists } from "./autoFindFavorites";
 
@@ -14,6 +15,8 @@ const galleryHaystack = (gallery: Gallery): string => normalizeTokenValue([
 ].join(" "));
 
 const matchesSearchToken = (gallery: Gallery, rawToken: string): boolean => {
+  const idFilter = parseGalleryIdRangeToken(rawToken);
+  if (idFilter) return matchesGalleryIdRangeFilter(gallery.id, idFilter);
   const negative = rawToken.startsWith("-");
   const token = negative ? rawToken.slice(1) : rawToken;
   if (!token) return true;

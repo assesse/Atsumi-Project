@@ -29,6 +29,7 @@ type ViewHeaderProps = {
   searchFormId?: string;
   searchLabel?: string;
   filterControl?: ReactNode;
+  rangeControl?: ReactNode;
   searchEndControl?: ReactNode;
   search: SearchUi;
   searchPending?: boolean;
@@ -59,6 +60,7 @@ export function ViewHeader({
   searchFormId = "gallery-search-form",
   searchLabel = "검색",
   filterControl,
+  rangeControl,
   searchEndControl,
   search,
   searchPending = false,
@@ -236,6 +238,7 @@ export function ViewHeader({
           onCompositionEnd={(event) => { composing.current = false; setSelection({ start: event.currentTarget.selectionStart ?? 0, end: event.currentTarget.selectionEnd ?? 0 }); }}
           onKeyDown={keyDown}
         />
+        {rangeControl}
         {searchEndControl}
         {search.suggestionsOpen && visibleSuggestions.length ? (
           <div className="suggestions">
