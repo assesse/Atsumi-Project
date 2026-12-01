@@ -83,6 +83,7 @@ struct QuerySnapshot {
     filtered: Mutex<Option<(Vec<u64>, Arc<QuerySequence>)>>,
     random_access: bool,
     page_lead_offset: Option<usize>,
+    anchor_id: Option<u64>,
 }
 
 struct QuerySequence {
@@ -234,6 +235,7 @@ impl HitomiLiveAdapter {
             filtered: Mutex::new(None),
             random_access: false,
             page_lead_offset: None,
+            anchor_id: None,
         }))
     }
 
@@ -401,9 +403,22 @@ impl HitomiLiveAdapter {
         }
         let page_size = requested_page_size.unwrap_or(snapshot.request.page_size) as usize;
         if snapshot.random_access {
-            // Neighborhood queries deliberately show all chronological neighbors
-            // (ignoring omitted_ids) and fetch only the requested page's metadata.
-            let candidate_ids = &snapshot.source.candidate_ids;
+            // Neighborhood queries always pin the anchor gallery while
+            // honoring omitted_ids for all surrounding neighbors.
+            let filtered_storage: Vec<u64>;
+            let candidate_ids: &[u64] = if omitted_ids.is_empty() {
+                &snapshot.source.candidate_ids
+            } else {
+                let pinned = snapshot.anchor_id;
+                filtered_storage = snapshot
+                    .source
+                    .candidate_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| pinned == Some(*id) || omitted_ids.binary_search(id).is_err())
+                    .collect();
+                &filtered_storage
+            };
             let (start, end, total_pages) = neighborhood_page_slice(
                 candidate_ids.len(),
                 page,
@@ -656,6 +671,7 @@ impl SearchRepository for HitomiLiveAdapter {
     fn search_neighborhood(
         &self,
         request: &NeighborhoodSearchRequest,
+        omitted_ids: &[u64],
     ) -> Result<NeighborhoodSearchSubmission, RepositoryError> {
         let languages = if request.languages.is_empty() {
             vec![Language::Korean]
@@ -677,12 +693,16 @@ impl SearchRepository for HitomiLiveAdapter {
         };
         ordered.sort_unstable_by(|left, right| right.cmp(left));
         ordered.dedup();
+        let anchor_id = request.anchor_id.get() as u64;
+        if !omitted_ids.is_empty() {
+            ordered.retain(|&id| id == anchor_id || omitted_ids.binary_search(&id).is_err());
+        }
 
         let page_size = request.page_size as usize;
         let max_pages_each_side = (self.config.max_candidate_ids / page_size.max(1) / 2).clamp(1, 50);
         let plan = plan_neighborhood_window(
             &ordered,
-            request.anchor_id.get() as u64,
+            anchor_id,
             page_size,
             max_pages_each_side,
         );
@@ -699,9 +719,15 @@ impl SearchRepository for HitomiLiveAdapter {
             filtered: Mutex::new(None),
             random_access: true,
             page_lead_offset: plan.page_lead_offset,
+            anchor_id: Some(anchor_id),
         });
-        let first_page =
-            self.query_page_with_cancellation(&snapshot, plan.anchor_page, &[], None, None)?;
+        let first_page = self.query_page_with_cancellation(
+            &snapshot,
+            plan.anchor_page,
+            omitted_ids,
+            None,
+            None,
+        )?;
         let query_id = format!("hitomi-nb-{}", Uuid::new_v4());
         unpoison(self.queries.lock()).insert(query_id.clone(), snapshot);
         Ok(NeighborhoodSearchSubmission {

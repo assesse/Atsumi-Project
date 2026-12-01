@@ -3513,6 +3513,38 @@ mod tests {
         assert!(!active_ids().contains(&id));
     }
     #[test]
+    fn completed_archive_job_leaves_active_ids_before_complete_callback() {
+        let _queue_fixture = ARCHIVE_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = XArchiveState::default();
+        let draft = draft(&state);
+        let req = request(&draft);
+        let id = req.request_id.clone();
+        let pending = state.reserve_queued(id.clone()).unwrap();
+        let reserved = state.prepare_queued(pending, req).unwrap();
+        assert!(active_ids().contains(&id));
+        let root = tempfile::tempdir().unwrap();
+        let observed = Arc::new(Mutex::new(Vec::<(ArchiveProgressStage, bool)>::new()));
+        let sink = observed.clone();
+        let checked_id = id.clone();
+        let record = state
+            .save_reserved_with_progress(root.path(), reserved, move |value| {
+                sink.lock()
+                    .unwrap()
+                    .push((value.stage, active_ids().contains(&checked_id)));
+            })
+            .unwrap();
+        assert!(record.selected_content_complete);
+        assert!(!active_ids().contains(&id));
+        let observed = observed.lock().unwrap();
+        assert!(observed
+            .iter()
+            .any(|(stage, active)| *stage == ArchiveProgressStage::Preparing && *active));
+        assert!(observed
+            .iter()
+            .any(|(stage, active)| *stage == ArchiveProgressStage::Writing && *active));
+        assert_eq!(observed.last(), Some(&(ArchiveProgressStage::Complete, false)));
+    }
+    #[test]
     fn never_labels_html_error_payload_a_video_segment() {
         let _queue_fixture = ARCHIVE_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         for ext in ["mp4", "m4s", "ts", "aac", "vtt"] {

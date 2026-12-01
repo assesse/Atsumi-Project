@@ -152,6 +152,7 @@ pub trait SearchRepository: Send + Sync {
     fn search_neighborhood(
         &self,
         _request: &NeighborhoodSearchRequest,
+        _omitted_ids: &[u64],
     ) -> Result<NeighborhoodSearchSubmission, RepositoryError> {
         Err(RepositoryError::Other(
             "neighborhood search is unsupported by this repository".into(),

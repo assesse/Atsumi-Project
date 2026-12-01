@@ -363,10 +363,13 @@ impl ApplicationService {
     pub fn search_neighborhood(
         &self,
         request: NeighborhoodSearchRequest,
+        mut omitted_ids: Vec<u64>,
     ) -> Result<NeighborhoodSearchSubmission, ApplicationError> {
+        omitted_ids.sort_unstable();
+        omitted_ids.dedup();
         let request = request.normalized()?;
         self.search_repository()?
-            .search_neighborhood(&request)
+            .search_neighborhood(&request, &omitted_ids)
             .map_err(ApplicationError::from)
     }
 

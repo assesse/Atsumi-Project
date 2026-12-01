@@ -49,6 +49,7 @@ import type {
   MaintenanceAction,
   MaintenanceResult,
   NeighborhoodScope,
+  NeighborhoodSearchRequest,
   ApiResult,
   TagCatalogStatus,
   TagNamespace,
@@ -241,6 +242,14 @@ const getExploreSearchPage = (
   : omittedIds?.length ? backend.searchPageGet(queryId, page, requestId, omittedIds) : backend.searchPageGet(queryId, page, requestId);
 const submitExploreQuery = (request: SearchRequest, omittedIds: readonly GalleryId[]) =>
   omittedIds.length ? backend.searchSubmit(request, omittedIds) : backend.searchSubmit(request);
+const omitIdsForNeighborhood = (
+  ids: readonly GalleryId[],
+  anchorId: GalleryId,
+): readonly GalleryId[] => ids.includes(anchorId) ? ids.filter((id) => id !== anchorId) : ids;
+const submitNeighborhoodQuery = (
+  request: NeighborhoodSearchRequest,
+  omittedIds: readonly GalleryId[],
+) => omittedIds.length ? backend.searchNeighborhood(request, omittedIds) : backend.searchNeighborhood(request);
 
 const cloneSearchRequest = (request: SearchRequest): SearchRequest => ({
   ...request,
@@ -390,6 +399,8 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   }, []);
   const searchOmissions = useRef<readonly GalleryId[]>([]);
   const visibilityChoice = JSON.stringify(exploreVisibility);
+  const visibilityChoiceRef = useRef(visibilityChoice);
+  visibilityChoiceRef.current = visibilityChoice;
   useEffect(() => saveExploreVisibility(exploreVisibility), [exploreVisibility]);
   const [downloadIds, setDownloadIds] = useState<GalleryId[]>([]);
   const popularity = useDownloadPopularity(shell.backgroundReady, downloadIds);
@@ -1754,6 +1765,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     context.languages = sortedLangs;
     context.sort = "recent";
     context.label = `#${anchorId} 인근`;
+    context.visibilityChoice = visibilityChoiceRef.current;
     context.neighborhood = {
       anchorId,
       anchorPage: 1,
@@ -1793,12 +1805,13 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       target.query = { ...target.query, phase: "error", error };
       publishExploreContext(target);
     };
-    void backend.searchNeighborhood({
+    const omitted = omitIdsForNeighborhood(searchOmissions.current, anchorId);
+    void submitNeighborhoodQuery({
       anchorId,
       scope,
       languages: sortedLangs,
       pageSize,
-    }).then((result) => {
+    }, omitted).then((result) => {
       if (!isCurrent()) return;
       if (!result.ok) {
         fail(result.error);
@@ -1823,7 +1836,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       target.query = ready;
       target.exploreIds = resultIds;
       target.scrollTop = 0;
-      target.session.start(result.data.queryId, result.data.firstPage, [], pageSize);
+      target.session.start(result.data.queryId, result.data.firstPage, omitted, pageSize);
       pendingAnchorScroll.current = { contextId: target.id, anchorId: result.data.anchorId };
       publishExploreContext(target);
       setGalleries((current) => mergeGalleryPage(current, result.data.firstPage).galleries);
@@ -2050,15 +2063,16 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     const ids = ui.view === "explore" ? exploreIds : ui.view === "downloads" ? downloadIds : pendingAutoFindIds;
     return ids.flatMap((id) => {
       const gallery = displayGalleries.get(id);
-      return gallery && (ui.view !== "explore" || isNeighborhoodExplore || !omittedSet.has(id)) ? [gallery] : [];
+      const pinnedAnchor = isNeighborhoodExplore && activeNeighborhood?.anchorId === id;
+      return gallery && (ui.view !== "explore" || pinnedAnchor || !omittedSet.has(id)) ? [gallery] : [];
     });
-  }, [displayGalleries, downloadIds, exploreIds, isNeighborhoodExplore, omittedSet, pendingAutoFindIds, ui.view]);
+  }, [activeNeighborhood?.anchorId, displayGalleries, downloadIds, exploreIds, isNeighborhoodExplore, omittedSet, pendingAutoFindIds, ui.view]);
   // Explore is a submitted server query. Draft language/sort controls must not
   // filter or reorder the existing response before the next search is submitted.
   const visible = useVisibleGalleries(ui, scopedGalleries, popularity.ranks);
   const exploreViewportKey = ui.view === "explore" && query.page
     ? `${activeExploreContextId}/${query.submitToken}/${query.page.page}` : null;
-  const refillingExploreCards = exploreViewportKey !== null && !isNeighborhoodExplore && query.phase === "ready"
+  const refillingExploreCards = exploreViewportKey !== null && query.phase === "ready"
     && omittedSet.size > 0 && visible.length < exploreIds.length;
   // A batch may hide an entire page before replacements arrive. Keep the scrolled
   // portion tall enough that the browser cannot clamp the reader back to the top.
@@ -2066,11 +2080,11 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   const refillHeight = refillingExploreCards && readingExtent?.key === exploreViewportKey ? readingExtent.bottom : 0;
   const actionableVisibleIds = useMemo(
     () => visible
-      .filter((gallery) => isNeighborhoodExplore
+      .filter((gallery) => (isNeighborhoodExplore && activeNeighborhood?.anchorId === gallery.id)
         || (gallery.download?.state !== "quarantined"
           && !(ui.view === "explore" && (duplicateHiddenGalleryIds.has(gallery.id) || explorationExcludedGalleryIds.has(gallery.id)))))
       .map((gallery) => gallery.id),
-    [duplicateHiddenGalleryIds, explorationExcludedGalleryIds, isNeighborhoodExplore, ui.view, visible],
+    [activeNeighborhood?.anchorId, duplicateHiddenGalleryIds, explorationExcludedGalleryIds, isNeighborhoodExplore, ui.view, visible],
   );
   galleriesRef.current = displayGalleries;
   const allGalleries = useMemo(() => [...displayGalleries.values()], [displayGalleries]);
@@ -4128,16 +4142,35 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
 
   useEffect(() => {
     const context = activeExploreContextId ? exploreContexts.current.get(activeExploreContextId) : null;
-    if (ui.view !== "explore" || !context || context.neighborhood || !query.queryId || !query.page || query.phase === "error") return;
+    if (ui.view !== "explore" || !context || !query.queryId || !query.page || query.phase === "error") return;
     const choiceChanged = context.visibilityChoice !== undefined && context.visibilityChoice !== visibilityChoice;
     context.visibilityChoice = visibilityChoice;
     const targetPageSize = galleryViewportMeasured ? explorePageSize : undefined;
-    if (context.session.matchesVisibility(omittedIds, targetPageSize)) return;
-    const layoutOnlyChange = targetPageSize !== undefined && context.session.matchesVisibility(omittedIds);
+    const targetOmittedIds = context.neighborhood
+      ? omitIdsForNeighborhood(omittedIds, context.neighborhood.anchorId)
+      : omittedIds;
+    if (context.session.matchesVisibility(targetOmittedIds, targetPageSize)) return;
+    const layoutOnlyChange = targetPageSize !== undefined && context.session.matchesVisibility(targetOmittedIds);
     if (!choiceChanged) {
       if (query.phase === "loading-page" || context.refreshingVisibility === query) return;
       // The saved library streams in batches. Refill once after hydration.
       if (!layoutOnlyChange && downloadsLoading && (!exploreVisibility.completed || !exploreVisibility.duplicate)) return;
+    }
+    if (context.neighborhood) {
+      if (choiceChanged || layoutOnlyChange) {
+        startNeighborhoodSearch(context.neighborhood.anchorId, {
+          scope: context.neighborhood.scope,
+          languages: context.neighborhood.languages,
+          replace: true,
+        });
+        return;
+      }
+      void loadExplorePage(query.page.page, {
+        ids: targetOmittedIds,
+        pageSize: targetPageSize,
+        source: "library",
+      });
+      return;
     }
     if (targetPageSize !== undefined && context.request && context.request.pageSize !== targetPageSize) {
       context.request = { ...context.request, pageSize: targetPageSize };
@@ -4147,7 +4180,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       pageSize: targetPageSize,
       source: choiceChanged ? "filter" : layoutOnlyChange ? "layout" : "library",
     });
-  }, [activeExploreContextId, ui.view, query, visibilityChoice, exploreVisibility, downloadsLoading, omittedIds, galleryViewportMeasured, explorePageSize, loadExplorePage]);
+  }, [activeExploreContextId, ui.view, query, visibilityChoice, exploreVisibility, downloadsLoading, omittedIds, galleryViewportMeasured, explorePageSize, loadExplorePage, startNeighborhoodSearch]);
 
   const requestTagSuggestions = useCallback((query: string, namespace?: TagNamespace) => {
     const sequence = ++tagSuggestionSequence.current;
@@ -4868,6 +4901,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       displayMode={currentGalleryDisplayMode}
     >
       {items.map((gallery, index) => {
+        const isAnchorCard = isNeighborhoodExplore && activeNeighborhood?.anchorId === gallery.id;
         const card = <GalleryCard
           key={gallery.id}
           gallery={gallery}
@@ -4877,8 +4911,8 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
           explorationExcluded={duplicateHiddenGalleryIds.has(gallery.id) || explorationExcludedGalleryIds.has(gallery.id)}
           explorationExcludedLabel={duplicateHiddenGalleryIds.has(gallery.id) ? "중복 판정으로 제외" : "탐색에서 제외"}
           selected={ui.selection.ids.has(gallery.id)}
-          neighborhoodAnchor={isNeighborhoodExplore && activeNeighborhood?.anchorId === gallery.id}
-          disableBlindOverlay={isNeighborhoodExplore}
+          neighborhoodAnchor={isAnchorCard}
+          disableBlindOverlay={isAnchorCard}
           selectionContext={multiSelectionMode}
           favoriteMetadata={favoriteMetadataForDisplay}
           duplicateCandidateCount={duplicateCandidateCounts.get(gallery.id) ?? 0}
@@ -4891,7 +4925,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
             && gallery.id === internalArtifactProgress.galleryId
             ? internalArtifactProgress
             : undefined}
-          keyboardFocusable={(isNeighborhoodExplore
+          keyboardFocusable={(isAnchorCard
             || (gallery.download?.state !== "quarantined"
               && !duplicateHiddenGalleryIds.has(gallery.id)
               && !(ui.view === "explore" && explorationExcludedGalleryIds.has(gallery.id))))
@@ -5295,7 +5329,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
                   전체 언어
                 </button>
               </div>
-              <span className="neighborhood-visibility-note">다운로드·중복·제외 포함 전체 노출</span>
+              <GalleryVisibilityControls label="탐색 결과 표시" visibility={exploreVisibility} onChange={changeExploreVisibility} />
               <span className="context-summary">{visible.length}개 결과</span>
             </div> : <div className="explore-results-summary">
               <GalleryVisibilityControls label="탐색 결과 표시" visibility={exploreVisibility} onChange={changeExploreVisibility} />

@@ -20,6 +20,15 @@ type Measurement = {
   animations: string[];
   hoverCards: { kind: string; beforeTop: number; afterTop: number; clipTop: number; transform: string; overflowY: string }[];
   search: { inputWidth: number; inputRight: number; sortLeft: number; sortRight: number; boxRight: number };
+  anchorHighlight: {
+    outlineWidth: string;
+    outlineStyle: string;
+    outlineColor: string;
+    afterBorderWidth: string;
+    afterBorderColor: string;
+    hoverOutlineColor: string;
+    selectedOutlineColor: string;
+  };
 };
 
 async function measure(width: number, reducedMotion: boolean): Promise<Measurement> {
@@ -35,6 +44,7 @@ async function measure(width: number, reducedMotion: boolean): Promise<Measureme
       <div class="setting-row download-folder-setting"><div><strong>다운로드 폴더</strong></div><div class="setting-path-field"><div class="setting-path-control"><input aria-label="다운로드 폴더" value="D:\\Albums"><button class="text-button">폴더 선택</button></div></div></div></div>
       <header class="view-header"><form class="search-box"><span class="fluent"></span><input aria-label="검색"><div class="search-sort-control"><select><option>연간 인기순</option></select></div></form>${"<button class='icon-button'>·</button>".repeat(6)}</header>
       ${["gallery-card", "related-card", "danbooru-card"].map(kind => `<div class="gallery-viewport card-clip-fixture"><article class="${kind}">카드</article></div>`).join("")}
+      <div class="gallery-grid"><article class="gallery-card is-neighborhood-anchor" data-neighborhood-anchor="true" data-processing-tone="complete">기준</article></div>
       <section id="privacy"><button class="danbooru-related-card" aria-label="관계 미리보기"><span>123</span></button></section>
       <span class="spinner"></span><aside class="startup-status is-loading"><span class="startup-status-icon"></span>준비 중</aside><div class="danbooru-relations-status"><span></span>관계 확인 중</div>
       </div><script>
@@ -42,8 +52,17 @@ async function measure(width: number, reducedMotion: boolean): Promise<Measureme
       document.getElementById('privacy').dataset.privacyMode='on';
       const mask=getComputedStyle(card,'::after');
       const hoverCards=[...document.querySelectorAll('.card-clip-fixture>article')].map(element=>{const kind=element.className,beforeTop=element.getBoundingClientRect().top,clipTop=element.parentElement.getBoundingClientRect().top;element.classList.add('fixture-hover');return{kind,beforeTop,afterTop:element.getBoundingClientRect().top,clipTop,transform:getComputedStyle(element).transform,overflowY:getComputedStyle(element.parentElement).overflowY};});
+      const anchorEl=document.querySelector('.gallery-card.is-neighborhood-anchor');
+      const anchorIdle=getComputedStyle(anchorEl),anchorAfter=getComputedStyle(anchorEl,'::after');
+      const outlineWidth=anchorIdle.outlineWidth,outlineStyle=anchorIdle.outlineStyle,outlineColor=anchorIdle.outlineColor,afterBorderWidth=anchorAfter.borderTopWidth,afterBorderColor=anchorAfter.borderTopColor;
+      anchorEl.classList.add('fixture-hover');
+      const hoverOutlineColor=getComputedStyle(anchorEl).outlineColor;
+      anchorEl.classList.remove('fixture-hover');
+      anchorEl.classList.add('is-selected');
+      const selectedOutlineColor=getComputedStyle(anchorEl).outlineColor;
+      const anchorHighlight={outlineWidth,outlineStyle,outlineColor,afterBorderWidth,afterBorderColor,hoverOutlineColor,selectedOutlineColor};
       const input=document.querySelector('.search-box input').getBoundingClientRect(),sort=document.querySelector('.search-sort-control').getBoundingClientRect(),box=document.querySelector('.search-box').getBoundingClientRect();
-      const result={hoverCards,search:{inputWidth:input.width,inputRight:input.right,sortLeft:sort.left,sortRight:sort.right,boxRight:box.right},buttons:[...document.querySelectorAll('.settings-form button')].map(button=>{const b=button.getBoundingClientRect(),row=button.parentElement.getBoundingClientRect();return{label:button.textContent,width:b.width,height:b.height,rowWidth:row.width,overflow:b.right>row.right||b.left<row.left}}),maskOff,mask:{content:mask.content,position:mask.position,inset:mask.inset,opacity:mask.opacity,display:mask.display,backdrop:mask.backdropFilter,animation:mask.animationName},reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,animations:[...document.querySelectorAll('.spinner,.startup-status-icon,.danbooru-relations-status > span')].map(element=>getComputedStyle(element).animationName)};
+      const result={hoverCards,anchorHighlight,search:{inputWidth:input.width,inputRight:input.right,sortLeft:sort.left,sortRight:sort.right,boxRight:box.right},buttons:[...document.querySelectorAll('.settings-form button')].map(button=>{const b=button.getBoundingClientRect(),row=button.parentElement.getBoundingClientRect();return{label:button.textContent,width:b.width,height:b.height,rowWidth:row.width,overflow:b.right>row.right||b.left<row.left}}),maskOff,mask:{content:mask.content,position:mask.position,inset:mask.inset,opacity:mask.opacity,display:mask.display,backdrop:mask.backdropFilter,animation:mask.animationName},reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,animations:[...document.querySelectorAll('.spinner,.startup-status-icon,.danbooru-relations-status > span')].map(element=>getComputedStyle(element).animationName)};
       const output=document.createElement('output');output.id='design-policy-result';output.setAttribute('data-result',encodeURIComponent(JSON.stringify(result)));document.body.append(output);
       </script></body></html>`);
     const stdout = await new Promise<string>((resolve, reject) => execFile(edge!, ["--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--host-resolver-rules=MAP * ~NOTFOUND", `--user-data-dir=${path.join(directory, "profile")}`, `--window-size=${width},900`, "--force-device-scale-factor=1", ...(reducedMotion ? ["--force-prefers-reduced-motion"] : []), "--virtual-time-budget=500", "--dump-dom", pathToFileURL(fixture).href], { timeout: 20000, maxBuffer: 4 * 1024 ** 2, encoding: "utf8", windowsHide: true }, (error, output) => error ? reject(error) : resolve(output)));
@@ -69,6 +88,15 @@ describe.skipIf(!edge)("design-policy browser layout", () => {
     expect(result.search.inputWidth).toBeGreaterThan(80);
     expect(result.search.inputRight).toBeLessThanOrEqual(result.search.sortLeft);
     expect(result.search.sortRight).toBeLessThan(result.search.boxRight);
+    expect(result.anchorHighlight).toEqual({
+      outlineWidth: "3px",
+      outlineStyle: "solid",
+      outlineColor: "rgb(255, 174, 0)",
+      afterBorderWidth: "3px",
+      afterBorderColor: "rgb(255, 174, 0)",
+      hoverOutlineColor: "rgb(255, 200, 64)",
+      selectedOutlineColor: "rgb(255, 174, 0)",
+    });
     for (const button of result.buttons) {
       expect(button.height, button.label).toBeGreaterThanOrEqual(32);
       expect(button.height, button.label).toBeLessThanOrEqual(38);

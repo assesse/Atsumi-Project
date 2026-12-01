@@ -645,7 +645,8 @@ function GalleryCardComponent({
     {menu.anchor && !isExplorationBlind ? <AlbumContextMenu anchor={menu.anchor} close={menu.close} label={displayTitle} gallery={{ ...gallery, download }} actions={menuActions} /> : null}
     {menu.anchor && isExplorationBlind && onInspectExclusion && onRestoreExclusion ? <ExcludedAlbumMenu
       anchor={menu.anchor} close={menu.close} label={displayTitle} galleryId={gallery.id} pending={pendingAction}
-      onInspect={onInspectExclusion} onRestore={onRestoreExclusion} onOpenRetained={(id) => onOpenDetail(id)} /> : null}
+      onInspect={onInspectExclusion} onRestore={onRestoreExclusion} onOpenRetained={(id) => onOpenDetail(id)}
+      onOpenNeighborhood={onOpenNeighborhood} /> : null}
     </>
   );
 }

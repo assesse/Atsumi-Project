@@ -655,6 +655,8 @@ mod detail_original_protocol_tests {
 struct TrayMenuState {
     work_status: MenuItem<tauri::Wry>,
     event_refresh_pending: Arc<AtomicBool>,
+    immediate_refresh_pending: Arc<AtomicBool>,
+    refresh_lock: std::sync::Mutex<()>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -734,6 +736,10 @@ fn refresh_tray_work_status(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
+    let menu_state = app.try_state::<TrayMenuState>();
+    let _refresh_guard = menu_state
+        .as_ref()
+        .map(|menu| menu.refresh_lock.lock().unwrap_or_else(|e| e.into_inner()));
     let work = match state.active_work_snapshot() {
         Ok(snapshot) => Some(TrayWorkCounts {
             active_downloads: snapshot.downloads.active_count,
@@ -751,7 +757,7 @@ fn refresh_tray_work_status(app: &tauri::AppHandle) {
         }
     };
     let label = tray_work_status_label(work);
-    if let Some(menu_state) = app.try_state::<TrayMenuState>() {
+    if let Some(menu_state) = menu_state.as_ref() {
         if let Err(error) = menu_state.work_status.set_text(&label) {
             tracing::warn!(error = %error, "could not update tray work status");
         }
@@ -767,6 +773,64 @@ fn claim_tray_event_refresh(pending: &AtomicBool) -> bool {
     pending
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
+}
+
+fn should_refresh_tray_work_status_immediately(event: &TrayIconEvent) -> bool {
+    matches!(
+        event,
+        TrayIconEvent::Enter { .. }
+            | TrayIconEvent::Click {
+                button: MouseButton::Right,
+                button_state: MouseButtonState::Down | MouseButtonState::Up,
+                ..
+            }
+    )
+}
+
+fn refresh_tray_work_status_now(app: &tauri::AppHandle) {
+    let Some(menu_state) = app.try_state::<TrayMenuState>() else {
+        return;
+    };
+    let pending = Arc::clone(&menu_state.immediate_refresh_pending);
+    if !claim_tray_event_refresh(&pending) {
+        return;
+    }
+    let worker_pending = Arc::clone(&pending);
+    let refresh_app = app.clone();
+    if let Err(error) = thread::Builder::new()
+        .name("atsumi-tray-work-refresh-now".into())
+        .spawn(move || {
+            worker_pending.store(false, Ordering::Release);
+            refresh_tray_work_status(&refresh_app);
+        })
+    {
+        pending.store(false, Ordering::Release);
+        tracing::warn!(error = %error, "could not refresh tray work status immediately");
+    }
+}
+
+pub(crate) fn notify_work_status_changed(app: &tauri::AppHandle) {
+    schedule_tray_work_status_refresh(app);
+}
+
+/// Refreshes the tray work status when managed platform work starts and again
+/// when its work guard drops (declare this before the work guard so the active
+/// ID is already removed before the completion refresh runs).
+pub(crate) struct WorkStatusGuard {
+    app: tauri::AppHandle,
+}
+
+impl WorkStatusGuard {
+    pub(crate) fn new(app: tauri::AppHandle) -> Self {
+        notify_work_status_changed(&app);
+        Self { app }
+    }
+}
+
+impl Drop for WorkStatusGuard {
+    fn drop(&mut self) {
+        notify_work_status_changed(&self.app);
+    }
 }
 
 /// Event relays can deliver a rapid progress burst.  Coalesce that burst into
@@ -1451,16 +1515,8 @@ pub fn run_with_context(context: tauri::Context<tauri::Wry>) -> tauri::Result<()
             }
         }))
         .on_tray_icon_event(|app, event| {
-            let refresh_status = matches!(
-                event,
-                TrayIconEvent::Click {
-                    button: MouseButton::Right,
-                    button_state: MouseButtonState::Up,
-                    ..
-                }
-            );
-            if refresh_status {
-                schedule_tray_work_status_refresh(app);
+            if should_refresh_tray_work_status_immediately(&event) {
+                refresh_tray_work_status_now(app);
             }
             let restore = matches!(
                 event,
@@ -1586,6 +1642,8 @@ pub fn run_with_context(context: tauri::Context<tauri::Wry>) -> tauri::Result<()
             app.manage(TrayMenuState {
                 work_status: tray_status,
                 event_refresh_pending: Arc::new(AtomicBool::new(false)),
+                immediate_refresh_pending: Arc::new(AtomicBool::new(false)),
+                refresh_lock: std::sync::Mutex::new(()),
             });
             schedule_tray_work_status_refresh(app.handle());
             if let Some(window) = app.get_window("main") {
@@ -2009,8 +2067,9 @@ mod tray_menu_tests {
     };
 
     use super::{
-        claim_tray_event_refresh, minimize_to_tray, shutdown_all_then_exit, tray_quit_action,
-        tray_work_status_label, TrayQuitAction, TrayWorkCounts,
+        claim_tray_event_refresh, minimize_to_tray, should_refresh_tray_work_status_immediately,
+        shutdown_all_then_exit, tray_quit_action, tray_work_status_label, TrayQuitAction,
+        TrayWorkCounts,
     };
 
     #[test]
@@ -2126,6 +2185,45 @@ mod tray_menu_tests {
         assert!(!claim_tray_event_refresh(&pending));
         pending.store(false, Ordering::Release);
         assert!(claim_tray_event_refresh(&pending));
+    }
+
+    #[test]
+    fn tray_hover_and_right_click_trigger_immediate_status_refresh() {
+        use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent, TrayIconId};
+        use tauri::{PhysicalPosition, PhysicalSize, Rect};
+
+        let id = TrayIconId::new("main");
+        let position = PhysicalPosition::new(0.0, 0.0);
+        let rect = Rect {
+            position: PhysicalPosition::new(0, 0).into(),
+            size: PhysicalSize::new(16, 16).into(),
+        };
+        assert!(should_refresh_tray_work_status_immediately(&TrayIconEvent::Enter {
+            id: id.clone(),
+            position,
+            rect,
+        }));
+        for button_state in [MouseButtonState::Down, MouseButtonState::Up] {
+            assert!(should_refresh_tray_work_status_immediately(&TrayIconEvent::Click {
+                id: id.clone(),
+                position,
+                rect,
+                button: MouseButton::Right,
+                button_state,
+            }));
+            assert!(!should_refresh_tray_work_status_immediately(&TrayIconEvent::Click {
+                id: id.clone(),
+                position,
+                rect,
+                button: MouseButton::Left,
+                button_state,
+            }));
+        }
+        assert!(!should_refresh_tray_work_status_immediately(&TrayIconEvent::Leave {
+            id,
+            position,
+            rect,
+        }));
     }
 }
 

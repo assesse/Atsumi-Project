@@ -1798,6 +1798,7 @@ pub async fn pinterest_download(
                 .generation(),
         ))
     })?;
+    let _work_status = crate::WorkStatusGuard::new(app.clone());
     run_guarded(guard, move |cancel| {
         download_session(&app, &pin_id, &root, cancel, generation)
     })
@@ -1827,6 +1828,7 @@ pub async fn pinterest_download_batch(
                 .generation(),
         ))
     })?;
+    let _work_status = crate::WorkStatusGuard::new(app.clone());
     run_guarded(guard, move |cancel| {
         Ok(download_batch_with(
             &ids,
@@ -1889,6 +1891,7 @@ pub async fn pinterest_library_action(
         .map_err(|_| "다운로드 설정을 읽지 못했습니다.")?
         .download_root;
     let guard = state.begin_platform_work(|| OperationGuard::begin(request_id, true))?;
+    let _work_status = crate::WorkStatusGuard::new(window.app_handle().clone());
     run_guarded(guard, move |cancel| {
         check_cancel(cancel)?;
         match action.as_str() {

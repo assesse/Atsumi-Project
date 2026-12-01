@@ -1753,7 +1753,9 @@ pub async fn pixiv_download(
             },
         ))
     })?;
+    let work_status = crate::WorkStatusGuard::new(window.app_handle().clone());
     blocking(move || {
+        let _work_status = work_status;
         let _guard = guard;
         observed("pixiv_download", || {
             download_with_session(&id, &root, cancel, &lease)
@@ -1832,12 +1834,15 @@ pub async fn pixiv_download_batch(
         Ok(work)
     })?;
     let app = window.app_handle().clone();
+    let _batch_work_status = crate::WorkStatusGuard::new(app.clone());
     let mut outcomes = Vec::new();
     for (id, cancel, guard) in work {
         let output_id = id.clone();
         let root = root.clone();
         let lease = lease.clone();
+        let item_work_status = crate::WorkStatusGuard::new(app.clone());
         let result = blocking(move || {
+            let _work_status = item_work_status;
             let _guard = guard;
             observed("pixiv_download", || {
                 download_with_session(&id, &root, cancel, &lease)
@@ -2000,7 +2005,9 @@ pub async fn pixiv_library_action(
             registry: jobs().clone(),
         })
     })?;
+    let work_status = crate::WorkStatusGuard::new(window.app_handle().clone());
     blocking(move || {
+        let _work_status = work_status;
         let _guard = guard;
         observed("pixiv_library_action", || {
             if action == "open" {

@@ -164,7 +164,7 @@ export interface BackendClient {
   ): Promise<ApiResult<WindowPlacementSnapshot>>;
   searchSubmit(request: SearchRequest, omittedIds?: readonly GalleryId[]): Promise<ApiResult<SearchSubmission>>;
   searchIdBounds(languages: readonly Language[]): Promise<ApiResult<GalleryIdBounds | null>>;
-  searchNeighborhood(request: NeighborhoodSearchRequest): Promise<ApiResult<NeighborhoodSearchSubmission>>;
+  searchNeighborhood(request: NeighborhoodSearchRequest, omittedIds?: readonly GalleryId[]): Promise<ApiResult<NeighborhoodSearchSubmission>>;
   searchPageGet(queryId: string, page: number, requestId: string, omittedIds?: readonly GalleryId[], pageSize?: number): Promise<ApiResult<GalleryPage>>;
   searchPageCancel(requestId: string): Promise<ApiResult<boolean>>;
   galleryDetailGet(galleryId: GalleryDetail["id"], includeRelated?: boolean): Promise<ApiResult<GalleryDetail>>;
@@ -1343,14 +1343,14 @@ class BrowserMockBackend implements BackendClient {
     return ok(searchFixtureIdBounds(languages));
   }
 
-  async searchNeighborhood(request: NeighborhoodSearchRequest): Promise<ApiResult<NeighborhoodSearchSubmission>> {
+  async searchNeighborhood(request: NeighborhoodSearchRequest, omittedIds?: readonly GalleryId[]): Promise<ApiResult<NeighborhoodSearchSubmission>> {
     if (!Number.isInteger(request.pageSize) || request.pageSize < 1 || request.pageSize > 200) {
       return validationError("pageSize", "must be between 1 and 200");
     }
-    const result = runNeighborhoodFixture(request);
-    const queryId = `fixture-nb-${request.anchorId}-${request.scope}-${request.pageSize}`;
+    const result = runNeighborhoodFixture(request, omittedIds);
+    const queryId = `fixture-nb-${request.anchorId}-${request.scope}-${request.pageSize}-${omittedIds?.length ?? 0}`;
     this.neighborhoodQueries.set(queryId, result);
-    const firstPage = neighborhoodFixturePage(result, result.anchorPage);
+    const firstPage = neighborhoodFixturePage(result, result.anchorPage, omittedIds);
     return ok({
       queryId,
       anchorId: request.anchorId,
@@ -1375,7 +1375,7 @@ class BrowserMockBackend implements BackendClient {
     }
     const neighborhood = this.neighborhoodQueries.get(normalizedQueryId);
     if (neighborhood) {
-      const pageResult = neighborhoodFixturePage(neighborhood, page, pageSize);
+      const pageResult = neighborhoodFixturePage(neighborhood, page, omittedIds, pageSize);
       if ((pageResult.totalPages === 0 && page !== 1) || (pageResult.totalPages > 0 && page > pageResult.totalPages)) {
         return validationError("page", "must not exceed the available search pages");
       }
@@ -3634,8 +3634,8 @@ class TauriBackend implements BackendClient {
     return invoke("search_id_bounds", { languages: [...languages] });
   }
 
-  searchNeighborhood(request: NeighborhoodSearchRequest): Promise<ApiResult<NeighborhoodSearchSubmission>> {
-    return invoke("search_neighborhood", { request });
+  searchNeighborhood(request: NeighborhoodSearchRequest, omittedIds?: readonly GalleryId[]): Promise<ApiResult<NeighborhoodSearchSubmission>> {
+    return invoke("search_neighborhood", { request, ...(omittedIds?.length ? { omittedIds } : {}) });
   }
 
   searchPageGet(queryId: string, page: number, requestId: string, omittedIds?: readonly GalleryId[], pageSize?: number): Promise<ApiResult<GalleryPage>> {

@@ -81,6 +81,30 @@ struct Snapshot {
     maximized: bool,
     recently_closed: usize,
 }
+#[derive(Default)]
+struct ActiveDownloads {
+    pending: std::collections::VecDeque<String>,
+}
+impl ActiveDownloads {
+    fn start(&mut self, url: &str) {
+        self.pending.push_back(url.to_owned());
+    }
+    fn finish(&mut self, url: &str) {
+        if let Some(index) = self.pending.iter().position(|entry| entry == url) {
+            self.pending.remove(index);
+        } else {
+            // Redirects or URL normalization can change the final URL reported
+            // by DownloadEvent::Finished; never leave a completed download stuck.
+            self.pending.pop_front();
+        }
+    }
+    fn len(&self) -> usize {
+        self.pending.len()
+    }
+    fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+}
 struct Browser {
     gateway: Arc<proxy::Gateway>,
     root: PathBuf,
@@ -95,7 +119,7 @@ struct Browser {
     tabs: Mutex<Vec<Tab>>,
     active: Mutex<Option<String>>,
     busy: AtomicBool,
-    downloads: Mutex<std::collections::HashMap<String, usize>>,
+    downloads: Mutex<ActiveDownloads>,
     notice: Mutex<Option<String>>,
     bounds: Mutex<(f64, f64, f64, f64)>,
 }
@@ -106,7 +130,7 @@ impl Browser {
             active: self.active.lock().unwrap().clone(),
             network: self.network.lock().unwrap().clone(),
             profiles: self.profiles.lock().unwrap().clone(),
-            downloads: self.downloads.lock().unwrap().values().sum(),
+            downloads: self.downloads.lock().unwrap().len(),
             notice: self.notice.lock().unwrap().clone(),
             preferences: self.preferences.lock().unwrap().clone(),
             password_saving_available: self.password_saving_available.load(Ordering::Acquire),
@@ -322,21 +346,13 @@ fn new_tab(app: &tauri::AppHandle, input: &str, activate: bool) -> Result<String
                     if dl_state.busy.load(Ordering::Acquire) {
                         return false;
                     }
-                    *downloads.entry(url.to_string()).or_default() += 1;
+                    downloads.start(url.as_str());
                     drop(downloads);
                     *dl_state.notice.lock().unwrap() =
                         Some("브라우저에서 파일을 받는 중입니다.".into());
                 }
                 DownloadEvent::Finished { url, success, .. } => {
-                    {
-                        let mut downloads = dl_state.downloads.lock().unwrap();
-                        if let Some(count) = downloads.get_mut(url.as_str()) {
-                            *count -= 1;
-                            if *count == 0 {
-                                downloads.remove(url.as_str());
-                            }
-                        }
-                    }
+                    dl_state.downloads.lock().unwrap().finish(url.as_str());
                     *dl_state.notice.lock().unwrap() = Some(
                         if success {
                             "다운로드 완료"
@@ -1067,6 +1083,28 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn active_downloads_clear_on_exact_and_redirected_finish() {
+        let mut downloads = ActiveDownloads::default();
+        assert!(downloads.is_empty());
+
+        downloads.start("https://x.com/i/media/1");
+        assert_eq!(downloads.len(), 1);
+        downloads.finish("https://pbs.twimg.com/media/final.jpg?name=orig");
+        assert!(downloads.is_empty());
+
+        downloads.start("https://example.com/a");
+        downloads.start("https://example.com/b");
+        assert_eq!(downloads.len(), 2);
+        downloads.finish("https://example.com/b");
+        assert_eq!(downloads.len(), 1);
+        downloads.finish("https://cdn.example.com/redirected-a");
+        assert!(downloads.is_empty());
+
+        // Extra finish events when idle must remain a safe no-op.
+        downloads.finish("https://example.com/extra");
+        assert!(downloads.is_empty());
+    }
     #[test]
     fn damaged_preferences_never_restore_direct_connections() {
         let root =

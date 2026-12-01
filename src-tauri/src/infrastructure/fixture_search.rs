@@ -40,6 +40,7 @@ struct FixtureGallery {
 enum StoredFixtureQuery {
     Standard(SearchRequest),
     Neighborhood {
+        anchor_id: u64,
         ids: Vec<u64>,
         page_size: usize,
         page_lead_offset: Option<usize>,
@@ -168,14 +169,26 @@ impl FixtureSearchRepository {
                 self.page_for(&req, page, omitted_ids)
             }
             StoredFixtureQuery::Neighborhood {
+                anchor_id,
                 ids,
                 page_size,
                 page_lead_offset,
             } => {
                 let effective_size = page_size_override.map_or(*page_size, |size| size as usize);
+                let visible_ids: Vec<u64>;
+                let active_ids: &[u64] = if omitted_ids.is_empty() {
+                    ids
+                } else {
+                    visible_ids = ids
+                        .iter()
+                        .copied()
+                        .filter(|id| *id == *anchor_id || omitted_ids.binary_search(id).is_err())
+                        .collect();
+                    &visible_ids
+                };
                 let (start, end, total_pages) =
-                    neighborhood_page_slice(ids.len(), page, effective_size, *page_lead_offset);
-                let items = ids[start..end]
+                    neighborhood_page_slice(active_ids.len(), page, effective_size, *page_lead_offset);
+                let items = active_ids[start..end]
                     .iter()
                     .filter_map(|&id| GalleryId::new(id as i64).ok())
                     .filter_map(|id| self.galleries.get(&id))
@@ -282,7 +295,9 @@ impl SearchRepository for FixtureSearchRepository {
     fn search_neighborhood(
         &self,
         request: &NeighborhoodSearchRequest,
+        omitted_ids: &[u64],
     ) -> Result<NeighborhoodSearchSubmission, RepositoryError> {
+        let anchor_id = request.anchor_id.get() as u64;
         let mut ordered = self
             .galleries
             .values()
@@ -295,14 +310,18 @@ impl SearchRepository for FixtureSearchRepository {
             .collect::<Vec<_>>();
         ordered.sort_unstable_by(|left, right| right.cmp(left));
         ordered.dedup();
+        if !omitted_ids.is_empty() {
+            ordered.retain(|&id| id == anchor_id || omitted_ids.binary_search(&id).is_err());
+        }
         let page_size = request.page_size as usize;
-        let plan = plan_neighborhood_window(&ordered, request.anchor_id.get() as u64, page_size, 50);
+        let plan = plan_neighborhood_window(&ordered, anchor_id, page_size, 50);
         let stored = StoredFixtureQuery::Neighborhood {
+            anchor_id,
             ids: plan.ids,
             page_size,
             page_lead_offset: plan.page_lead_offset,
         };
-        let first_page = self.page_for_stored(&stored, plan.anchor_page, &[], None);
+        let first_page = self.page_for_stored(&stored, plan.anchor_page, omitted_ids, None);
         let query_id = format!(
             "fixture-nb-{}-{:?}-{}",
             request.anchor_id.get(),

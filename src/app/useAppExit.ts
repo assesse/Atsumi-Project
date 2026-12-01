@@ -77,6 +77,39 @@ export function useAppExit(api: AppExitApi, showToast: (message: string) => void
     setOpen(false);
   }, []);
 
+  const hasActiveSnapshotWork = snapshot !== null && hasActiveWork(snapshot);
+
+  useEffect(() => {
+    if (!open || !hasActiveSnapshotWork || actionPending) return;
+    let cancelled = false;
+    let inFlight = false;
+    const timer = window.setInterval(() => {
+      if (cancelled || inFlight || !mounted.current || !openRef.current || actionPendingRef.current) return;
+      inFlight = true;
+      const sequence = ++snapshotSequence.current;
+      const isCurrent = () => !cancelled && mounted.current && openRef.current && !actionPendingRef.current && sequence === snapshotSequence.current;
+      void (async () => {
+        try {
+          const result = await api.appActiveWorkSnapshot();
+          if (!isCurrent()) return;
+          if (result.ok) {
+            setSnapshot(result.data);
+            setStatusError(false);
+            setForceQuitArmed(false);
+          }
+        } catch {
+          // Keep the last verified active-work snapshot on a transient background poll failure.
+        } finally {
+          inFlight = false;
+        }
+      })();
+    }, 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [api, open, hasActiveSnapshotWork, actionPending]);
+
   useEffect(() => {
     let disposed = false;
     let unlisten: Unsubscribe | undefined;

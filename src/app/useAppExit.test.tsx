@@ -339,4 +339,37 @@ describe("useAppExit", () => {
     await hook.unmount();
     expect(fake.unsubscribe).toHaveBeenCalledOnce();
   });
+
+  it("refreshes active work while open so completed downloads clear without reopening", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeApi();
+      fake.api.appActiveWorkSnapshot
+        .mockResolvedValueOnce(success(activeSnapshot))
+        .mockResolvedValueOnce(success(idleSnapshot));
+      const hook = await mountExit(fake.api);
+      await act(async () => hook.current.openExitConfirm());
+      expect(hook.current.dialogProps.snapshot).toEqual(activeSnapshot);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(hook.current.dialogProps.snapshot).toEqual(idleSnapshot);
+      expect(fake.api.appActiveWorkSnapshot).toHaveBeenCalledTimes(2);
+
+      // Once idle, background polling stops instead of continuing unnecessarily.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(fake.api.appActiveWorkSnapshot).toHaveBeenCalledTimes(2);
+
+      await act(async () => { await hook.current.dialogProps.onQuit(); });
+      expect(fake.api.appQuit).toHaveBeenCalledExactlyOnceWith({
+        expectedWorkSetFingerprint: "idle",
+        confirmActiveWork: false,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -1718,39 +1718,36 @@ h2 {
   box-shadow: inset 0 0 0 2px var(--primary-strong), 0 4px 12px rgba(19, 47, 54, 0.08);
 }
 
-.gallery-card.is-neighborhood-anchor {
-  box-shadow: inset 0 0 0 2px #d9822b, 0 0 0 2px rgba(217, 130, 43, 0.3);
-}
-
-.gallery-card.is-neighborhood-anchor:hover {
-  box-shadow: inset 0 0 0 2px #d9822b, 0 0 0 2px rgba(217, 130, 43, 0.36), 0 4px 12px rgba(19, 47, 54, 0.08);
-}
-
-.gallery-card.is-neighborhood-anchor.is-selected,
-.gallery-card.is-neighborhood-anchor.is-selected:hover {
-  box-shadow: inset 0 0 0 2px var(--primary-strong), 0 0 0 3px #d9822b;
+.gallery-grid:has(.gallery-card.is-neighborhood-anchor) {
+  padding: 6px;
 }
 
 .neighborhood-anchor-badge {
   position: absolute;
   top: 8px;
   left: 8px;
-  z-index: 6;
-  padding: 2px 7px;
+  z-index: 13;
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 246, 209, 0.72);
   border-radius: 999px;
-  background: #d9822b;
-  color: #fff;
+  background: #ffae00;
+  color: #161006;
   font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.03em;
   line-height: 1.3;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.32);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
   pointer-events: none;
+}
+
+.gallery-card:not(.is-compact):has(> .card-select-toggle) .neighborhood-anchor-badge {
+  left: 40px;
 }
 
 .gallery-card.is-compact .neighborhood-anchor-badge {
   top: 8px;
-  left: 40px;
+  left: 50%;
+  transform: translateX(-50%);
 }
 
 .neighborhood-context-strip {
@@ -1767,8 +1764,8 @@ h2 {
   height: 30px;
   padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, #d9822b 55%, var(--line));
-  background: color-mix(in srgb, #d9822b 14%, var(--surface));
+  border: 1px solid color-mix(in srgb, #ffae00 68%, var(--line));
+  background: color-mix(in srgb, #ffae00 18%, var(--surface));
   color: var(--text);
   font: inherit;
   font-size: var(--font-size-min);
@@ -1779,7 +1776,7 @@ h2 {
 
 .neighborhood-anchor-jump:hover,
 .neighborhood-anchor-jump:focus-visible {
-  background: color-mix(in srgb, #d9822b 22%, var(--surface));
+  background: color-mix(in srgb, #ffae00 28%, var(--surface));
 }
 
 .neighborhood-scope-toggle {
@@ -1807,11 +1804,6 @@ h2 {
 .neighborhood-scope-toggle button.is-active {
   background: var(--primary-soft);
   color: var(--primary-strong, var(--primary));
-}
-
-.neighborhood-visibility-note {
-  color: var(--muted);
-  font-size: var(--font-size-min);
 }
 
 .selection-indicator {
@@ -7129,6 +7121,69 @@ dialog,
 .gallery-card.is-selected:hover {
   background: var(--surface-selected);
   box-shadow: inset 0 0 0 2px var(--primary), 0 8px 18px rgba(0, 0, 0, 0.22);
+}
+
+.gallery-card.is-neighborhood-anchor[data-neighborhood-anchor="true"] {
+  z-index: 3;
+  background: color-mix(in srgb, #ffae00 13%, var(--surface));
+  outline: 3px solid #ffae00;
+  outline-offset: 2px;
+  box-shadow:
+    0 0 0 5px rgba(255, 174, 0, 0.24),
+    0 0 22px 4px rgba(255, 174, 0, 0.42),
+    0 10px 26px rgba(0, 0, 0, 0.42);
+}
+
+.gallery-card.is-neighborhood-anchor[data-neighborhood-anchor="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  border: 3px solid #ffae00;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(255, 246, 209, 0.55);
+  pointer-events: none;
+}
+
+.gallery-card.is-neighborhood-anchor[data-neighborhood-anchor="true"]:hover {
+  z-index: 4;
+  background: color-mix(in srgb, #ffae00 17%, var(--surface-hover));
+  outline: 3px solid #ffc840;
+  outline-offset: 2px;
+  box-shadow:
+    0 0 0 5px rgba(255, 200, 64, 0.28),
+    0 0 26px 5px rgba(255, 174, 0, 0.5),
+    0 12px 28px rgba(0, 0, 0, 0.46);
+}
+
+.gallery-card.is-neighborhood-anchor[data-neighborhood-anchor="true"]:hover::after {
+  border-color: #ffc840;
+}
+
+.gallery-card.is-neighborhood-anchor[data-neighborhood-anchor="true"]:focus-visible {
+  outline: 3px solid #ffe066;
+  outline-offset: 3px;
+  box-shadow:
+    0 0 0 6px rgba(255, 174, 0, 0.34),
+    0 0 26px 5px rgba(255, 174, 0, 0.5);
+}
+
+.gallery-card.is-neighborhood-anchor[data-neighborhood-anchor="true"].is-selected,
+.gallery-card.is-neighborhood-anchor[data-neighborhood-anchor="true"].is-selected:hover {
+  z-index: 4;
+  background: var(--surface-selected);
+  outline: 3px solid #ffae00;
+  outline-offset: 2px;
+  box-shadow:
+    0 0 0 5px rgba(255, 174, 0, 0.26),
+    0 0 22px 4px rgba(255, 174, 0, 0.44),
+    0 10px 26px rgba(0, 0, 0, 0.4);
+}
+
+.gallery-card.is-neighborhood-anchor[data-neighborhood-anchor="true"].is-selected::after,
+.gallery-card.is-neighborhood-anchor[data-neighborhood-anchor="true"].is-selected:hover::after {
+  border-color: var(--primary-strong);
+  box-shadow: inset 0 0 0 2px var(--primary);
 }
 
 .selection-indicator,

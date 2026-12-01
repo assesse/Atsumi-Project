@@ -175,18 +175,24 @@ export function searchFixtureIdBounds(languages: readonly Language[]): GalleryId
 }
 
 export type NeighborhoodFixtureResult = {
+  anchorId: GallerySummary["id"];
   items: GallerySummary[];
   pageSize: number;
   pageLeadOffset?: number;
   anchorPage: number;
 };
 
-export function runNeighborhoodFixture(request: NeighborhoodSearchRequest): NeighborhoodFixtureResult {
+export function runNeighborhoodFixture(
+  request: NeighborhoodSearchRequest,
+  omittedIds?: readonly GallerySummary["id"][],
+): NeighborhoodFixtureResult {
   const pageSize = Math.max(1, request.pageSize);
+  const hidden = omittedIds?.length ? new Set(omittedIds) : null;
   const matching = fixture
-    .filter((gallery) => request.scope === "all_languages"
+    .filter((gallery) => (request.scope === "all_languages"
       || !request.languages.length
       || request.languages.includes(gallery.language))
+      && (gallery.id === Number(request.anchorId) || !hidden?.has(galleryId(gallery.id))))
     .sort((left, right) => right.id - left.id);
   const anchorGallery = fixture.find((gallery) => gallery.id === Number(request.anchorId));
   let items = matching.map(toSummary);
@@ -210,29 +216,34 @@ export function runNeighborhoodFixture(request: NeighborhoodSearchRequest): Neig
       pageLeadOffset = leadRem;
     }
   }
-  return { items, pageSize, pageLeadOffset, anchorPage };
+  return { anchorId: request.anchorId, items, pageSize, pageLeadOffset, anchorPage };
 }
 
 export function neighborhoodFixturePage(
   result: NeighborhoodFixtureResult,
   page: number,
+  omittedIds?: readonly GallerySummary["id"][],
   pageSizeOverride?: number,
 ): GalleryPage {
   const pageSize = Math.max(1, pageSizeOverride ?? result.pageSize);
-  const total = result.items.length;
+  const hidden = omittedIds?.length ? new Set(omittedIds) : null;
+  const items = hidden
+    ? result.items.filter((item) => item.id === result.anchorId || !hidden.has(item.id))
+    : result.items;
+  const total = items.length;
   if (total === 0) return { page, totalPages: 0, items: [] };
   const lead = result.pageLeadOffset && result.pageLeadOffset > 0 && result.pageLeadOffset < total
     ? result.pageLeadOffset
     : undefined;
   if (lead !== undefined) {
     const totalPages = 1 + Math.ceil((total - lead) / pageSize);
-    if (page <= 1) return { page, totalPages, items: result.items.slice(0, lead) };
+    if (page <= 1) return { page, totalPages, items: items.slice(0, lead) };
     const start = lead + (page - 2) * pageSize;
-    return { page, totalPages, items: result.items.slice(start, start + pageSize) };
+    return { page, totalPages, items: items.slice(start, start + pageSize) };
   }
   const totalPages = Math.ceil(total / pageSize);
   const start = (page - 1) * pageSize;
-  return { page, totalPages, items: result.items.slice(start, start + pageSize) };
+  return { page, totalPages, items: items.slice(start, start + pageSize) };
 }
 
 export function searchFixturePage(

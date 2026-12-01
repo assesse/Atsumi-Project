@@ -323,8 +323,10 @@ pub(super) fn start(session: &XSession, app: &AppHandle, pane: &Arc<Pane>, value
     let generation=session.surfaces.lock().unwrap_or_else(|p|p.into_inner()).generation;
     diagnostic("accepted");
     deliver_receipt(session, app, pane, &action.id, &receipt);
+    let work_status = crate::WorkStatusGuard::new(app.clone());
     let host=session.clone();let app=app.clone();let pane=pane.clone();
     tauri::async_runtime::spawn(async move {
+        let _work_status = work_status;
         let _lease=lease;
         let id=action.id.clone();
         let outcome=async {
@@ -377,6 +379,7 @@ pub(super) fn start(session: &XSession, app: &AppHandle, pane: &Arc<Pane>, value
                 Ok(record.selected_content_complete)
             }).await.map_err(|_|ERROR.to_string())?
         }.await;
+        drop(_work_status);
         let (state,message)=match outcome {Ok(true)=>(ReceiptState::Complete,"저장 완료".into()),
             Ok(false)=>(ReceiptState::Partial,"일부만 저장됨 · 누락된 내용이 있습니다.".into()),
             Err(error)=>(if cancelled.load(Ordering::Acquire){ReceiptState::Cancelled}else{ReceiptState::Failed},error)};

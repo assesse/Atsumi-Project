@@ -2157,9 +2157,13 @@ pub async fn search_id_bounds(
 pub async fn search_neighborhood(
     state: State<'_, AppState>,
     request: NeighborhoodSearchRequest,
+    omitted_ids: Option<Vec<u64>>,
 ) -> Result<ApiResult<NeighborhoodSearchSubmission>, ApiError> {
     let service = state.service.clone();
-    Ok(run_application_blocking("search_neighborhood", move || service.search_neighborhood(request)).await)
+    Ok(run_application_blocking("search_neighborhood", move || {
+        service.search_neighborhood(request, omitted_ids.unwrap_or_default())
+    })
+    .await)
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -2758,6 +2762,7 @@ pub async fn maintenance_execute(
 pub async fn app_minimize_to_tray(window: Window) -> Result<ApiResult<()>, ApiError> {
     match crate::minimize_to_tray(|| window.hide()) {
         Ok(()) => {
+            crate::notify_work_status_changed(window.app_handle());
             let _ = window.emit("platform-media:tray-muted", true);
             if let Some(host) = window.app_handle().try_state::<crate::soop::original::SoopOriginalHost>() {
                 host.set_tray_muted(window.app_handle(), true);

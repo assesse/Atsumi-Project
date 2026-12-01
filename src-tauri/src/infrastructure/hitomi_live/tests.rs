@@ -1830,14 +1830,14 @@ fn id_range_tokens_filter_before_candidate_truncation_and_bounds_use_ranged_samp
 }
 
 #[test]
-fn neighborhood_search_centers_anchor_fetches_only_active_page_and_ignores_omissions() {
+fn neighborhood_search_centers_anchor_fetches_only_active_page_and_pins_only_anchor_against_omissions() {
     let origin = HITOMI_METADATA_ORIGIN;
     let transport = Arc::new(FakeTransport::default());
     let all_url = format!("{origin}/index-all.nozomi");
-    // 9 galleries descending: 5000..=4992; page_size=3 -> anchor 4996 sits in the center of page 2 [4997, 4996, 4995].
+    // 9 galleries descending: 5000..=4992; page_size=3.
     let ids = [5000_u32, 4999, 4998, 4997, 4996, 4995, 4994, 4993, 4992];
     transport.respond(all_url.clone(), "application/x-nozomi", nozomi(&ids));
-    for id in [4997_u64, 4996, 4995, 5000, 4999, 4998] {
+    for id in [5000_u64, 4999, 4998, 4997, 4996, 4995, 4994, 4993, 4992] {
         transport.respond(
             galleryinfo_script_url(id).unwrap(),
             "text/javascript",
@@ -1852,14 +1852,21 @@ fn neighborhood_search_centers_anchor_fetches_only_active_page_and_ignores_omiss
         },
         transport.clone(),
     );
+    // Omitting both anchor (4996) and neighbor (4997) must keep 4996 pinned
+    // while removing 4997 so 4998 shifts into the anchor's page.
     let submission = adapter
-        .search_neighborhood(&NeighborhoodSearchRequest {
-            anchor_id: GalleryId::new(4996).unwrap(),
-            scope: NeighborhoodScope::AllLanguages,
-            languages: vec![Language::Korean],
-            page_size: 3,
-        })
+        .search_neighborhood(
+            &NeighborhoodSearchRequest {
+                anchor_id: GalleryId::new(4996).unwrap(),
+                scope: NeighborhoodScope::AllLanguages,
+                languages: vec![Language::Korean],
+                page_size: 3,
+            },
+            &[4996, 4997],
+        )
         .unwrap();
+    // Remaining descending IDs: [5000, 4999, 4998, 4996, 4995, 4994, 4993, 4992]
+    // Anchor 4996 at index 3 -> page 1 = [5000, 4999], page 2 = [4998, 4996, 4995], page 3 = [4994, 4993, 4992].
     assert_eq!(submission.anchor_page, 2);
     assert_eq!(submission.first_page.page, 2);
     assert_eq!(submission.first_page.total_pages, 3);
@@ -1870,26 +1877,31 @@ fn neighborhood_search_centers_anchor_fetches_only_active_page_and_ignores_omiss
             .iter()
             .map(|item| item.id.get())
             .collect::<Vec<_>>(),
-        vec![4997, 4996, 4995]
+        vec![4998, 4996, 4995]
     );
-    // Page 1 and Page 3 metadata were NOT fetched just to open Page 2!
+    // Omitted neighbor 4997 and unvisited edge pages were NOT fetched!
+    assert_eq!(transport.call_count(&galleryinfo_script_url(4997).unwrap()), 0);
     assert_eq!(transport.call_count(&galleryinfo_script_url(5000).unwrap()), 0);
     assert_eq!(transport.call_count(&galleryinfo_script_url(4992).unwrap()), 0);
 
-    // Passing omitted_ids on a neighborhood page must NOT hide any gallery.
-    let page1 = adapter
+    // Subsequent page fetches also honor newly omitted neighbors while keeping anchor pinned.
+    let refilled_anchor_page = adapter
         .search_page_get_cancellable(
             &submission.query_id,
-            1,
-            &[5000, 4999, 4996],
+            2,
+            &[4995, 4996, 4997],
             None,
             &CancellationToken::new(),
         )
         .unwrap()
-        .expect("page 1 exists");
+        .expect("page 2 exists");
     assert_eq!(
-        page1.items.iter().map(|item| item.id.get()).collect::<Vec<_>>(),
-        vec![5000, 4999, 4998]
+        refilled_anchor_page
+            .items
+            .iter()
+            .map(|item| item.id.get())
+            .collect::<Vec<_>>(),
+        vec![4998, 4996, 4994]
     );
 }
 

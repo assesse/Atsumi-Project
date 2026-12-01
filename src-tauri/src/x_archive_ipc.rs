@@ -96,11 +96,16 @@ pub async fn x_archive_save(
         store.prepare_queued(pending, request)
     })?;
     let app = window.app_handle().clone();
-    tauri::async_runtime::spawn_blocking(move || store.save_reserved_with_progress(&path, ticket, move |progress| {
-        // Main-only, immutable request/capture/account scope. The local chooser
-        // also fences its generation and sequence before displaying a sample.
-        if trusted(&window).is_ok() { let _ = app.emit_to("main", "x:archive-progress", progress); }
-    }))
+    let work_status = crate::WorkStatusGuard::new(app.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _work_status = work_status;
+        let ticket = ticket;
+        store.save_reserved_with_progress(&path, ticket, move |progress| {
+            // Main-only, immutable request/capture/account scope. The local chooser
+            // also fences its generation and sequence before displaying a sample.
+            if trusted(&window).is_ok() { let _ = app.emit_to("main", "x:archive-progress", progress); }
+        })
+    })
         .await
         .map_err(|_| ERROR.to_string())?
 }
