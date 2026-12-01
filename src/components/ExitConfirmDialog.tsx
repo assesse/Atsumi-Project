@@ -15,6 +15,26 @@ type ExitConfirmDialogProps = {
 const progress = (label: string, completed: number, total: number): string | null =>
   total > 0 ? `${label} ${completed}/${total}` : null;
 
+const DOWNLOAD_SOURCE_LABELS: Record<string, string> = {
+  hitomi: "Hitomi",
+  x: "X 보관",
+  pinterest: "Pinterest",
+  pixiv: "Pixiv",
+  platform_media: "영상·녹화 병합",
+  cloud_recording: "클라우드 업로드",
+  auto_record: "자동 녹화",
+  initializing: "서비스 준비",
+};
+
+const formatDownloadsLabel = (downloads: AppActiveWorkSnapshot["downloads"]): string => {
+  const details = (downloads.sources ?? [])
+    .filter((entry) => entry.activeCount > 0)
+    .map((entry) => `${DOWNLOAD_SOURCE_LABELS[entry.source] ?? entry.source} ${entry.activeCount}개`);
+  return details.length > 0
+    ? `다운로드 ${downloads.activeCount}개 (${details.join(" · ")})`
+    : `다운로드 ${downloads.activeCount}개`;
+};
+
 function ActiveWorkStatus({ snapshot }: { snapshot: AppActiveWorkSnapshot }) {
   if (!hasActiveWork(snapshot)) {
     return <p className="exit-work-empty">진행 중인 작업 없음</p>;
@@ -31,7 +51,7 @@ function ActiveWorkStatus({ snapshot }: { snapshot: AppActiveWorkSnapshot }) {
           ? <li>라이브 시청·채팅 {snapshot.liveReceivers!.activeCount}개</li>
           : null}
         {snapshot.downloads.activeCount > 0
-          ? <li>다운로드 {snapshot.downloads.activeCount}개</li>
+          ? <li>{formatDownloadsLabel(snapshot.downloads)}</li>
           : null}
         {snapshot.autoFind
           ? (

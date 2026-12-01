@@ -425,6 +425,33 @@ pub fn capture(app: &tauri::AppHandle, reason: &'static str) {
         "capture_requested",
         json!({"reason":reason,"epoch":recorder.epoch()}),
     );
+    if let Some(state) = app.try_state::<crate::interface::AppState>() {
+        if let Ok(work) = state.active_work_snapshot() {
+            let download_sources: Vec<Value> = work
+                .downloads
+                .sources
+                .iter()
+                .map(|entry| json!({"source": entry.source, "activeCount": entry.active_count}))
+                .collect();
+            recorder.record(
+                "active_work",
+                json!({
+                    "reason": reason,
+                    "epoch": epoch,
+                    "quitting": state.is_quitting(),
+                    "downloads": work.downloads.active_count,
+                    "downloadSources": download_sources,
+                    "recordings": work.recordings.as_ref().map_or(0, |r| r.active_count),
+                    "liveReceivers": work.live_receivers.as_ref().map_or(0, |r| r.active_count),
+                    "autoFind": work.auto_find.is_some(),
+                    "duplicateScan": work.duplicate_scan.is_some(),
+                    "internalDuplicateScan": work.internal_duplicate_scan.is_some(),
+                    "xSearchBusy": crate::x_feed::surface::search::busy(),
+                    "xSearchShutdownBusy": crate::x_feed::surface::search::shutdown_busy(),
+                }),
+            );
+        }
+    }
     let _=view.with_webview(move |platform| unsafe {
         let Ok(core)=platform.controller().CoreWebView2() else { return; };
         for method in ["Runtime.getHeapUsage","Memory.getDOMCounters","HeapProfiler.getSamplingProfile"] {

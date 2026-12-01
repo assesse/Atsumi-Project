@@ -350,7 +350,7 @@ pub(super) fn recovery_segments(
 ) -> Result<Vec<(String, f64)>, String> {
     recovery_segments_cancellable(job, directory, &AtomicBool::new(false))
 }
-fn recovery_segments_cancellable(
+pub(super) fn recovery_segments_cancellable(
     job: &MediaJob,
     directory: &Path,
     cancel: &AtomicBool,

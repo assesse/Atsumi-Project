@@ -55,6 +55,7 @@ impl From<Vec<Candidate>> for Results {
 // This reservation outlives a timed-out controller operation. Only a native
 // close acknowledged on the UI thread may permit another provider worker.
 static CHILD_RESERVED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+static CHILD_CLEANUP_FAILED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 static PROFILE_LOCK: [Mutex<Option<std::fs::File>>; 2] = [Mutex::new(None), Mutex::new(None)];
 static LENS_REFRESHING: AtomicBool = AtomicBool::new(false);
 #[cfg(debug_assertions)]
@@ -124,6 +125,12 @@ pub(super) fn busy() -> bool {
     CHILD_RESERVED
         .iter()
         .any(|slot| slot.load(Ordering::Acquire))
+}
+pub(super) fn drain_busy() -> bool {
+    CHILD_RESERVED
+        .iter()
+        .zip(CHILD_CLEANUP_FAILED.iter())
+        .any(|(slot, failed)| slot.load(Ordering::Acquire) && !failed.load(Ordering::Acquire))
 }
 // Fixed synthetic fixture proved real rendered result DTOs, not bootstrap HTTP:
 // Lens: lens-persistent-probe-1792619668276.json (9 candidates, 3.177s close ACK).
@@ -836,7 +843,12 @@ impl Cleanup {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .take();
+            CHILD_CLEANUP_FAILED[self.service_index].store(false, Ordering::Release);
             CHILD_RESERVED[self.service_index].store(false, Ordering::Release);
+        } else {
+            // Keep CHILD_RESERVED latched so no new search reuses the profile,
+            // while allowing process shutdown drain to finish instead of hanging.
+            CHILD_CLEANUP_FAILED[self.service_index].store(true, Ordering::Release);
         }
         *stored = Some(result);
         self.changed.notify_all();
@@ -900,6 +912,7 @@ impl Child {
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                CHILD_CLEANUP_FAILED[self.cleanup.service_index].store(true, Ordering::Release);
                 return Err(CLEANUP.into());
             }
             result = self
@@ -3035,6 +3048,7 @@ fn run_inner(
     {
         return Err(CLEANUP.into());
     }
+    CHILD_CLEANUP_FAILED[service.index()].store(false, Ordering::Release);
     *PROFILE_LOCK[service.index()]
         .lock()
         .unwrap_or_else(|p| p.into_inner()) = Some(profile_lock);
@@ -4049,8 +4063,17 @@ mod tests {
         assert!(!CHILD_RESERVED[a].load(Ordering::Acquire));
         assert!(CHILD_RESERVED[b].load(Ordering::Acquire));
         assert!(busy());
-        second.finish(Ok(()));
+        assert!(drain_busy());
+        second.finish(Err(CLEANUP.into()));
+        // A terminal close error keeps CHILD_RESERVED latched against profile
+        // reuse during runtime, but must not hang app shutdown drain forever.
+        assert!(CHILD_RESERVED[b].load(Ordering::Acquire));
+        assert!(busy());
+        assert!(!drain_busy());
+        CHILD_CLEANUP_FAILED[b].store(false, Ordering::Release);
+        CHILD_RESERVED[b].store(false, Ordering::Release);
         assert!(!busy());
+        assert!(!drain_busy());
     }
     #[test]
     fn local_image_pixels_use_saucenao_without_changing_video_frame_provider() {

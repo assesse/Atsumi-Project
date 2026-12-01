@@ -18,8 +18,17 @@ pub enum ApiAction {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AppActiveDownloadSourceSnapshot {
+    pub source: String,
+    pub active_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppActiveDownloadsSnapshot {
     pub active_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<AppActiveDownloadSourceSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -672,7 +681,10 @@ mod tests {
         let snapshot = AppActiveWorkSnapshot {
             queried_at: "123".into(),
             work_set_fingerprint: "receiver-fingerprint".into(),
-            downloads: AppActiveDownloadsSnapshot { active_count: 0 },
+            downloads: AppActiveDownloadsSnapshot {
+                active_count: 0,
+                sources: Vec::new(),
+            },
             recordings: None,
             live_receivers: Some(AppActiveLiveReceiversSnapshot { active_count: 1 }),
             auto_find: None,
@@ -698,7 +710,10 @@ mod tests {
             snapshot: Some(AppActiveWorkSnapshot {
                 queried_at: "123".into(),
                 work_set_fingerprint: "work-set".into(),
-                downloads: AppActiveDownloadsSnapshot { active_count: 2 },
+                downloads: AppActiveDownloadsSnapshot {
+                    active_count: 2,
+                    sources: Vec::new(),
+                },
                 recordings: None,
                 live_receivers: None,
                 auto_find: Some(AppActiveAutoFindSnapshot {

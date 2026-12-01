@@ -103,11 +103,27 @@ export type DanbooruDownloadsPage = {
   totalPages: number;
 };
 
+export type AppActiveDownloadSource =
+  | "hitomi"
+  | "x"
+  | "pinterest"
+  | "pixiv"
+  | "platform_media"
+  | "cloud_recording"
+  | "auto_record"
+  | "initializing";
+
+export type AppActiveDownloadSourceSnapshot = {
+  source: AppActiveDownloadSource | string;
+  activeCount: number;
+};
+
 export type AppActiveWorkSnapshot = {
   queriedAt: string;
   workSetFingerprint: string;
   downloads: {
     activeCount: number;
+    sources?: AppActiveDownloadSourceSnapshot[];
   };
   recordings?: { activeCount: number };
   liveReceivers?: { activeCount: number };

@@ -88,6 +88,18 @@ describe("ExitConfirmDialog", () => {
       await act(async () => root.render(<ExitConfirmDialog {...props} snapshot={{ ...watching, downloads: { activeCount: 2 }, liveReceivers: { activeCount: 3 } }} />));
       expect([...container.querySelectorAll(".exit-work-list li")].map((row) => row.textContent)).toEqual(["라이브 시청·채팅 3개", "다운로드 2개"]);
 
+      await act(async () => root.render(<ExitConfirmDialog {...props} snapshot={{
+        ...noWorkSnapshot,
+        downloads: {
+          activeCount: 2,
+          sources: [
+            { source: "hitomi", activeCount: 1 },
+            { source: "x", activeCount: 1 },
+          ],
+        },
+      }} />));
+      expect([...container.querySelectorAll(".exit-work-list li")].map((row) => row.textContent)).toEqual(["다운로드 2개 (Hitomi 1개 · X 보관 1개)"]);
+
       await act(async () => root.render(<ExitConfirmDialog {...props} snapshot={{ ...noWorkSnapshot, liveReceivers: { activeCount: 0 } }} />));
       expect(container).toHaveTextContent("진행 중인 작업 없음");
       expect(container.querySelector(".exit-work-list")).toBeNull();

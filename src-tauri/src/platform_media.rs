@@ -416,7 +416,30 @@ impl PlatformMediaService {
             if owner == id {
                 *yielded = true;
                 if let Some(cancel) = state.cancel.get(id) { cancel.store(true, Ordering::Release); }
+                self.inner.ready.notify_all();
             }
+        }
+    }
+
+    pub(crate) fn wait_idle_merge_stopped(&self, id: &str, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let Ok(mut state) = self.inner.state.lock() else {
+            return false;
+        };
+        loop {
+            if !state.cancel.contains_key(id) {
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            state = self
+                .inner
+                .ready
+                .wait_timeout(state, remaining.min(Duration::from_millis(100)))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 

@@ -184,11 +184,13 @@ mod tests {
             service.inner.state.lock().unwrap().idle_merge = Some((job.job_id.clone(), false));
             service.yield_idle_merge(&job.job_id);
             assert!(token.load(Ordering::Acquire));
+            assert!(!service.wait_idle_merge_stopped(&job.job_id, Duration::from_millis(20)));
             if explicit {
                 service.cancel(&job.job_id, job.revision).unwrap();
             }
             service.terminal_error(&job.job_id, &token, "cancelled");
             drop(owner);
+            assert!(service.wait_idle_merge_stopped(&job.job_id, Duration::from_millis(200)));
             assert!(service.idle_merge_id().is_none());
             assert_eq!(service.jobs(None)[0].state, if explicit { "cancelled" } else { "interrupted" });
             assert!(service.idle_merge_candidate().is_none(), "VOD must never be automatically retried");

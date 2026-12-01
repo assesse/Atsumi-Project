@@ -5,9 +5,10 @@ mod danbooru_transport;
 mod storage_usage;
 
 pub use api::{
-    ApiAction, ApiError, ApiResult, AppActiveAutoFindSnapshot, AppActiveDownloadsSnapshot,
-    AppActiveDuplicateScanSnapshot, AppActiveInternalDuplicateScanSnapshot, AppActiveWorkSnapshot,
-    AppQuitRejectionReason, AppQuitRequest, AppQuitResult,
+    ApiAction, ApiError, ApiResult, AppActiveAutoFindSnapshot, AppActiveDownloadSourceSnapshot,
+    AppActiveDownloadsSnapshot, AppActiveDuplicateScanSnapshot,
+    AppActiveInternalDuplicateScanSnapshot, AppActiveWorkSnapshot, AppQuitRejectionReason,
+    AppQuitRequest, AppQuitResult,
 };
 pub use commands::{
     app_active_work_snapshot, app_minimize_to_tray, app_quit, app_reconcile, artifact_open_first,

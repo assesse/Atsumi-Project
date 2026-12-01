@@ -78,6 +78,14 @@ pub(crate) fn busy() -> bool {
         || catalog::busy()
         || source_links::busy()
 }
+pub(crate) fn shutdown_busy() -> bool {
+    EXECUTING.load(Ordering::Acquire)
+        || provider::drain_busy()
+        || creator_links::busy()
+        || page_evidence::busy()
+        || catalog::busy()
+        || source_links::busy()
+}
 /// Called by the existing blocking graceful drain, never waits on the GUI.
 pub(crate) fn shutdown(app: &AppHandle) {
     SHUTTING_DOWN.store(true, Ordering::Release);

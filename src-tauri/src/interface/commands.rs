@@ -53,9 +53,9 @@ use crate::{
 use super::storage_usage::{collect_storage_usage, StorageUsageSnapshot};
 use super::{
     api::{
-        AppActiveAutoFindSnapshot, AppActiveDownloadsSnapshot, AppActiveDuplicateScanSnapshot,
-        AppActiveInternalDuplicateScanSnapshot, AppActiveLiveReceiversSnapshot,
-        AppActiveRecordingsSnapshot, AppActiveWorkSnapshot,
+        AppActiveAutoFindSnapshot, AppActiveDownloadSourceSnapshot, AppActiveDownloadsSnapshot,
+        AppActiveDuplicateScanSnapshot, AppActiveInternalDuplicateScanSnapshot,
+        AppActiveLiveReceiversSnapshot, AppActiveRecordingsSnapshot, AppActiveWorkSnapshot,
         AppQuitRejectionReason, AppQuitRequest, AppQuitResult,
     },
     ApiAction, ApiError, ApiResult,
@@ -429,17 +429,133 @@ fn active_work_fingerprint<'a>(
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+fn classify_download_source(id: &str) -> &'static str {
+    if id.starts_with("x-archive:") {
+        "x"
+    } else if id.starts_with("pinterest:") {
+        "pinterest"
+    } else if id.starts_with("pixiv:") {
+        "pixiv"
+    } else if id == "platform-media:initializing" {
+        "initializing"
+    } else if id.starts_with("platform-media:")
+        || id.starts_with("platform-screenshot:")
+        || id.starts_with("platform-profile:")
+        || id.starts_with("platform-live:")
+        || id.starts_with("platform-official")
+    {
+        "platform_media"
+    } else if id.starts_with("cloud-recording:") {
+        "cloud_recording"
+    } else if id.starts_with("soop-auto-") || id.starts_with("youtube-auto-") {
+        "auto_record"
+    } else {
+        "hitomi"
+    }
+}
+
+fn download_source_label(source: &str) -> &'static str {
+    match source {
+        "hitomi" => "Hitomi 다운로드",
+        "x" => "X 보관·다운로드",
+        "pinterest" => "Pinterest 다운로드",
+        "pixiv" => "Pixiv 다운로드",
+        "platform_media" => "영상 다운로드·녹화 병합",
+        "cloud_recording" => "클라우드 업로드",
+        "auto_record" => "자동 녹화",
+        "initializing" => "서비스 준비",
+        _ => "다운로드",
+    }
+}
+
+fn active_work_update_block_message(snapshot: &AppActiveWorkSnapshot) -> String {
+    let mut parts = Vec::new();
+    if let Some(recordings) = &snapshot.recordings {
+        if recordings.active_count > 0 {
+            parts.push(format!("CHZZK 녹화 {}개", recordings.active_count));
+        }
+    }
+    if let Some(receivers) = &snapshot.live_receivers {
+        if receivers.active_count > 0 {
+            parts.push(format!("라이브 시청·채팅 {}개", receivers.active_count));
+        }
+    }
+    if snapshot.downloads.active_count > 0 {
+        if snapshot.downloads.sources.is_empty() {
+            parts.push(format!("다운로드 {}개", snapshot.downloads.active_count));
+        } else {
+            for entry in &snapshot.downloads.sources {
+                parts.push(format!(
+                    "{} {}개",
+                    download_source_label(&entry.source),
+                    entry.active_count
+                ));
+            }
+        }
+    }
+    if snapshot.auto_find.is_some() {
+        parts.push("Auto Find".into());
+    }
+    if snapshot.duplicate_scan.is_some() {
+        parts.push("작품 중복 검사".into());
+    }
+    if snapshot.internal_duplicate_scan.is_some() {
+        parts.push("내부 중복 검사".into());
+    }
+    if parts.is_empty() {
+        "다운로드·검사·탐색·녹화를 마친 뒤 업데이트해 주세요.".into()
+    } else {
+        format!(
+            "진행 중인 작업({})을 마친 뒤 업데이트해 주세요.",
+            parts.join(" · ")
+        )
+    }
+}
+
 /// Display-only classification of the already deduplicated ownership IDs.
 /// Keep the original IDs intact for quit fingerprints and actual worker drain.
 fn display_work_counts(ids: &[String]) -> (AppActiveDownloadsSnapshot, Option<AppActiveLiveReceiversSnapshot>) {
-    let receiver_count = ids.iter().filter(|id| {
-        id.strip_prefix("platform-live:")
+    const SOURCE_ORDER: [&str; 8] = [
+        "hitomi",
+        "x",
+        "pinterest",
+        "pixiv",
+        "platform_media",
+        "cloud_recording",
+        "auto_record",
+        "initializing",
+    ];
+    let mut receiver_count = 0usize;
+    let mut counts: HashMap<&'static str, u64> = HashMap::new();
+    for id in ids {
+        let is_receiver = id
+            .strip_prefix("platform-live:")
             .or_else(|| id.strip_prefix("platform-official:"))
-            .is_some_and(|identity| !identity.is_empty())
-    }).count();
+            .is_some_and(|identity| !identity.is_empty());
+        if is_receiver {
+            receiver_count += 1;
+        } else {
+            let source = classify_download_source(id);
+            *counts.entry(source).or_default() += 1;
+        }
+    }
+    let sources = SOURCE_ORDER
+        .iter()
+        .filter_map(|source| {
+            counts
+                .get(source)
+                .copied()
+                .filter(|count| *count > 0)
+                .map(|active_count| AppActiveDownloadSourceSnapshot {
+                    source: (*source).to_owned(),
+                    active_count,
+                })
+        })
+        .collect();
     (
         AppActiveDownloadsSnapshot {
             active_count: u64::try_from(ids.len() - receiver_count).unwrap_or(u64::MAX),
+            sources,
         },
         (receiver_count > 0).then(|| AppActiveLiveReceiversSnapshot {
             active_count: u64::try_from(receiver_count).unwrap_or(u64::MAX),
@@ -962,23 +1078,35 @@ impl AppState {
                 true,
             )
         };
-        let mut control = self.managed_work.inner.control.lock().map_err(|_| fail())?;
-        if control.updating || self.is_quitting() {
-            return Err(fail());
+        let idle_merge = {
+            let mut control = self.managed_work.inner.control.lock().map_err(|_| fail())?;
+            if control.updating || self.is_quitting() {
+                return Err(fail());
+            }
+            let snapshot = self.collect_active_work().map_err(|_| fail())?;
+            if snapshot.has_active_work() {
+                return Err(StreamError::new(
+                    "UPDATE_WORK_ACTIVE",
+                    &active_work_update_block_message(&snapshot),
+                    true,
+                ));
+            }
+            self.official_browser()?.reserve_update()?;
+            control.updating = true;
+            self.existing_platform_media()
+                .and_then(|service| service.idle_merge_id().map(|id| (service, id)))
+        };
+        if let Some((service, id)) = idle_merge {
+            service.yield_idle_merge(&id);
+            if !service.wait_idle_merge_stopped(&id, std::time::Duration::from_secs(15)) {
+                self.release_update();
+                return Err(StreamError::new(
+                    "UPDATE_WORK_ACTIVE",
+                    "백그라운드 녹화 병합을 정리하는 중입니다. 잠시 후 다시 시도해 주세요.",
+                    true,
+                ));
+            }
         }
-        if self
-            .collect_active_work()
-            .map_err(|_| fail())?
-            .has_active_work()
-        {
-            return Err(StreamError::new(
-                "UPDATE_WORK_ACTIVE",
-                "다운로드·검사·탐색·녹화를 마친 뒤 업데이트해 주세요.",
-                true,
-            ));
-        }
-        self.official_browser()?.reserve_update()?;
-        control.updating = true;
         Ok(())
     }
 
@@ -1029,7 +1157,12 @@ impl AppState {
     fn collect_active_work(&self) -> Result<AppActiveWorkSnapshot, ApplicationError> {
         let ids = self.service.download_active_entry_ids()?.into_iter()
             .map(|id| id.as_str().to_owned()).collect();
-        self.work_snapshot_with_download_ids(ids, None)
+        // Preemptible background live-recording recovery yields to updates and
+        // still drains cleanly during shutdown; never surface it as user work.
+        let idle_platform_id = self
+            .existing_platform_media()
+            .and_then(|service| service.idle_merge_id());
+        self.work_snapshot_with_download_ids(ids, idle_platform_id.as_deref())
     }
 
     fn work_snapshot_with_download_ids(
@@ -1197,6 +1330,8 @@ impl AppState {
             // otherwise normal exit could interrupt an unrelated active recording.
             let cloud_error = cloud_recording.as_ref()
                 .and_then(|service| service.shutdown_and_wait().err());
+            let drain_started = std::time::Instant::now();
+            let mut next_drain_log = std::time::Duration::from_secs(3);
             drain_managed_workers(
             || {
                 soop_auto_recorder.shutdown();
@@ -1256,14 +1391,44 @@ impl AppState {
                 if let Ok(source_browser) = browser.get() {
                     source_browser.poll_relay_join_all(&app);
                 }
-                gate.relay_pending()
-                    || crate::pinterest::active_download_count() > 0
-                    || crate::pixiv::active_download_count() > 0
-                    || !crate::x_feed::archive::active_ids().is_empty()
-                    || crate::x_feed::surface::search::busy()
-                    || !soop_auto_recorder.active_ids().is_empty()
-                    || !youtube_auto_recorder.active_ids().is_empty()
-                    || platform_media.as_ref().is_some_and(|service| !service.active_ids().is_empty())
+                let mut blockers = Vec::new();
+                if gate.relay_pending() {
+                    blockers.push("relay");
+                }
+                if crate::pinterest::active_download_count() > 0 {
+                    blockers.push("pinterest");
+                }
+                if crate::pixiv::active_download_count() > 0 {
+                    blockers.push("pixiv");
+                }
+                if !crate::x_feed::archive::active_ids().is_empty() {
+                    blockers.push("x_archive");
+                }
+                if crate::x_feed::surface::search::shutdown_busy() {
+                    blockers.push("x_search");
+                }
+                if !soop_auto_recorder.active_ids().is_empty() {
+                    blockers.push("soop_auto_recorder");
+                }
+                if !youtube_auto_recorder.active_ids().is_empty() {
+                    blockers.push("youtube_auto_recorder");
+                }
+                if platform_media
+                    .as_ref()
+                    .is_some_and(|service| !service.active_ids().is_empty())
+                {
+                    blockers.push("platform_media");
+                }
+                if !blockers.is_empty() && drain_started.elapsed() >= next_drain_log {
+                    next_drain_log += std::time::Duration::from_secs(3);
+                    tracing::warn!(
+                        diag_stage = "shutdown_drain_waiting",
+                        elapsed_ms = drain_started.elapsed().as_millis() as u64,
+                        blockers = ?blockers,
+                        "graceful shutdown waiting for active workers"
+                    );
+                }
+                !blockers.is_empty()
             },
             || std::thread::sleep(std::time::Duration::from_millis(50)),
             || {
@@ -3192,6 +3357,7 @@ mod tests {
             live_receivers: None,
             downloads: AppActiveDownloadsSnapshot {
                 active_count: active_downloads,
+                sources: Vec::new(),
             },
             auto_find: None,
             duplicate_scan: None,
@@ -3205,7 +3371,10 @@ mod tests {
             work_set_fingerprint: "all-work".into(),
             recordings: None,
             live_receivers: None,
-            downloads: AppActiveDownloadsSnapshot { active_count: 2 },
+            downloads: AppActiveDownloadsSnapshot {
+                active_count: 2,
+                sources: Vec::new(),
+            },
             auto_find: Some(AppActiveAutoFindSnapshot {
                 run_id: "auto-run".into(),
                 completed_favorites: 1,
@@ -3247,7 +3416,52 @@ mod tests {
         assert!(no_receivers.is_none());
         let (watch_only, receiver) = display_work_counts(&["platform-official:receiver-a".into()]);
         assert_eq!(watch_only.active_count, 0);
+        assert!(watch_only.sources.is_empty());
         assert_eq!(receiver.unwrap().active_count, 1);
+    }
+
+    #[test]
+    fn display_work_counts_and_update_message_identify_download_sources() {
+        let ids = [
+            "entry-hitomi-1",
+            "x-archive:job-1",
+            "x-archive:job-2",
+            "platform-media:vod-1",
+            "cloud-recording:upload-1",
+            "platform-official:receiver-1",
+        ]
+        .map(str::to_owned);
+        let (downloads, receivers) = display_work_counts(&ids);
+        assert_eq!(downloads.active_count, 5);
+        assert_eq!(receivers.as_ref().map(|r| r.active_count), Some(1));
+        assert_eq!(
+            downloads.sources,
+            vec![
+                AppActiveDownloadSourceSnapshot {
+                    source: "hitomi".into(),
+                    active_count: 1,
+                },
+                AppActiveDownloadSourceSnapshot {
+                    source: "x".into(),
+                    active_count: 2,
+                },
+                AppActiveDownloadSourceSnapshot {
+                    source: "platform_media".into(),
+                    active_count: 1,
+                },
+                AppActiveDownloadSourceSnapshot {
+                    source: "cloud_recording".into(),
+                    active_count: 1,
+                },
+            ]
+        );
+        let mut snapshot = active_work_snapshot(0);
+        snapshot.downloads = downloads;
+        snapshot.live_receivers = receivers;
+        assert_eq!(
+            active_work_update_block_message(&snapshot),
+            "진행 중인 작업(라이브 시청·채팅 1개 · Hitomi 다운로드 1개 · X 보관·다운로드 2개 · 영상 다운로드·녹화 병합 1개 · 클라우드 업로드 1개)을 마친 뒤 업데이트해 주세요."
+        );
     }
 
     #[test]

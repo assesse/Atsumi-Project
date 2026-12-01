@@ -215,7 +215,17 @@ fn read_playlist(directory: &Path) -> Result<Vec<Segment>, String> {
     }
     playlist(&fs::read(path).map_err(|_| "라이브 목록을 읽지 못했습니다.")?)
 }
+#[cfg(test)]
 fn recovery_segments(directory: &Path) -> Result<Vec<(String, f64)>, String> {
+    recovery_segments_cancellable(directory, &AtomicBool::new(false))
+}
+fn recovery_segments_cancellable(
+    directory: &Path,
+    cancel: &AtomicBool,
+) -> Result<Vec<(String, f64)>, String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("cancelled".into());
+    }
     let path = directory.join("segments.jsonl");
     if storage::regular(&path)?.len() > 16 * 1024 * 1024 {
         return Err("녹화 복구 기록이 너무 큽니다.".into());
@@ -224,6 +234,9 @@ fn recovery_segments(directory: &Path) -> Result<Vec<(String, f64)>, String> {
     let mut segments = Vec::new();
     let mut previous = None;
     for line in text.lines() {
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
         if segments.len() >= 100_000 {
             return Err("녹화 복구 조각 한도를 넘었습니다.".into());
         }
@@ -1475,6 +1488,9 @@ impl PlatformMediaService {
                 .open(list_path)
                 .map_err(|_| "병합 목록을 만들지 못했습니다.")?;
             for (index, (name, _)) in record.segments.iter().enumerate() {
+                if record.cancel.load(Ordering::Acquire) {
+                    return Err("cancelled".into());
+                }
                 if !(if encoded {
                     super::encoded::segment_sequence(name).is_some()
                 } else {
@@ -1582,10 +1598,10 @@ impl PlatformMediaService {
             return self.finalize_raw_youtube_recovery(job.clone(), cancel.clone(), identity);
         }
         if directory.join(super::encoded::PROOF).exists() {
-            let segments = super::encoded::recovery_segments(job, &directory)?;
+            let segments = super::encoded::recovery_segments_cancellable(job, &directory, cancel)?;
             return self.finalize_encoded_recording(job, directory, cancel.clone(), segments);
         }
-        let segments = recovery_segments(&directory)?;
+        let segments = recovery_segments_cancellable(&directory, cancel)?;
         let record = Recorder {
             job: job.clone(),
             directory,
@@ -2127,6 +2143,11 @@ mod tests {
         for text in ["{\"name\":\"../secret.ts\",\"duration\":4}\n","{\"name\":\"s00000001.ts\",\"duration\":4}\n{\"name\":\"s00000003.ts\",\"duration\":4}\n","{\"name\":\"s00000001.ts\",\"duration\":0}\n"]{fs::write(&path,text).unwrap();assert!(recovery_segments(root.path()).is_err());}
         fs::write(&path,"{\"name\":\"s00000004.ts\",\"duration\":4}\n{\"name\":\"s00000005.ts\",\"duration\":4}\n").unwrap();
         assert_eq!(recovery_segments(root.path()).unwrap().len(), 2);
+        let cancelled = AtomicBool::new(true);
+        assert_eq!(
+            recovery_segments_cancellable(root.path(), &cancelled).unwrap_err(),
+            "cancelled"
+        );
     }
     #[test]
     #[ignore = "isolated synthetic three-second media fixture; no provider or account requests"]
