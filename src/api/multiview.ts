@@ -7,6 +7,7 @@ export type MultiviewPane = { paneId: string; channelId: string; kind: "video" |
   channelName?: string; audioEnabled?: boolean; ready?: boolean; recordingId?: string | null; recordingStatus?: string | null; error?: string | null;
   receiverBacked?: boolean;
   chatStatus?: string; chatCount?: number;
+  videoWidth?: number; videoHeight?: number;
   lastScreenshot?: { id: string; channelId: string; fileName: string; createdAt: number } | null;
 };
 export type MultiviewSnapshot = { active: boolean; epoch: number; audioOwner: string | null; panes: MultiviewPane[];

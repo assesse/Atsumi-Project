@@ -4,6 +4,11 @@ use super::model::StreamError;
 
 pub(crate) const GRID_FREE_PLAYBACK: bool = true;
 pub(crate) const STATUS: &str = "그리드 없이 직접 재생";
+/// Disable Chromium's OS SMTC / hardware media key interception on the shared
+/// CHZZK WebView2 profile while preserving wry's default flags (autoplay and
+/// Edge OOUI/SmartScreen suppression). Every WebView sharing
+/// `chzzk-browser-profile` must pass this exact string.
+pub(crate) const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,HardwareMediaKeyHandling --autoplay-policy=no-user-gesture-required";
 
 // The official player excludes Opera from its Chrome connector branch:
 // player-vendor-B7YwD4RF.js, inspected 2026-10-04. The compatibility product
@@ -146,6 +151,22 @@ mod tests {
             assert!(source.contains(
                 "browser_extensions_enabled(!super::super::browser_compat::GRID_FREE_PLAYBACK)"
             ));
+            let builders = source.split(".data_directory(").skip(1).collect::<Vec<_>>();
+            assert!(!builders.is_empty());
+            assert!(BROWSER_ARGS.contains("--autoplay-policy=no-user-gesture-required"));
+            assert!(BROWSER_ARGS.contains("HardwareMediaKeyHandling"));
+            assert!(BROWSER_ARGS.contains("msWebOOUI"));
+            for block in builders {
+                let options = block.split(".on_navigation(").next().unwrap_or(block);
+                assert_eq!(
+                    options.matches(".additional_browser_args(").count(),
+                    1,
+                    "every chzzk-browser-profile WebView builder must set identical additional_browser_args"
+                );
+                assert!(options.contains(
+                    ".additional_browser_args(super::super::browser_compat::BROWSER_ARGS)"
+                ));
+            }
         }
         assert!(!include_str!("browser_auth.rs").contains("browser_compat::configure"));
     }

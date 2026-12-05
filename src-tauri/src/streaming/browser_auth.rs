@@ -123,6 +123,7 @@ pub(super) fn probe_profile(host: &OfficialBrowser, app: &AppHandle, generation:
         )
         .title("CHZZK 계정 상태 확인")
         .data_directory(profile)
+        .additional_browser_args(super::super::browser_compat::BROWSER_ARGS)
         .browser_extensions_enabled(!super::super::browser_compat::GRID_FREE_PLAYBACK)
         .visible(false)
         .focused(false)

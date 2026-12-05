@@ -526,7 +526,9 @@ impl OfficialBrowser {
             WebviewUrl::External("about:blank".parse().map_err(|_| unavailable())?),
         )
         .data_directory(profile)
+        .additional_browser_args(super::super::browser_compat::BROWSER_ARGS)
         .browser_extensions_enabled(!super::super::browser_compat::GRID_FREE_PLAYBACK)
+        .initialization_script(media_guard::initialization_script())
         .initialization_script(super::super::browser_video_ads::initialization_script())
         .initialization_script(include_str!("browser_chat_enhancements.js"))
         .initialization_script(include_str!("browser_page_chat.js"))
@@ -618,6 +620,7 @@ impl OfficialBrowser {
                 }
             } else if live_channel(payload.url()).is_some() {
                 recovery::finished(&mut page_host.inner.view.lock().unwrap_or_else(|p| p.into_inner()));
+                let _ = view.eval(&media_guard::initialization_script());
                 let _ = view.eval(include_str!("browser_page_chat.js"));
                 let _ = view.eval(include_str!("browser_encoded_capture.js"));
                 let _ = view.eval(include_str!("browser_quality.js"));
@@ -1156,6 +1159,7 @@ impl OfficialBrowser {
             .title("CHZZK 로그인")
             .inner_size(700.0, 820.0)
             .data_directory(profile)
+            .additional_browser_args(super::super::browser_compat::BROWSER_ARGS)
             .browser_extensions_enabled(!super::super::browser_compat::GRID_FREE_PLAYBACK)
             .on_new_window(move |url, features| {
                 // Preserve WebView2's opener and POST state for official login
@@ -1334,6 +1338,7 @@ impl OfficialBrowser {
                 WebviewUrl::External("about:blank".parse().unwrap()),
             )
             .data_directory(profile)
+            .additional_browser_args(super::super::browser_compat::BROWSER_ARGS)
             .browser_extensions_enabled(!super::super::browser_compat::GRID_FREE_PLAYBACK)
             .visible(false)
             .focused(false)

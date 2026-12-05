@@ -44,6 +44,8 @@ pub struct MultiViewPaneSnapshot {
     recording_status: String,
     chat_status: String,
     chat_count: u64,
+    video_width: u32,
+    video_height: u32,
     error: Option<String>,
     last_screenshot: Option<screenshot::SavedScreenshot>,
 }
@@ -135,6 +137,35 @@ impl Pane {
 }
 
 impl MultiViewHost {
+    pub(super) fn visible_video_labels(&self, prefer_audio_owner: bool) -> Vec<String> {
+        let Ok(state) = self.state.lock() else {
+            return Vec::new();
+        };
+        let visible: Vec<(String, String)> = state
+            .panes
+            .iter()
+            .filter(|pane| pane.kind == PaneKind::Video && !pane.dead.load(Ordering::Acquire))
+            .filter_map(|pane| {
+                let viewport = pane.viewport.lock().ok()?;
+                (viewport.visible && !viewport.suspend_audio)
+                    .then(|| (pane.id.clone(), pane.channel.clone()))
+            })
+            .collect();
+        if prefer_audio_owner && visible.len() > 1 {
+            if let Some(owner) = &state.audio_owner {
+                let owned: Vec<String> = visible
+                    .iter()
+                    .filter(|(_, channel)| channel == owner)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                if !owned.is_empty() {
+                    return owned;
+                }
+            }
+        }
+        visible.into_iter().map(|(id, _)| id).collect()
+    }
+
     fn invalidate(&self, expected_epoch: Option<u64>) -> Option<(u64, Vec<Arc<Pane>>)> {
         let state = self.state.lock().ok()?;
         if expected_epoch.is_some_and(|epoch| state.epoch != epoch) {
@@ -445,6 +476,8 @@ impl OfficialBrowser {
                     .map(|s| s.chat_status.clone())
                     .unwrap_or_else(|| "disabled".into()),
                 chat_count: capture.as_ref().map_or(0, |s| s.chat_count),
+                video_width: capture.as_ref().map_or(0, |s| s.video_width),
+                video_height: capture.as_ref().map_or(0, |s| s.video_height),
                 error: capture.as_ref().and_then(|s| s.error.clone()),
                 last_screenshot: capture.and_then(|s| s.last_screenshot),
             });
@@ -897,6 +930,7 @@ impl OfficialBrowser {
             WebviewUrl::External("about:blank".parse().map_err(|_| unavailable())?),
         )
         .data_directory(profile)
+        .additional_browser_args(super::super::browser_compat::BROWSER_ARGS)
         // Every pane starts hidden at 1x1 until its verified viewport arrives.
         // A delayed chat/video creation must not steal an existing editor's
         // focus or interrupt IME composition. User clicks retain normal focus.
@@ -904,6 +938,7 @@ impl OfficialBrowser {
         .focused(false)
         .initialization_script(pane_focus::initialization_script(&pointer_url, &pointer_nonce))
         .initialization_script(if pane.kind == PaneKind::Video { viewer_close::script(&close_nonce) } else { String::new() })
+        .initialization_script(if pane.kind == PaneKind::Video { media_guard::initialization_script() } else { String::new() })
         .browser_extensions_enabled(!super::super::browser_compat::GRID_FREE_PLAYBACK)
         .initialization_script(if pane.kind == PaneKind::Video {
             super::super::browser_video_ads::initialization_script()
@@ -988,6 +1023,7 @@ impl OfficialBrowser {
                 let _ = view.eval(include_str!("browser_multiview.js"));
                 let _ = view.eval(chat_header_script(&page));
                 if page.capture.is_some() {
+                    let _ = view.eval(&media_guard::initialization_script());
                     let _ = view.eval(include_str!("browser_page_chat.js"));
                     let _ = view.eval(include_str!("browser_encoded_capture.js"));
                     let _ = view.eval(include_str!("browser_quality.js"));

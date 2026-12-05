@@ -50,6 +50,8 @@ mod relay_actual;
 mod recovery;
 #[path = "browser_host.rs"]
 mod host_view;
+#[path = "browser_media_guard.rs"]
+pub(crate) mod media_guard;
 #[path = "browser_multiview.rs"]
 pub mod multiview;
 #[path = "browser_multiview_commands.rs"]

@@ -44,6 +44,7 @@
 .mado-divider::after{content:"";width:2px;height:48px;border-radius:3px;background:#617080}
 .direction-vertical>.mado-divider{cursor:row-resize}.direction-vertical>.mado-divider::after{width:48px;height:2px}
 .mado-divider:hover::after,.mado-divider:focus-visible::after,.is-resizing>.mado-divider::after{background:#a3edcd}.mado-divider:focus-visible{outline:2px solid #a3edcd}
+.mado-divider[data-snapped="true"]::after{background:#00ffa3;box-shadow:0 0 8px #00ffa388}
 .live-pane-grid{gap:0;grid-template-columns:minmax(160px,var(--pane-first-column)) 10px minmax(160px,var(--pane-second-column));grid-template-rows:minmax(90px,var(--pane-first-row)) 10px minmax(90px,var(--pane-second-row))}
 .mado-chat-wall.live-pane-grid{grid-template-columns:minmax(220px,var(--pane-first-column)) 10px minmax(220px,var(--pane-second-column));grid-template-rows:minmax(200px,var(--pane-first-row)) 10px minmax(200px,var(--pane-second-row))}
 .live-pane-grid[data-pane-count="1"]{grid-template-columns:minmax(0,1fr)}

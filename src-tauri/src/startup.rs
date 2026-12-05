@@ -138,6 +138,7 @@ pub(crate) fn gate<R: tauri::Runtime>(
                     | "app_update_reserve"
                     | "app_update_release"
                     | "app_update_portable"
+                    | "set_chzzk_window_resize_snap"
             )
         {
             return handler(invoke);

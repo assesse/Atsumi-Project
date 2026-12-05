@@ -12,11 +12,20 @@ import "./MadoWorkspace.css";
 import { usePanelHandleGesture } from "./usePanelHandleGesture";
 import { windowFullscreenApi, sameFullscreenGrant, type WindowFullscreenGrant } from "../../api/windowFullscreen";
 import type { SupportedLinkRequest } from "../../app/supportedLinkNavigation";
+import {
+  applyMagneticSnap,
+  buildWindowResizeSnapProfile,
+  madoDividerSnapTargets,
+  readStoredPaneSplit,
+  roundRatio,
+  streamAspectRatio,
+  type PaneSplitState,
+} from "./resizeSnap";
 
 type MadoLayout = { version: 1; direction: "horizontal" | "vertical"; horizontal: number; vertical: number };
 const layoutKey = "atsumi.mado.layout.v1";
 const defaultLayout: MadoLayout = { version: 1, direction: "horizontal", horizontal: 60, vertical: 50 };
-const boundedRatio = (value: number) => Math.min(94, Math.max(10, Math.round(value)));
+const boundedRatio = (value: number) => Math.min(94, Math.max(10, roundRatio(value)));
 export function readMadoLayout(): MadoLayout {
   try {
     const value = JSON.parse(localStorage.getItem(layoutKey) ?? "null") as Partial<MadoLayout> | null;
@@ -266,9 +275,14 @@ export function MadoWorkspace({ runtime, privacy, onLeave, unifiedLive = false, 
   }, [runtime, snapshot.active, snapshot.epoch]);
   const [resizing, setResizing] = useState(false);
   const [paneResizing, setPaneResizing] = useState(false);
+  const [dividerSnapped, setDividerSnapped] = useState(false);
+  const [videoSplit, setVideoSplit] = useState<PaneSplitState>(() => readStoredPaneSplit("video"));
+  const [pairSplit, setPairSplit] = useState<PaneSplitState>(() => readStoredPaneSplit("pair"));
+  const [channelColumnShares, setChannelColumnShares] = useState<number[]>(() => [0, 1, 2, 3].map(i => readStoredPaneSplit(`channel-${i}`).columns / 100));
   const captureChat = account.captureChatEnabled !== false;
   const [expiredControl, setExpiredControl] = useState<string | null>(null);
   const [dismissedControl, setDismissedControl] = useState<string | null>(null);
+  const contentSurfaces = useRef<HTMLDivElement>(null);
   const surfaces = useRef<HTMLDivElement>(null), cancelControl = useRef<HTMLButtonElement>(null);
   const settingsClose = useRef<HTMLButtonElement>(null);
   const settingsPanel = useRef<HTMLDivElement>(null);
@@ -277,7 +291,8 @@ export function MadoWorkspace({ runtime, privacy, onLeave, unifiedLive = false, 
   const settingsPriorFocus = useRef<HTMLElement | null>(null);
   const focusSettings = useRef(false);
   const drag = useRef<{ pointerId: number; direction: MadoLayout["direction"]; bounds: DOMRect } | null>(null);
-  const dragFrame = useRef(0), nextRatio = useRef<{ value: number; direction: MadoLayout["direction"] } | null>(null);
+  const dragFrame = useRef(0), nextRatio = useRef<{ value: number; direction: MadoLayout["direction"]; snapped: boolean } | null>(null);
+  const lastSnapPayload = useRef<string | null>(null);
   const seenUiAction = useRef<string | null>(null);
   const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot;
   const lifetime = useRef(0), inFlight = useRef(false), requestRevision = useRef(0), edited = useRef(false);
@@ -524,18 +539,92 @@ export function MadoWorkspace({ runtime, privacy, onLeave, unifiedLive = false, 
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   }, [api, privacy, pending, pollError, control?.id, snapshot]);
+  const videoPanes = snapshot.panes.filter((pane) => pane.kind === "video");
+  const videoAspects = videoPanes.map((pane) => streamAspectRatio(pane.videoWidth, pane.videoHeight));
+  const videoAspectsKey = videoAspects.map((ratio) => ratio.toFixed(4)).join(",");
+  const channels = [...new Set(snapshot.panes.map((pane) => pane.channelId))];
+  const channelAspects = channels.map((channelId) => {
+    const pane = videoPanes.find((item) => item.channelId === channelId);
+    return streamAspectRatio(pane?.videoWidth, pane?.videoHeight);
+  });
   const updateRatio = (value: number, direction = layout.direction) => setLayout((current) => ({ ...current, [direction]: boundedRatio(value) }));
   const moveDivider = (event: ReactPointerEvent<HTMLDivElement>) => {
     const current = drag.current;
     if (!current || event.pointerId !== current.pointerId) return;
     const size = current.direction === "horizontal" ? current.bounds.width : current.bounds.height;
     const offset = current.direction === "horizontal" ? event.clientX - current.bounds.left : event.clientY - current.bounds.top;
-    if (size > 0) {
-      nextRatio.current = { value: (offset - 5) / Math.max(1, size - 10) * 100, direction: current.direction };
-      if (!dragFrame.current) dragFrame.current = requestAnimationFrame(() => { dragFrame.current = 0; const next = nextRatio.current; nextRatio.current = null; if (next) updateRatio(next.value, next.direction); });
+    if (size > 10) {
+      const rawPct = (offset - 5) / Math.max(1, size - 10) * 100;
+      const targets = madoDividerSnapTargets({
+        direction: current.direction,
+        boundsWidth: current.bounds.width,
+        boundsHeight: current.bounds.height,
+        videoAspects,
+        channelCount: channels.length,
+        appliedMode,
+        videoSplit,
+        windowHeight: window.innerHeight,
+      });
+      const snapped = applyMagneticSnap(rawPct, targets, Math.max(1, size - 10), undefined, event.altKey);
+      nextRatio.current = { value: snapped.value, direction: current.direction, snapped: snapped.snapped };
+      if (!dragFrame.current) dragFrame.current = requestAnimationFrame(() => {
+        dragFrame.current = 0;
+        const next = nextRatio.current; nextRatio.current = null;
+        if (next) { setDividerSnapped(next.snapped); updateRatio(next.value, next.direction); }
+      });
     }
   };
-  const endDivider = () => { cancelAnimationFrame(dragFrame.current); dragFrame.current = 0; const next = nextRatio.current; nextRatio.current = null; if (next) updateRatio(next.value, next.direction); drag.current = null; setResizing(false); };
+  const endDivider = () => { cancelAnimationFrame(dragFrame.current); dragFrame.current = 0; const next = nextRatio.current; nextRatio.current = null; if (next) updateRatio(next.value, next.direction); drag.current = null; setDividerSnapped(false); setResizing(false); };
+  useEffect(() => {
+    if (runtime !== "tauri") return;
+    let disposed = false;
+    const sendProfile = (payload: ReturnType<typeof buildWindowResizeSnapProfile>) => {
+      const serialized = JSON.stringify(payload);
+      if (serialized === lastSnapPayload.current) return;
+      lastSnapPayload.current = serialized;
+      void import("@tauri-apps/api/core").then(({ invoke }) => {
+        if (!disposed) return invoke("set_chzzk_window_resize_snap", { profile: payload });
+      }).catch(() => {});
+    };
+    const sync = () => {
+      if (disposed) return;
+      const rect = contentSurfaces.current?.getBoundingClientRect();
+      const chromeX = rect && rect.width > 0 ? Math.max(0, window.innerWidth - rect.width) : 8;
+      const chromeY = rect && rect.height > 0 ? Math.max(0, window.innerHeight - rect.height) : 0;
+      const aspects = appliedMode === "paired" && channels.length > 1 && arrangement === "channels" ? channelAspects : videoAspects;
+      sendProfile(buildWindowResizeSnapProfile({
+        active: snapshot.active,
+        privacy,
+        chromeX,
+        chromeY,
+        chatHidden,
+        appliedMode,
+        arrangement,
+        direction: layout.direction,
+        horizontalSharePct: layout.horizontal,
+        verticalSharePct: layout.vertical,
+        channelCount: channels.length,
+        videoAspects: aspects,
+        videoSplit,
+        pairSplit,
+        channelColumnShares,
+        windowHeight: window.innerHeight,
+      }));
+    };
+    sync();
+    window.addEventListener("resize", sync);
+    return () => {
+      disposed = true;
+      window.removeEventListener("resize", sync);
+    };
+  }, [runtime, snapshot.active, privacy, chatHidden, appliedMode, arrangement, layout.direction, layout.horizontal, layout.vertical, channels.length, videoAspectsKey, videoSplit, pairSplit, channelColumnShares]);
+  useEffect(() => {
+    if (runtime !== "tauri") return;
+    return () => {
+      lastSnapPayload.current = null;
+      void import("@tauri-apps/api/core").then(({ invoke }) => invoke("set_chzzk_window_resize_snap", { profile: null })).catch(() => {});
+    };
+  }, [runtime]);
   useEffect(() => {
     if (!resizing) return;
     const finish = () => endDivider();
@@ -550,7 +639,6 @@ export function MadoWorkspace({ runtime, privacy, onLeave, unifiedLive = false, 
     event.preventDefault();
     updateRatio(event.key === "Home" ? 10 : event.key === "End" ? 94 : layout[layout.direction] + (event.key === down ? -1 : 1) * (event.shiftKey ? 10 : 2));
   };
-  const channels = [...new Set(snapshot.panes.map((pane) => pane.channelId))];
   const activeChat = selectedChat && channels.includes(selectedChat) ? selectedChat : channels[0] ?? "";
   const number = (channelId: string) => channels.indexOf(channelId) + 1;
   const label = (channelId: string) => `${number(channelId)}. ${privacy ? "방송" : channelName(snapshot.panes.find((pane) => pane.channelId === channelId))}`;
@@ -606,9 +694,9 @@ export function MadoWorkspace({ runtime, privacy, onLeave, unifiedLive = false, 
       {connectionSetup}
     </div> : null}
     {(error || pollError) && !control ? <div className="mado-error" role="alert" data-native-overlay="true"><span>{error || pollError}</span>{error ? <button type="button" aria-label="오류 닫기" onClick={() => setError(null)}>×</button> : null}</div> : null}
-    <div className={`mado-content-surfaces${chatHidden ? " chat-hidden" : ""}`}>
+    <div ref={contentSurfaces} className={`mado-content-surfaces${chatHidden ? " chat-hidden" : ""}`}>
     {snapshot.active && appliedMode === "paired" && channels.length > 1 && arrangement === "channels" ?
-      <LivePaneGrid kind="pair" className={`mado-surfaces live-channel-pairs${paneResizing ? " is-resizing" : ""}`} onResizing={setPaneResizing} accessory={
+      <LivePaneGrid kind="pair" className={`mado-surfaces live-channel-pairs${paneResizing ? " is-resizing" : ""}`} onResizing={setPaneResizing} onSplitChange={setPairSplit} videoAspects={channelAspects} channelColumnShares={channelColumnShares} accessory={
         <div className="mado-chat-tabs live-pair-tabs" role="tablist" aria-label="볼 채팅" onKeyDown={event => {
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           event.preventDefault(); const index = channels.indexOf(activeChat);
@@ -616,13 +704,13 @@ export function MadoWorkspace({ runtime, privacy, onLeave, unifiedLive = false, 
           setSelectedChat(channels[next] ?? null); event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
         }}>{channels.map(channelId => <button key={channelId} type="button" role="tab" aria-selected={activeChat === channelId} aria-controls={`mado-chat-panel-${channelId}`} tabIndex={activeChat === channelId ? 0 : -1} title={label(channelId)} onClick={() => setSelectedChat(channelId)}>{label(channelId)}</button>)}</div>
       }>{channels.map((channelId, index) => <div className="live-channel-pair" key={channelId} data-channel-index={index} aria-label={label(channelId)}>
-        <LivePaneGrid kind="channel" storageId={`channel-${index}`} label={`${index + 1}번 방송과 채팅`} className="live-channel-pair-content" onResizing={setPaneResizing}>{snapshot.panes.filter(pane => pane.channelId === channelId).sort((a, b) => a.kind === b.kind ? 0 : a.kind === "video" ? -1 : 1).map(pane =>
+        <LivePaneGrid kind="channel" storageId={`channel-${index}`} label={`${index + 1}번 방송과 채팅`} className="live-channel-pair-content" onResizing={setPaneResizing} videoAspects={[channelAspects[index]!]} onSplitChange={split => setChannelColumnShares(prev => prev[index] === split.columns / 100 ? prev : prev.map((share, i) => i === index ? split.columns / 100 : share))}>{snapshot.panes.filter(pane => pane.channelId === channelId).sort((a, b) => a.kind === b.kind ? 0 : a.kind === "video" ? -1 : 1).map(pane =>
           <div key={pane.paneId} className={pane.kind === "video" ? "mado-lead-inner" : "mado-chat-cell"} id={pane.kind === "chat" ? `mado-chat-panel-${channelId}` : undefined} data-chat-selected={pane.kind === "chat" ? activeChat === channelId : undefined}>{renderPane(pane)}</div>
         )}</LivePaneGrid>
       </div>)}</LivePaneGrid>
     : snapshot.active ? <div ref={surfaces} className={`mado-surfaces is-${appliedMode} direction-${layout.direction}${resizing || paneResizing ? " is-resizing" : ""}`} data-channels={channels.length} style={{ "--mado-main-share": `${layout[layout.direction]}fr`, "--mado-chat-share": `${100 - layout[layout.direction]}fr` } as CSSProperties}>
-        <LivePaneGrid kind="video" className="mado-lead" onResizing={setPaneResizing}>{snapshot.panes.filter((pane) => pane.kind === "video").map((pane) => <div className="mado-lead-inner" key={pane.paneId}>{renderPane(pane)}</div>)}</LivePaneGrid>
-        <div className="mado-divider" role="separator" tabIndex={0} aria-label="영상과 채팅 크기" aria-orientation={layout.direction === "horizontal" ? "vertical" : "horizontal"} aria-valuemin={10} aria-valuemax={94} aria-valuenow={layout[layout.direction]} aria-valuetext={`영상 ${layout[layout.direction]}%, 채팅 ${100 - layout[layout.direction]}%`} onKeyDown={dividerKey}
+        <LivePaneGrid kind="video" className="mado-lead" onResizing={setPaneResizing} onSplitChange={setVideoSplit} videoAspects={videoAspects}>{videoPanes.map((pane) => <div className="mado-lead-inner" key={pane.paneId}>{renderPane(pane)}</div>)}</LivePaneGrid>
+        <div className="mado-divider" data-snapped={dividerSnapped ? "true" : undefined} role="separator" tabIndex={0} aria-label="영상과 채팅 크기" aria-orientation={layout.direction === "horizontal" ? "vertical" : "horizontal"} aria-valuemin={10} aria-valuemax={94} aria-valuenow={Math.round(layout[layout.direction])} aria-valuetext={`영상 ${Math.round(layout[layout.direction])}%, 채팅 ${Math.round(100 - layout[layout.direction])}%`} title="끌거나 방향키로 크기 조절 · 영상 비율에 자동 맞춤(Alt로 해제)" onKeyDown={dividerKey}
           onPointerDown={(event) => { if (event.button !== 0 || !surfaces.current) return; event.preventDefault(); drag.current = { pointerId: event.pointerId, direction: layout.direction, bounds: surfaces.current.getBoundingClientRect() }; event.currentTarget.setPointerCapture?.(event.pointerId); setResizing(true); }}
           onPointerMove={moveDivider} onPointerUp={endDivider} onPointerCancel={endDivider} onLostPointerCapture={endDivider} />
         <div className="mado-chat-area">

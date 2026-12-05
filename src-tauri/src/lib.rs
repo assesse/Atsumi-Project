@@ -15,6 +15,7 @@ pub mod interface;
 mod local_control;
 mod media_search_navigation;
 mod native_focus;
+mod window_resize_snap;
 mod personal_library;
 pub mod pinterest;
 pub mod pixiv;
@@ -1601,10 +1602,14 @@ pub fn run_with_context(context: tauri::Context<tauri::Wry>) -> tauri::Result<()
                 tracing::warn!(%error, "local rescue channel unavailable");
             }
             app.manage(Arc::new(ui_download_events::DownloadEvents::default()));
+            let resize_snap = window_resize_snap::WindowResizeSnapState::default();
+            app.manage(resize_snap.clone());
             if let Some(view) = app.get_webview_window("main") {
                 renderer_recovery::install(&view)?;
                 native_focus::install(&view)?;
+                window_resize_snap::install(&view, resize_snap)?;
             }
+            streaming::browser::media_guard::install(app.handle());
             let tray_status = MenuItem::with_id(
                 app,
                 TRAY_WORK_STATUS_ID,
@@ -1935,6 +1940,7 @@ pub fn run_with_context(context: tauri::Context<tauri::Wry>) -> tauri::Result<()
             streaming::browser::multiview_commands::chzzk_multiview_confirm_control,
             streaming::browser::multiview_commands::chzzk_multiview_ack_ui_action,
             streaming::browser::multiview_commands::chzzk_multiview_set_pane_audio,
+            window_resize_snap::set_chzzk_window_resize_snap,
 
 
 
@@ -2045,7 +2051,12 @@ pub fn run_with_context(context: tauri::Context<tauri::Wry>) -> tauri::Result<()
                 tauri::RunEvent::ExitRequested { code, .. } => {
                     normal_exit = code.is_none_or(|code| code == 0);
                 }
-                tauri::RunEvent::Exit if normal_exit => local_control::finish_clean_shutdown(handle),
+                tauri::RunEvent::Exit => {
+                    streaming::browser::media_guard::shutdown();
+                    if normal_exit {
+                        local_control::finish_clean_shutdown(handle);
+                    }
+                }
                 _ => {}
             });
         });

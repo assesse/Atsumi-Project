@@ -67,6 +67,7 @@ pub(super) fn open(
     let navigation_app = app.clone();
     let result = WebviewWindowBuilder::new(app, &label, service_popup::blank())
         .data_directory(host.inner.data_dir.join("chzzk-browser-profile"))
+        .additional_browser_args(super::super::browser_compat::BROWSER_ARGS)
         .browser_extensions_enabled(!super::super::browser_compat::GRID_FREE_PLAYBACK)
         .window_features(features)
         .title("CHZZK 채팅")
