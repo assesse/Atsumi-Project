@@ -26,16 +26,17 @@ fn active_entry(
     connection: &Connection,
     gallery_id: GalleryId,
 ) -> Result<Option<String>, RepositoryError> {
-    connection.query_row(
+    let mut statement = connection.prepare_cached(
         "SELECT artifact.entry_id FROM download_artifacts artifact JOIN download_entries entry ON entry.entry_id = artifact.entry_id
          WHERE artifact.gallery_id = ?1 AND artifact.state = 'complete' AND entry.state = 'completed'
            AND NOT EXISTS (SELECT 1 FROM duplicate_hidden_galleries hidden WHERE hidden.gallery_id = artifact.gallery_id)
          ORDER BY entry.created_at DESC, entry.entry_id DESC LIMIT 1",
-        [gallery_id.get()], |row| row.get(0)).optional().map_err(db_error)
+    ).map_err(db_error)?;
+    statement.query_row([gallery_id.get()], |row| row.get(0)).optional().map_err(db_error)
 }
 
 fn valid_pages(connection: &Connection, entry_id: &str) -> Result<Vec<u32>, RepositoryError> {
-    let mut query = connection.prepare(
+    let mut query = connection.prepare_cached(
         "SELECT source_page_number FROM download_pages WHERE entry_id = ?1 AND excluded = 0 AND state = 'present'
          AND verified_at IS NOT NULL AND sha256 IS NOT NULL AND byte_length > 0
          AND storage_format IS NOT NULL AND source_revision IS NOT NULL ORDER BY source_page_number"
@@ -50,10 +51,16 @@ fn read_preview(
     connection: &Connection,
     gallery_id: GalleryId,
 ) -> Result<Option<GalleryPreview>, RepositoryError> {
-    let stored: Option<StoredGalleryPreview> = connection.query_row(
-        "SELECT mode, manual_source_page, entry_id, candidates_json, algorithm_version, updated_at FROM gallery_previews WHERE gallery_id = ?1",
-        [gallery_id.get()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
-    ).optional().map_err(db_error)?;
+    let stored: Option<StoredGalleryPreview> = connection
+        .prepare_cached(
+            "SELECT mode, manual_source_page, entry_id, candidates_json, algorithm_version, updated_at FROM gallery_previews WHERE gallery_id = ?1",
+        )
+        .map_err(db_error)?
+        .query_row([gallery_id.get()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+        })
+        .optional()
+        .map_err(db_error)?;
     let Some((mode, manual_source_page, stored_entry_id, json, algorithm_version, updated_at)) =
         stored
     else {
@@ -83,10 +90,15 @@ fn read_preview(
         .map(|candidate| (candidate.width, candidate.height));
     let dimensions = match (dimensions, entry_id.as_deref(), source_page) {
         (Some((Some(width), Some(height))), _, _) => Some((Some(width), Some(height))),
-        (_, Some(id), Some(page)) => connection.query_row(
-            "SELECT hash.width, hash.height FROM duplicate_page_hashes hash JOIN download_pages page ON page.entry_id = hash.entry_id AND page.source_page_number = hash.source_page_number AND page.sha256 = hash.artifact_sha256
-             WHERE hash.entry_id = ?1 AND hash.source_page_number = ?2 ORDER BY hash.profile_version DESC LIMIT 1",
-            params![id, page], |row| Ok((row.get(0)?, row.get(1)?))).optional().map_err(db_error)?,
+        (_, Some(id), Some(page)) => connection
+            .prepare_cached(
+                "SELECT hash.width, hash.height FROM duplicate_page_hashes hash JOIN download_pages page ON page.entry_id = hash.entry_id AND page.source_page_number = hash.source_page_number AND page.sha256 = hash.artifact_sha256
+                 WHERE hash.entry_id = ?1 AND hash.source_page_number = ?2 ORDER BY hash.profile_version DESC LIMIT 1",
+            )
+            .map_err(db_error)?
+            .query_row(params![id, page], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()
+            .map_err(db_error)?,
         _ => None,
     };
     Ok(Some(GalleryPreview {
@@ -110,9 +122,14 @@ fn read_artist(
     connection: &Connection,
     artist: &str,
 ) -> Result<Option<ArtistPreview>, RepositoryError> {
-    let stored: Option<(String, String, String)> = connection.query_row(
-        "SELECT artist, gallery_ids_json, updated_at FROM artist_previews WHERE artist = ?1 COLLATE NOCASE",
-        [artist], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional().map_err(db_error)?;
+    let stored: Option<(String, String, String)> = connection
+        .prepare_cached(
+            "SELECT artist, gallery_ids_json, updated_at FROM artist_previews WHERE artist = ?1 COLLATE NOCASE",
+        )
+        .map_err(db_error)?
+        .query_row([artist], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .optional()
+        .map_err(db_error)?;
     stored
         .map(|(artist, json, updated_at)| {
             let ids: Vec<i64> = serde_json::from_str(&json).map_err(json_error)?;

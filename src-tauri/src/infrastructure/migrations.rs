@@ -2394,6 +2394,20 @@ pub const MIGRATIONS: &[Migration] = &[
             ) STRICT;
         "#,
     },
+    Migration {
+        version: 55,
+        name: "download_library_and_preview_indexes",
+        sql: r#"
+            CREATE INDEX IF NOT EXISTS download_artifacts_gallery_state_completed_idx
+                ON download_artifacts(gallery_id, state, completed_at DESC, revision DESC, entry_id);
+            CREATE INDEX IF NOT EXISTS download_entries_gallery_rank_idx
+                ON download_entries(gallery_id, created_at DESC, updated_at DESC, revision DESC, entry_id DESC);
+            CREATE INDEX IF NOT EXISTS download_jobs_entry_gallery_rank_idx
+                ON download_jobs(entry_id, gallery_id, created_at DESC, updated_at DESC, revision DESC, job_id DESC);
+            CREATE INDEX IF NOT EXISTS download_overlap_candidates_existing_entry_decision_idx
+                ON download_overlap_candidates(existing_entry_id, decision);
+        "#,
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2571,7 +2585,7 @@ mod tests {
             }
             connection.execute("UPDATE settings SET high_performance_processing=?1, revision=37, download_root='D:/kept', request_start_interval_ms=270", [legacy]).unwrap();
             let report = MigrationRunner::run(&mut connection).unwrap();
-            assert_eq!(report.applied_versions, vec![53, 54]);
+            assert_eq!(report.applied_versions, vec![53, 54, 55]);
             let saved: (String, i64, i64, String, i64) = connection.query_row(
                 "SELECT processing_mode,high_performance_processing,revision,download_root,request_start_interval_ms FROM settings", [],
                 |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))
@@ -2652,7 +2666,7 @@ mod tests {
                 MigrationRunner::run(&mut connection)
                     .unwrap()
                     .applied_versions,
-                vec![48, 49, 50, 51, 52, 53, 54]
+                vec![48, 49, 50, 51, 52, 53, 54, 55]
             );
             let mode: String = connection
                 .query_row("SELECT auto_find_history_mode FROM settings", [], |row| {
@@ -2784,7 +2798,7 @@ mod tests {
             MigrationRunner::run(&mut connection)
                 .unwrap()
                 .applied_versions,
-            vec![47, 48, 49, 50, 51, 52, 53, 54]
+            vec![47, 48, 49, 50, 51, 52, 53, 54, 55]
         );
         let checkpoint: (i64, i64) = connection.query_row("SELECT high_water_gallery_id, incremental_runs_since_full FROM auto_find_artist_checkpoints WHERE favorite_namespace='artist'", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
         assert_eq!(checkpoint, (50000, 2));
@@ -2922,7 +2936,7 @@ mod tests {
         let report = MigrationRunner::run(&mut connection).unwrap();
         assert_eq!(
             report.applied_versions,
-            vec![46, 47, 48, 49, 50, 51, 52, 53, 54]
+            vec![46, 47, 48, 49, 50, 51, 52, 53, 54, 55]
         );
         for id in 1..=7 {
             let (first, json): (String, String) = connection
@@ -2972,7 +2986,7 @@ mod tests {
         let report = MigrationRunner::run(&mut connection).expect("upgrade adaptive downloads");
         assert_eq!(
             report.applied_versions,
-            vec![45, 46, 47, 48, 49, 50, 51, 52, 53, 54]
+            vec![45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55]
         );
         let settings: (i64, i64, i64, bool, i64) = connection.query_row(
             "SELECT revision, concurrent_image_requests, request_start_interval_ms, download_adaptive_concurrency, download_adaptive_max_requests FROM settings WHERE singleton = 1",
@@ -3135,7 +3149,7 @@ mod tests {
             report.applied_versions,
             vec![
                 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
-                36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54,
+                36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
             ]
         );
         let historical_import_tables: i64 = connection
@@ -3235,10 +3249,10 @@ mod tests {
             report.applied_versions,
             vec![
                 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
-                33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54,
+                33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
             ]
         );
-        assert_eq!(report.current_version, 54);
+        assert_eq!(report.current_version, 55);
         let favorite: String = connection
             .query_row(
                 "SELECT value FROM favorites WHERE namespace = 'artist'",
@@ -3295,7 +3309,7 @@ mod tests {
             report.applied_versions,
             vec![
                 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
-                43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54,
+                43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
             ]
         );
         let columns = connection
@@ -3352,10 +3366,10 @@ mod tests {
             report.applied_versions,
             vec![
                 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54,
+                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
             ]
         );
-        assert_eq!(report.current_version, 54);
+        assert_eq!(report.current_version, 55);
         let settings: (i64, i64) = connection
             .query_row(
                 "SELECT max_columns, privacy_mode FROM settings WHERE singleton = 1",
@@ -3431,10 +3445,10 @@ mod tests {
             report.applied_versions,
             vec![
                 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
-                45, 46, 47, 48, 49, 50, 51, 52, 53, 54
+                45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55
             ]
         );
-        assert_eq!(report.current_version, 54);
+        assert_eq!(report.current_version, 55);
         let preserved: (String, i64, i64, i64) = connection
             .query_row(
                 r#"SELECT e.canonical_token, s.revision, s.artist_count, s.group_count
@@ -3519,10 +3533,10 @@ mod tests {
             report.applied_versions,
             vec![
                 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46,
-                47, 48, 49, 50, 51, 52, 53, 54
+                47, 48, 49, 50, 51, 52, 53, 54, 55
             ]
         );
-        assert_eq!(report.current_version, 54);
+        assert_eq!(report.current_version, 55);
         let preserved: String = connection
             .query_row(
                 "SELECT title FROM galleries WHERE gallery_id=42",
@@ -3590,10 +3604,10 @@ mod tests {
             report.applied_versions,
             vec![
                 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-                48, 49, 50, 51, 52, 53, 54
+                48, 49, 50, 51, 52, 53, 54, 55
             ]
         );
-        assert_eq!(report.current_version, 54);
+        assert_eq!(report.current_version, 55);
         let settings: (i64, String, String) = connection
             .query_row(
                 "SELECT max_columns, search_include_tags_json, search_exclude_tags_json FROM settings WHERE singleton = 1",
@@ -3654,10 +3668,10 @@ mod tests {
             report.applied_versions,
             vec![
                 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
-                49, 50, 51, 52, 53, 54
+                49, 50, 51, 52, 53, 54, 55
             ]
         );
-        assert_eq!(report.current_version, 54);
+        assert_eq!(report.current_version, 55);
         let settings: (i64, String, String) = connection
             .query_row(
                 "SELECT max_columns, auto_find_grouping, downloads_grouping FROM settings WHERE singleton = 1",
@@ -3745,10 +3759,10 @@ mod tests {
             report.applied_versions,
             vec![
                 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
-                51, 52, 53, 54
+                51, 52, 53, 54, 55
             ]
         );
-        assert_eq!(report.current_version, 54);
+        assert_eq!(report.current_version, 55);
         let hidden: (i64, String) = connection
             .query_row(
                 "SELECT gallery_id, decision_id FROM duplicate_hidden_galleries WHERE gallery_id=3668987",
@@ -3867,10 +3881,10 @@ mod tests {
             report.applied_versions,
             vec![
                 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
-                52, 53, 54
+                52, 53, 54, 55
             ]
         );
-        assert_eq!(report.current_version, 54);
+        assert_eq!(report.current_version, 55);
 
         let hidden = connection
             .prepare(
@@ -3939,10 +3953,10 @@ mod tests {
             report.applied_versions,
             vec![
                 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52,
-                53, 54
+                53, 54, 55
             ]
         );
-        assert_eq!(report.current_version, 54);
+        assert_eq!(report.current_version, 55);
         let settings: (i64, i64, String) = connection
             .query_row(
                 "SELECT max_columns, explore_page_size, download_overlap_auto_mode FROM settings WHERE singleton = 1",
@@ -4005,9 +4019,9 @@ mod tests {
         let report = MigrationRunner::run(&mut connection).expect("migrate v33 to current");
         assert_eq!(
             report.applied_versions,
-            vec![34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54]
+            vec![34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55]
         );
-        assert_eq!(report.current_version, 54);
+        assert_eq!(report.current_version, 55);
         let modes: (String, String, String, i64) = connection
             .query_row(
                 "SELECT explore_display_mode, auto_find_display_mode, downloads_display_mode, max_columns FROM settings WHERE singleton = 1",
@@ -4087,9 +4101,9 @@ mod tests {
         let report = MigrationRunner::run(&mut connection).expect("migrate v34 to current");
         assert_eq!(
             report.applied_versions,
-            vec![35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54]
+            vec![35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55]
         );
-        assert_eq!(report.current_version, 54);
+        assert_eq!(report.current_version, 55);
         let known: (Option<String>, Option<i64>) = connection
             .query_row(
                 "SELECT language, published_rank FROM galleries WHERE gallery_id = 701",
@@ -4145,9 +4159,9 @@ mod tests {
         let report = MigrationRunner::run(&mut connection).expect("migrate v35 to current");
         assert_eq!(
             report.applied_versions,
-            vec![36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54]
+            vec![36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55]
         );
-        assert_eq!(report.current_version, 54);
+        assert_eq!(report.current_version, 55);
         let preferences: (i64, i64, i64, i64) = connection
             .query_row(
                 "SELECT explore_page_size, preview_width, danbooru_page_size, danbooru_preview_width FROM settings WHERE singleton = 1",
@@ -4286,9 +4300,9 @@ mod tests {
         let report = MigrationRunner::run(&mut connection).expect("migrate legacy v37 to v38");
         assert_eq!(
             report.applied_versions,
-            vec![38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54]
+            vec![38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55]
         );
-        assert_eq!(report.current_version, 54);
+        assert_eq!(report.current_version, 55);
 
         let counts: (i64, i64, i64, i64, i64) = connection
             .query_row(
@@ -4382,6 +4396,63 @@ mod tests {
 
         let second = MigrationRunner::run(&mut connection).expect("migration remains idempotent");
         assert!(second.applied_versions.is_empty());
-        assert_eq!(second.current_version, 54);
+        assert_eq!(second.current_version, 55);
+    }
+
+    #[test]
+    fn download_library_and_preview_queries_use_indexes_without_full_table_scans() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let report = MigrationRunner::run(&mut connection).unwrap();
+        assert_eq!(report.current_version, 55);
+
+        let explain = |sql: &str| -> String {
+            let mut stmt = connection.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+                .join(" | ")
+        };
+
+        let preview_plan = explain(
+            "SELECT artifact.entry_id
+             FROM download_artifacts artifact
+             JOIN download_entries entry ON entry.entry_id = artifact.entry_id
+             WHERE artifact.gallery_id = 1
+               AND artifact.state = 'complete'
+               AND entry.state = 'completed'
+             ORDER BY entry.created_at DESC, entry.entry_id DESC
+             LIMIT 1",
+        );
+        assert!(
+            preview_plan.contains("download_artifacts_gallery_state_completed_idx"),
+            "unexpected preview plan: {preview_plan}"
+        );
+        assert!(
+            !preview_plan.contains("SCAN artifact"),
+            "preview plan still full-scans download_artifacts: {preview_plan}"
+        );
+
+        let job_plan = explain("SELECT job_id FROM download_jobs WHERE entry_id = 'e' AND gallery_id = 1");
+        assert!(
+            job_plan.contains("download_jobs_entry_gallery_rank_idx"),
+            "unexpected job plan: {job_plan}"
+        );
+        assert!(
+            !job_plan.contains("SCAN download_jobs"),
+            "job plan still full-scans download_jobs: {job_plan}"
+        );
+
+        let overlap_plan = explain(
+            "SELECT 1 FROM download_overlap_candidates WHERE existing_entry_id = 'e' AND decision = 'existing_removed'",
+        );
+        assert!(
+            overlap_plan.contains("download_overlap_candidates_existing_entry_decision_idx"),
+            "unexpected overlap plan: {overlap_plan}"
+        );
+        assert!(
+            !overlap_plan.contains("SCAN download_overlap_candidates"),
+            "overlap plan still full-scans download_overlap_candidates: {overlap_plan}"
+        );
     }
 }

@@ -172,7 +172,9 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     use super::*;
-    use std::{fs, os::windows::ffi::OsStringExt, sync::Mutex};
+    use serde::Deserialize;
+    use sha2::{Digest, Sha256};
+    use std::{fmt::Write as _, fs, os::windows::ffi::OsStringExt, sync::Mutex};
     use windows::{
         core::{Interface, HSTRING},
         Win32::{
@@ -218,6 +220,9 @@ mod platform {
                 } else {
                     LaunchMode::Installed
                 };
+                let guard_root = std::env::var_os("USERPROFILE")
+                    .map(PathBuf::from)
+                    .map(|home| home.join(".bgdesk").join("startup-guard"));
                 // Failure to find a moved/deleted launch target must not block OFF.
                 let expected = expected_launch(mode);
                 // A fallible approval read must precede ON, otherwise a successful
@@ -225,11 +230,16 @@ mod platform {
                 let blocked = match change {
                     Some(false) => false,
                     Some(true) => windows_disabled()?,
-                    None if read_registration(&link_path)?.is_some() => windows_disabled()?,
+                    None if read_registration_with_guard(&link_path)?.is_some() => windows_disabled()?,
                     None => false,
                 };
                 if let Some(enabled) = change {
-                    set_registration(&link_path, enabled, expected.as_ref())?;
+                    set_registration_with_guard(
+                        &link_path,
+                        enabled,
+                        expected.as_ref(),
+                        guard_root.as_deref(),
+                    )?;
                 }
                 registration_status(&link_path, mode, expected.as_ref(), blocked)
             })
@@ -339,7 +349,47 @@ mod platform {
             .map_err(|_| "시작 바로가기 경로를 올바른 문자로 읽지 못했습니다.".into())
     }
 
-    fn read_registration(path: &Path) -> Result<Option<LaunchSpec>, String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct StartupGuardManifest {
+        #[serde(default)]
+        entries: Vec<StartupGuardEntry>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct StartupGuardEntry {
+        id: String,
+        name: String,
+        kind: String,
+        original_shortcut: Option<String>,
+        expected_hash: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct StartupGuardBinding {
+        original_shortcut: PathBuf,
+        prepared_shortcut: PathBuf,
+        expected_hash: String,
+        inner_spec: LaunchSpec,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum RegisteredLink {
+        Direct(LaunchSpec),
+        Guarded(StartupGuardBinding),
+    }
+
+    impl RegisteredLink {
+        fn into_spec(self) -> LaunchSpec {
+            match self {
+                Self::Direct(spec) => spec,
+                Self::Guarded(binding) => binding.inner_spec,
+            }
+        }
+    }
+
+    fn read_raw_link(path: &Path) -> Result<Option<(String, LaunchSpec)>, String> {
         match fs::symlink_metadata(path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(native_error("시작 바로가기를 확인하지 못했습니다", error)),
@@ -356,9 +406,6 @@ mod platform {
             native_error("기존 시작 바로가기를 읽지 못해 변경하지 않았습니다", error)
         })?;
         let description = read_text(|buffer| unsafe { link.GetDescription(buffer) })?;
-        if description != OWNER_DESCRIPTION {
-            return Err("같은 이름의 다른 시작 바로가기가 있어 변경하지 않았습니다.".into());
-        }
         let executable = read_text(|buffer| unsafe {
             link.GetPath(buffer, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
         })?;
@@ -367,12 +414,171 @@ mod platform {
         let hidden = unsafe { link.GetShowCmd() }
             .map_err(|error| native_error("시작 바로가기 표시 상태를 읽지 못했습니다", error))?
             == SW_SHOWMINNOACTIVE;
-        Ok(Some(LaunchSpec {
-            executable: executable.into(),
-            arguments,
-            working_directory: directory.into(),
-            hidden,
+        Ok(Some((
+            description,
+            LaunchSpec {
+                executable: executable.into(),
+                arguments,
+                working_directory: directory.into(),
+                hidden,
+            },
+        )))
+    }
+
+    fn read_direct_registration(path: &Path) -> Result<Option<LaunchSpec>, String> {
+        let Some((description, spec)) = read_raw_link(path)? else {
+            return Ok(None);
+        };
+        if description != OWNER_DESCRIPTION {
+            return Err("같은 이름의 다른 시작 바로가기가 있어 변경하지 않았습니다.".into());
+        }
+        Ok(Some(spec))
+    }
+
+    fn sha256_upper_hex(path: &Path) -> Result<String, String> {
+        let metadata = fs::symlink_metadata(path)
+            .map_err(|error| native_error("시작 바로가기 파일을 확인하지 못했습니다", error))?;
+        if !metadata.file_type().is_file() || metadata.len() > 1_048_576 {
+            return Err("시작 바로가기 파일 형식이 올바르지 않습니다.".into());
+        }
+        let bytes = fs::read(path)
+            .map_err(|error| native_error("시작 바로가기 파일을 읽지 못했습니다", error))?;
+        let digest = Sha256::digest(&bytes);
+        let mut hex = String::with_capacity(64);
+        for byte in digest {
+            let _ = write!(&mut hex, "{byte:02X}");
+        }
+        Ok(hex)
+    }
+
+    fn path_within_directory(candidate: &Path, directory: &Path) -> bool {
+        let Ok(root) = fs::canonicalize(directory) else {
+            return false;
+        };
+        let Ok(metadata) = fs::symlink_metadata(candidate) else {
+            return false;
+        };
+        if !metadata.file_type().is_file() {
+            return false;
+        }
+        let Ok(canon) = fs::canonicalize(candidate) else {
+            return false;
+        };
+        canon != root && canon.starts_with(&root)
+    }
+
+    fn verify_startup_guard_entry(
+        guard_root: &Path,
+        link_name: &str,
+        entry_id_filter: Option<&str>,
+    ) -> Result<Option<StartupGuardBinding>, String> {
+        if !guard_root.is_absolute() || !guard_root.is_dir() {
+            return Ok(None);
+        }
+        if !path_within_directory(&guard_root.join("StartupGuard.exe"), guard_root) {
+            return Ok(None);
+        }
+        let manifest_path = guard_root.join("manifest.json");
+        if !path_within_directory(&manifest_path, guard_root) {
+            return Ok(None);
+        }
+        let Ok(manifest_bytes) = fs::read(&manifest_path) else {
+            return Ok(None);
+        };
+        if manifest_bytes.len() > 262_144 {
+            return Ok(None);
+        }
+        let Ok(manifest) = serde_json::from_slice::<StartupGuardManifest>(&manifest_bytes) else {
+            return Ok(None);
+        };
+        let matching: Vec<&StartupGuardEntry> = manifest
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.kind == "Shortcut"
+                    && entry.name.eq_ignore_ascii_case(link_name)
+                    && entry_id_filter.is_none_or(|id| entry.id == id)
+            })
+            .collect();
+        let [entry] = matching.as_slice() else {
+            return Ok(None);
+        };
+        let Some(expected_hash) = entry
+            .expected_hash
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_uppercase)
+            .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
+            return Ok(None);
+        };
+        let Some(original_raw) = entry.original_shortcut.as_deref() else {
+            return Ok(None);
+        };
+        let original_shortcut = PathBuf::from(original_raw);
+        if !original_shortcut.is_absolute() || !path_within_directory(&original_shortcut, guard_root)
+        {
+            return Ok(None);
+        }
+        let Ok(Some(inner_spec)) = read_direct_registration(&original_shortcut) else {
+            return Ok(None);
+        };
+        let prepared_shortcut = guard_root.join("prepared-shortcuts").join(&entry.name);
+        if !path_within_directory(&prepared_shortcut, guard_root) {
+            return Ok(None);
+        }
+        let Ok(prepared_hash) = sha256_upper_hex(&prepared_shortcut) else {
+            return Ok(None);
+        };
+        if prepared_hash != expected_hash {
+            return Ok(None);
+        }
+        Ok(Some(StartupGuardBinding {
+            original_shortcut,
+            prepared_shortcut,
+            expected_hash,
+            inner_spec,
         }))
+    }
+
+    fn read_registration_with_guard(path: &Path) -> Result<Option<RegisteredLink>, String> {
+        let Some((description, raw_spec)) = read_raw_link(path)? else {
+            return Ok(None);
+        };
+        if description == OWNER_DESCRIPTION {
+            return Ok(Some(RegisteredLink::Direct(raw_spec)));
+        }
+        let executable_matches = raw_spec
+            .executable
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("StartupGuard.exe"));
+        let entry_id = raw_spec
+            .arguments
+            .strip_prefix("run ")
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && !value.chars().any(char::is_whitespace));
+        let link_name = path.file_name().and_then(|name| name.to_str());
+        let parent_matches_workdir = raw_spec.executable.parent().is_some_and(|parent| {
+            parent == raw_spec.working_directory
+                || fs::canonicalize(parent).ok() == fs::canonicalize(&raw_spec.working_directory).ok()
+        });
+        if executable_matches && parent_matches_workdir {
+            if let (Some(entry_id), Some(link_name)) = (entry_id, link_name) {
+                if let Some(binding) =
+                    verify_startup_guard_entry(&raw_spec.working_directory, link_name, Some(entry_id))?
+                {
+                    if sha256_upper_hex(path)? == binding.expected_hash {
+                        return Ok(Some(RegisteredLink::Guarded(binding)));
+                    }
+                }
+            }
+        }
+        Err("같은 이름의 다른 시작 바로가기가 있어 변경하지 않았습니다.".into())
+    }
+
+    fn read_registration(path: &Path) -> Result<Option<LaunchSpec>, String> {
+        Ok(read_registration_with_guard(path)?.map(RegisteredLink::into_spec))
     }
 
     fn registration_status(
@@ -419,24 +625,11 @@ mod platform {
             .map_err(|error| native_error("시작 바로가기를 저장하지 못했습니다", error))
     }
 
-    fn set_registration(
+    fn atomic_write_direct_link(
         path: &Path,
-        enabled: bool,
-        expected: Result<&LaunchSpec, &String>,
+        spec: &LaunchSpec,
+        expected_existing: Option<&LaunchSpec>,
     ) -> Result<(), String> {
-        let existing = read_registration(path)?;
-        if !enabled {
-            if existing.is_some() {
-                fs::remove_file(path).map_err(|error| {
-                    native_error("Atsumi 시작 바로가기를 제거하지 못했습니다", error)
-                })?;
-            }
-            return Ok(());
-        }
-        let expected = expected.map_err(Clone::clone)?;
-        if existing.as_ref() == Some(expected) {
-            return Ok(());
-        }
         let directory = path
             .parent()
             .ok_or("시작 프로그램 폴더가 올바르지 않습니다.")?;
@@ -454,14 +647,14 @@ mod platform {
             })?;
         drop(reserved);
         let result = (|| {
-            write_link(&temporary, expected)?;
-            if read_registration(&temporary)?.as_ref() != Some(expected) {
+            write_link(&temporary, spec)?;
+            if read_direct_registration(&temporary)?.as_ref() != Some(spec) {
                 return Err(
                     "저장한 시작 바로가기의 대상이 일치하지 않아 변경하지 않았습니다.".into(),
                 );
             }
             // Recheck ownership immediately before replacing an old registration.
-            if read_registration(path)? != existing {
+            if read_direct_registration(path)?.as_ref() != expected_existing {
                 return Err(
                     "시작 바로가기가 다른 곳에서 변경되었습니다. 다시 시도해 주세요.".into(),
                 );
@@ -479,6 +672,118 @@ mod platform {
             let _ = fs::remove_file(&temporary);
         }
         result
+    }
+
+    fn atomic_copy_verified_link(
+        source: &Path,
+        expected_hash: &str,
+        destination: &Path,
+    ) -> Result<(), String> {
+        let directory = destination
+            .parent()
+            .ok_or("시작 프로그램 폴더가 올바르지 않습니다.")?;
+        fs::create_dir_all(directory)
+            .map_err(|error| native_error("시작 프로그램 폴더를 준비하지 못했습니다", error))?;
+        let temporary = directory.join(format!(".atsumi-startup-{}.tmp", uuid::Uuid::new_v4()));
+        let bytes = fs::read(source)
+            .map_err(|error| native_error("시작 바로가기를 읽지 못했습니다", error))?;
+        let result = (|| {
+            {
+                use std::io::Write;
+                let mut reserved = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temporary)
+                    .map_err(|error| {
+                        native_error("시작 바로가기 임시 파일을 준비하지 못했습니다", error)
+                    })?;
+                reserved
+                    .write_all(&bytes)
+                    .map_err(|error| native_error("시작 바로가기를 저장하지 못했습니다", error))?;
+            }
+            if sha256_upper_hex(&temporary)? != expected_hash {
+                return Err(
+                    "저장한 시작 바로가기의 검증 값이 일치하지 않아 변경하지 않았습니다.".into(),
+                );
+            }
+            if read_registration_with_guard(destination)?.is_some() {
+                return Err(
+                    "시작 바로가기가 다른 곳에서 변경되었습니다. 다시 시도해 주세요.".into(),
+                );
+            }
+            unsafe {
+                MoveFileExW(
+                    &wide_path(&temporary),
+                    &wide_path(destination),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            }
+            .map_err(|error| native_error("시작 바로가기를 교체하지 못했습니다", error))
+        })();
+        if temporary.exists() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result
+    }
+
+    fn set_registration_with_guard(
+        path: &Path,
+        enabled: bool,
+        expected: Result<&LaunchSpec, &String>,
+        fallback_guard_root: Option<&Path>,
+    ) -> Result<(), String> {
+        let existing = read_registration_with_guard(path)?;
+        if !enabled {
+            if existing.is_some() {
+                fs::remove_file(path).map_err(|error| {
+                    native_error("Atsumi 시작 바로가기를 제거하지 못했습니다", error)
+                })?;
+            }
+            return Ok(());
+        }
+        let expected = expected.map_err(Clone::clone)?;
+        let guard_binding = match &existing {
+            Some(RegisteredLink::Guarded(binding)) => Some(binding.clone()),
+            Some(RegisteredLink::Direct(_)) => None,
+            None => {
+                if let (Some(guard_root), Some(link_name)) =
+                    (fallback_guard_root, path.file_name().and_then(|n| n.to_str()))
+                {
+                    verify_startup_guard_entry(guard_root, link_name, None)?
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(binding) = guard_binding {
+            if &binding.inner_spec != expected {
+                atomic_write_direct_link(
+                    &binding.original_shortcut,
+                    expected,
+                    Some(&binding.inner_spec),
+                )?;
+            }
+            if existing.is_none() {
+                atomic_copy_verified_link(&binding.prepared_shortcut, &binding.expected_hash, path)?;
+            }
+            return Ok(());
+        }
+        let expected_existing = existing.as_ref().map(|item| match item {
+            RegisteredLink::Direct(spec) => spec,
+            RegisteredLink::Guarded(binding) => &binding.inner_spec,
+        });
+        if expected_existing == Some(expected) {
+            return Ok(());
+        }
+        atomic_write_direct_link(path, expected, expected_existing)
+    }
+
+    fn set_registration(
+        path: &Path,
+        enabled: bool,
+        expected: Result<&LaunchSpec, &String>,
+    ) -> Result<(), String> {
+        set_registration_with_guard(path, enabled, expected, None)
     }
 
     #[cfg(test)]
@@ -625,6 +930,145 @@ mod platform {
                 fs::write(&path, b"not a ShellLink").unwrap();
                 assert!(set_registration(&path, false, Ok(&spec)).is_err());
                 assert_eq!(fs::read(&path).unwrap(), b"not a ShellLink");
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        #[test]
+        fn startup_guard_wrapped_shortcut_reads_repairs_disables_and_reenables_preserving_expected_hash()
+        {
+            with_com(|| {
+                let root = tempfile::tempdir().unwrap();
+                let startup_dir = root.path().join("Startup");
+                let guard_root = root.path().join("startup-guard");
+                let originals_dir = guard_root.join("original-shortcuts");
+                let prepared_dir = guard_root.join("prepared-shortcuts");
+                fs::create_dir_all(&startup_dir).unwrap();
+                fs::create_dir_all(&originals_dir).unwrap();
+                fs::create_dir_all(&prepared_dir).unwrap();
+
+                let guard_exe = guard_root.join("StartupGuard.exe");
+                fs::write(&guard_exe, b"guard-fixture").unwrap();
+
+                let initial_target = fixture(root.path());
+                let original_lnk = originals_dir.join(LINK_NAME);
+                write_link(&original_lnk, &initial_target)?;
+
+                let prepared_lnk = prepared_dir.join(LINK_NAME);
+                let wrapper_spec = LaunchSpec {
+                    executable: guard_exe.clone(),
+                    arguments: "run link-11".into(),
+                    working_directory: guard_root.clone(),
+                    hidden: true,
+                };
+                // Save wrapper shortcut with StartupGuard's custom description.
+                let link = create_link()?;
+                unsafe {
+                    link.SetPath(&wide_path(&wrapper_spec.executable))
+                        .and_then(|_| link.SetArguments(&HSTRING::from(&wrapper_spec.arguments)))
+                        .and_then(|_| {
+                            link.SetWorkingDirectory(&wide_path(&wrapper_spec.working_directory))
+                        })
+                        .and_then(|_| {
+                            link.SetDescription(&HSTRING::from(
+                                "Start in the primary user session only: Atsumi.Autostart",
+                            ))
+                        })
+                        .and_then(|_| link.SetShowCmd(SW_SHOWMINNOACTIVE))
+                }
+                .unwrap();
+                let file: IPersistFile = link.cast().unwrap();
+                unsafe { file.Save(&wide_path(&prepared_lnk), true) }.unwrap();
+                let expected_hash = sha256_upper_hex(&prepared_lnk)?;
+
+                let manifest = serde_json::json!({
+                    "Version": 1,
+                    "Entries": [{
+                        "Id": "link-11",
+                        "Name": LINK_NAME,
+                        "Kind": "Shortcut",
+                        "OriginalShortcut": original_lnk.to_string_lossy(),
+                        "ExpectedHash": expected_hash,
+                    }]
+                });
+                fs::write(
+                    guard_root.join("manifest.json"),
+                    serde_json::to_vec(&manifest).unwrap(),
+                )
+                .unwrap();
+
+                let active_lnk = startup_dir.join(LINK_NAME);
+                fs::copy(&prepared_lnk, &active_lnk).unwrap();
+
+                let status = registration_status(
+                    &active_lnk,
+                    LaunchMode::Installed,
+                    Ok(&initial_target),
+                    false,
+                )?;
+                assert!(status.enabled && !status.needs_repair && !status.disabled_by_windows);
+
+                let mut moved_target = initial_target.clone();
+                moved_target.arguments = "--updated-location".into();
+                let stale = registration_status(
+                    &active_lnk,
+                    LaunchMode::Installed,
+                    Ok(&moved_target),
+                    false,
+                )?;
+                assert!(stale.enabled && stale.needs_repair);
+
+                // Repair keeps Startup\Atsumi.Autostart.lnk hash identical while updating original-shortcuts\Atsumi.Autostart.lnk.
+                set_registration_with_guard(
+                    &active_lnk,
+                    true,
+                    Ok(&moved_target),
+                    Some(&guard_root),
+                )?;
+                assert_eq!(sha256_upper_hex(&active_lnk)?, expected_hash);
+                assert_eq!(read_registration(&active_lnk)?, Some(moved_target.clone()));
+
+                // Disable removes the active Startup shortcut, and re-enabling restores the verified prepared wrapper.
+                set_registration_with_guard(
+                    &active_lnk,
+                    false,
+                    Ok(&moved_target),
+                    Some(&guard_root),
+                )?;
+                assert!(!active_lnk.exists());
+                assert!(original_lnk.exists());
+
+                set_registration_with_guard(
+                    &active_lnk,
+                    true,
+                    Ok(&moved_target),
+                    Some(&guard_root),
+                )?;
+                assert_eq!(sha256_upper_hex(&active_lnk)?, expected_hash);
+                assert_eq!(read_registration(&active_lnk)?, Some(moved_target.clone()));
+
+                // Tampered active wrapper is rejected and never removed or overwritten.
+                fs::write(&active_lnk, b"tampered-shortcut").unwrap();
+                for change in [None, Some(true), Some(false)] {
+                    let result = match change {
+                        None => registration_status(
+                            &active_lnk,
+                            LaunchMode::Installed,
+                            Ok(&moved_target),
+                            false,
+                        )
+                        .map(|_| ()),
+                        Some(enabled) => set_registration_with_guard(
+                            &active_lnk,
+                            enabled,
+                            Ok(&moved_target),
+                            Some(&guard_root),
+                        ),
+                    };
+                    assert!(result.is_err());
+                    assert_eq!(fs::read(&active_lnk).unwrap(), b"tampered-shortcut");
+                }
                 Ok(())
             })
             .unwrap();

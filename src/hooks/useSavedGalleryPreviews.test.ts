@@ -153,7 +153,7 @@ describe("useSavedGalleryPreviews", () => {
     }
   });
 
-  it("does not duplicate an in-flight gallery read when artist metadata or completed IDs are hydrated", async () => {
+  it("serializes gallery reads without duplicating an in-flight read when artist metadata or completed IDs are hydrated", async () => {
     const backend = mockBackend();
     let resolveInitial: ((result: ApiResult<GalleryPreview[]>) => void) | undefined;
     backend.galleryPreviewList.mockImplementationOnce(() => new Promise((resolve) => { resolveInitial = resolve; }));
@@ -173,14 +173,61 @@ describe("useSavedGalleryPreviews", () => {
       expect(backend.artistPreviewList).toHaveBeenCalledExactlyOnceWith(["preview artist"]);
 
       await fixture.render(galleryMap(additional, completedGallery));
+      // The second batch stays queued until the in-flight batch resolves so
+      // progressive hydration never fans out concurrent backend queries.
       expect(backend.galleryPreviewList.mock.calls).toEqual([
         [[completedGallery.id]],
-        [[additional.id]],
       ]);
       expect(backend.artistPreviewList).toHaveBeenCalledTimes(1);
       await act(async () => resolveInitial?.({ ok: true, data: [savedPreview()] }));
       expect(fixture.current.previews.get(completedGallery.id)).toEqual(savedPreview());
-      expect(backend.galleryPreviewList).toHaveBeenCalledTimes(2);
+      expect(backend.galleryPreviewList.mock.calls).toEqual([
+        [[completedGallery.id]],
+        [[additional.id]],
+      ]);
+    } finally {
+      await fixture.unmount();
+    }
+  });
+
+  it("caps in-flight galleryPreviewList calls at 1 and coalesces pending IDs into 200-ID batches", async () => {
+    const backend = mockBackend();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const gates: Array<(result: ApiResult<GalleryPreview[]>) => void> = [];
+    backend.galleryPreviewList.mockImplementation(() => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise<ApiResult<GalleryPreview[]>>((resolve) => {
+        gates.push((value) => {
+          inFlight -= 1;
+          resolve(value);
+        });
+      });
+    });
+
+    const fixture = mountHook(backend.backend);
+    try {
+      const makeItem = (id: number): Gallery => ({
+        ...completedGallery,
+        id: galleryId(id),
+        download: { entryId: `entry-${id}`, state: "completed", progress: 100 },
+      });
+      await fixture.render(galleryMap(makeItem(1)));
+      expect(backend.galleryPreviewList).toHaveBeenCalledTimes(1);
+
+      const batch450 = Array.from({ length: 450 }, (_, index) => makeItem(index + 1));
+      await fixture.render(galleryMap(...batch450.slice(0, 220)));
+      await fixture.render(galleryMap(...batch450));
+      expect(backend.galleryPreviewList).toHaveBeenCalledTimes(1);
+      expect(maxInFlight).toBe(1);
+
+      while (gates.length) {
+        const nextGate = gates.shift()!;
+        await act(async () => nextGate({ ok: true, data: [] }));
+      }
+      expect(maxInFlight).toBe(1);
+      expect(backend.galleryPreviewList.mock.calls.map((call) => call[0].length)).toEqual([1, 200, 200, 49]);
     } finally {
       await fixture.unmount();
     }

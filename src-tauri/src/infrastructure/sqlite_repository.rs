@@ -1854,79 +1854,10 @@ impl DownloadRepository for SqliteRepository {
         let connection = self.read_connection()?;
         let state = request.state.map(|state| state.to_string());
         let query = request.query.as_deref();
-        let total_items = connection
-            .query_row(
-                r#"
-                    WITH ranked_downloads AS (
-                        SELECT
-                            d.entry_id,
-                            d.gallery_id,
-                            ROW_NUMBER() OVER (
-                                PARTITION BY d.gallery_id
-                                ORDER BY
-                                    d.created_at DESC,
-                                    d.updated_at DESC,
-                                    d.revision DESC,
-                                    d.entry_id DESC
-                            ) AS library_rank
-                        FROM download_entries d
-                        WHERE EXISTS (
-                            SELECT 1
-                            FROM download_jobs job
-                            WHERE job.entry_id = d.entry_id
-                              AND job.gallery_id = d.gallery_id
-                        )
-                          AND NOT (
-                              d.state = 'cancelled'
-                              AND (
-                                  EXISTS (
-                                      SELECT 1
-                                      FROM download_overlap_reviews overlap_review
-                                      WHERE overlap_review.entry_id = d.entry_id
-                                        AND overlap_review.state = 'cancelled'
-                                  )
-                                  OR EXISTS (
-                                      SELECT 1
-                                      FROM download_overlap_candidates overlap_candidate
-                                      WHERE overlap_candidate.existing_entry_id = d.entry_id
-                                        AND overlap_candidate.decision = 'existing_removed'
-                                  )
-                              )
-                          )
-                          AND NOT EXISTS (
-                              SELECT 1 FROM duplicate_hidden_galleries hidden
-                              WHERE hidden.gallery_id = d.gallery_id
-                                AND NOT EXISTS (
-                                    SELECT 1 FROM exploration_restored_galleries restored
-                                    WHERE restored.gallery_id = d.gallery_id
-                                )
-                          )
-                    )
-                    SELECT COUNT(*)
-                    FROM ranked_downloads ranked
-                    JOIN download_entries d
-                      ON d.entry_id = ranked.entry_id
-                     AND d.gallery_id = ranked.gallery_id
-                    LEFT JOIN galleries g ON g.gallery_id = d.gallery_id
-                    WHERE ranked.library_rank = 1
-                      AND (?1 IS NULL OR d.state = ?1)
-                      AND (
-                          ?2 IS NULL
-                          OR instr(lower(d.entry_id), ?2) > 0
-                          OR instr(CAST(d.gallery_id AS TEXT), ?2) > 0
-                          OR instr(lower(COALESCE(g.title, '')), ?2) > 0
-                          OR instr(lower(COALESCE(g.primary_artist, '')), ?2) > 0
-                          OR instr(lower(COALESCE(g.primary_group, '')), ?2) > 0
-                      )
-                "#,
-                params![state, query],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(map_sqlite_error)?;
-        let total_items = stored_u64(total_items, "download library total items")?;
         let offset = u64::from(request.page - 1)
             .checked_mul(u64::from(request.page_size))
             .ok_or_else(|| RepositoryError::Other("download library offset overflowed".into()))?;
+        let offset_sql = to_sql_integer(offset, "download library offset")?;
 
         let mut statement = connection
             .prepare(
@@ -1975,15 +1906,15 @@ impl DownloadRepository for SqliteRepository {
                                     WHERE restored.gallery_id = d.gallery_id
                                 )
                           )
-                    ), library_page AS MATERIALIZED (
-                        -- Apply paging before touching potentially large cached JSON.
+                    ), filtered_downloads AS (
                         SELECT
                             d.entry_id, d.gallery_id, d.revision, d.state, d.progress,
                             d.review_kind, d.review_id,
                             j.attempt, j.last_error_code, j.last_error_message,
                             j.last_error_retryable, d.created_at, d.updated_at,
                             g.title, g.primary_artist, g.primary_group,
-                            g.source_page_count, g.language, g.published_rank
+                            g.source_page_count, g.language, g.published_rank,
+                            COUNT(*) OVER () AS total_matching
                         FROM ranked_downloads ranked
                         JOIN download_entries d
                           ON d.entry_id = ranked.entry_id
@@ -2001,21 +1932,38 @@ impl DownloadRepository for SqliteRepository {
                               OR instr(lower(COALESCE(g.primary_artist, '')), ?2) > 0
                               OR instr(lower(COALESCE(g.primary_group, '')), ?2) > 0
                           )
+                    ), library_page AS MATERIALIZED (
+                        -- Apply paging before touching potentially large cached JSON.
+                        SELECT
+                            entry_id, gallery_id, revision, state, progress,
+                            review_kind, review_id,
+                            attempt, last_error_code, last_error_message,
+                            last_error_retryable, created_at, updated_at,
+                            title, primary_artist, primary_group,
+                            source_page_count, language, published_rank,
+                            total_matching
+                        FROM filtered_downloads
                         ORDER BY
-                            d.created_at DESC,
-                            d.gallery_id DESC,
-                            d.entry_id DESC
+                            created_at DESC,
+                            gallery_id DESC,
+                            entry_id DESC
                         LIMIT ?3 OFFSET ?4
                     )
                     SELECT
-                        library_page.*,
+                        library_page.entry_id, library_page.gallery_id, library_page.revision, library_page.state,
+                        library_page.progress, library_page.review_kind, library_page.review_id,
+                        library_page.attempt, library_page.last_error_code, library_page.last_error_message,
+                        library_page.last_error_retryable, library_page.created_at, library_page.updated_at,
+                        library_page.title, library_page.primary_artist, library_page.primary_group,
+                        library_page.source_page_count, library_page.language, library_page.published_rank,
                         summary.profile, summary.schema_version, summary.summary_json,
                         (SELECT json_group_array(artist) FROM (
                             SELECT artist FROM owned_gallery_artists owned
                             WHERE owned.gallery_id = library_page.gallery_id
                             ORDER BY artist COLLATE NOCASE ASC
                         )) AS artists_json,
-                        (SELECT linked_gallery_id FROM download_jobs WHERE entry_id=library_page.entry_id LIMIT 1) AS linked_gallery_id
+                        (SELECT linked_gallery_id FROM download_jobs WHERE entry_id=library_page.entry_id LIMIT 1) AS linked_gallery_id,
+                        library_page.total_matching
                     FROM library_page
                     LEFT JOIN gallery_summary_cache summary
                       ON summary.gallery_id = library_page.gallery_id
@@ -2028,19 +1976,94 @@ impl DownloadRepository for SqliteRepository {
             .map_err(map_sqlite_error)?;
         let rows = statement
             .query_map(
-                params![
-                    state,
-                    query,
-                    i64::from(request.page_size),
-                    to_sql_integer(offset, "download library offset")?,
-                ],
-                stored_download_library_item,
+                params![state, query, i64::from(request.page_size), offset_sql],
+                |row| Ok((stored_download_library_item(row)?, row.get::<_, i64>(24)?)),
             )
             .map_err(map_sqlite_error)?;
         let mut items = Vec::new();
+        let mut total_matching: Option<i64> = None;
         for row in rows {
-            items.push(row.map_err(map_sqlite_error)?.try_into_domain()?);
+            let (item, row_total) = row.map_err(map_sqlite_error)?;
+            if total_matching.is_none() {
+                total_matching = Some(row_total);
+            }
+            items.push(item.try_into_domain()?);
         }
+
+        let total_items = match total_matching {
+            Some(total) => total,
+            None if offset == 0 => 0,
+            None => connection
+                .query_row(
+                    r#"
+                        WITH ranked_downloads AS (
+                            SELECT
+                                d.entry_id,
+                                d.gallery_id,
+                                ROW_NUMBER() OVER (
+                                    PARTITION BY d.gallery_id
+                                    ORDER BY
+                                        d.created_at DESC,
+                                        d.updated_at DESC,
+                                        d.revision DESC,
+                                        d.entry_id DESC
+                                ) AS library_rank
+                            FROM download_entries d
+                            WHERE EXISTS (
+                                SELECT 1
+                                FROM download_jobs job
+                                WHERE job.entry_id = d.entry_id
+                                  AND job.gallery_id = d.gallery_id
+                            )
+                              AND NOT (
+                                  d.state = 'cancelled'
+                                  AND (
+                                      EXISTS (
+                                          SELECT 1
+                                          FROM download_overlap_reviews overlap_review
+                                          WHERE overlap_review.entry_id = d.entry_id
+                                            AND overlap_review.state = 'cancelled'
+                                      )
+                                      OR EXISTS (
+                                          SELECT 1
+                                          FROM download_overlap_candidates overlap_candidate
+                                          WHERE overlap_candidate.existing_entry_id = d.entry_id
+                                            AND overlap_candidate.decision = 'existing_removed'
+                                      )
+                                  )
+                              )
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM duplicate_hidden_galleries hidden
+                                  WHERE hidden.gallery_id = d.gallery_id
+                                    AND NOT EXISTS (
+                                        SELECT 1 FROM exploration_restored_galleries restored
+                                        WHERE restored.gallery_id = d.gallery_id
+                                    )
+                              )
+                        )
+                        SELECT COUNT(*)
+                        FROM ranked_downloads ranked
+                        JOIN download_entries d
+                          ON d.entry_id = ranked.entry_id
+                         AND d.gallery_id = ranked.gallery_id
+                        LEFT JOIN galleries g ON g.gallery_id = d.gallery_id
+                        WHERE ranked.library_rank = 1
+                          AND (?1 IS NULL OR d.state = ?1)
+                          AND (
+                              ?2 IS NULL
+                              OR instr(lower(d.entry_id), ?2) > 0
+                              OR instr(CAST(d.gallery_id AS TEXT), ?2) > 0
+                              OR instr(lower(COALESCE(g.title, '')), ?2) > 0
+                              OR instr(lower(COALESCE(g.primary_artist, '')), ?2) > 0
+                              OR instr(lower(COALESCE(g.primary_group, '')), ?2) > 0
+                          )
+                    "#,
+                    params![state, query],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(map_sqlite_error)?,
+        };
+        let total_items = stored_u64(total_items, "download library total items")?;
 
         Ok(DownloadLibraryPage {
             page: request.page,

@@ -8,15 +8,12 @@ export function useSavedGalleryPreviews(backend: BackendClient, galleries: Reado
   const [artists, setArtists] = useState<ReadonlyMap<string, ArtistPreview>>(new Map());
   const requestedGalleries = useRef(new Set<GalleryId>());
   const requestedArtists = useRef(new Set<string>());
+  const pendingGalleries = useRef(new Set<GalleryId>());
+  const pendingArtists = useRef(new Set<string>());
+  const galleryWorker = useRef<Promise<void> | null>(null);
+  const artistWorker = useRef<Promise<void> | null>(null);
   const mounted = useRef(false);
   const subscriptionsReady = useRef(Promise.resolve());
-  const { gallerySignature, artistSignature } = useMemo(() => {
-    const completed = [...galleries.values()].filter((gallery) => gallery.download?.state === "completed");
-    return {
-      gallerySignature: completed.map((gallery) => gallery.id).sort((a, b) => a - b).join(","),
-      artistSignature: JSON.stringify([...new Set(completed.map((gallery) => gallery.artist.trim().toLocaleLowerCase()).filter(Boolean))].sort()),
-    };
-  }, [galleries]);
 
   useEffect(() => {
     mounted.current = true;
@@ -42,54 +39,93 @@ export function useSavedGalleryPreviews(backend: BackendClient, galleries: Reado
   }, [backend]);
 
   useEffect(() => {
-    const ids = gallerySignature ? gallerySignature.split(",").map((id) => Number(id) as GalleryId) : [];
-    const names = JSON.parse(artistSignature) as string[];
-    const load = async () => {
-      await subscriptionsReady.current;
-      if (!mounted.current) return;
-      const missingIds = ids.filter((id) => !requestedGalleries.current.has(id));
-      const missingArtists = names.filter((artist) => !requestedArtists.current.has(artist));
-      // Claim before awaiting so progressive library/artist hydration cannot
-      // issue duplicate reads while a previous batch is still in flight.
-      missingIds.forEach((id) => requestedGalleries.current.add(id));
-      missingArtists.forEach((artist) => requestedArtists.current.add(artist));
-      for (let offset = 0; offset < missingIds.length && mounted.current; offset += 200) {
-        const batch = missingIds.slice(offset, offset + 200);
-        try {
-          const result = await backend.galleryPreviewList(batch);
-          if (!mounted.current) return;
-          if (result.ok) {
-            startTransition(() => setPreviews((current) => {
-              if (!result.data.some((preview) => !current.has(preview.galleryId))) return current;
-              const next = new Map(current);
-              // A newer completion/manual-selection event may have beaten this snapshot.
-              result.data.forEach((preview) => { if (!next.has(preview.galleryId)) next.set(preview.galleryId, preview); });
-              return next;
-            }));
-          } else batch.forEach((id) => requestedGalleries.current.delete(id));
-        } catch { batch.forEach((id) => requestedGalleries.current.delete(id)); }
+    for (const gallery of galleries.values()) {
+      if (gallery.download?.state !== "completed") continue;
+      if (!requestedGalleries.current.has(gallery.id)) {
+        requestedGalleries.current.add(gallery.id);
+        pendingGalleries.current.add(gallery.id);
       }
-      for (let offset = 0; offset < missingArtists.length && mounted.current; offset += 200) {
-        const batch = missingArtists.slice(offset, offset + 200);
-        try {
-          const result = await backend.artistPreviewList(batch);
-          if (!mounted.current) return;
-          if (result.ok) {
-            startTransition(() => setArtists((current) => {
-              if (!result.data.some((preview) => !current.has(preview.artist.trim().toLocaleLowerCase()))) return current;
-              const next = new Map(current);
-              result.data.forEach((preview) => {
-                const key = preview.artist.trim().toLocaleLowerCase();
-                if (!next.has(key)) next.set(key, preview);
-              });
-              return next;
-            }));
-          } else batch.forEach((artist) => requestedArtists.current.delete(artist));
-        } catch { batch.forEach((artist) => requestedArtists.current.delete(artist)); }
+      const artist = gallery.artist.trim().toLocaleLowerCase();
+      if (artist && !requestedArtists.current.has(artist)) {
+        requestedArtists.current.add(artist);
+        pendingArtists.current.add(artist);
       }
-    };
-    void load();
-  }, [backend, gallerySignature, artistSignature]);
+    }
+
+    if (pendingGalleries.current.size > 0 && !galleryWorker.current) {
+      const drainGalleries = async () => {
+        try {
+          await subscriptionsReady.current;
+          while (mounted.current && pendingGalleries.current.size > 0) {
+            const batch: GalleryId[] = [];
+            for (const id of pendingGalleries.current) {
+              batch.push(id);
+              pendingGalleries.current.delete(id);
+              if (batch.length >= 200) break;
+            }
+            try {
+              const result = await backend.galleryPreviewList(batch);
+              if (!mounted.current) return;
+              if (result.ok) {
+                startTransition(() => setPreviews((current) => {
+                  if (!result.data.some((preview) => !current.has(preview.galleryId))) return current;
+                  const next = new Map(current);
+                  // A newer completion/manual-selection event may have beaten this snapshot.
+                  result.data.forEach((preview) => { if (!next.has(preview.galleryId)) next.set(preview.galleryId, preview); });
+                  return next;
+                }));
+              } else {
+                batch.forEach((id) => requestedGalleries.current.delete(id));
+              }
+            } catch {
+              batch.forEach((id) => requestedGalleries.current.delete(id));
+            }
+          }
+        } finally {
+          galleryWorker.current = null;
+        }
+      };
+      galleryWorker.current = drainGalleries();
+    }
+
+    if (pendingArtists.current.size > 0 && !artistWorker.current) {
+      const drainArtists = async () => {
+        try {
+          await subscriptionsReady.current;
+          while (mounted.current && pendingArtists.current.size > 0) {
+            const batch: string[] = [];
+            for (const artist of pendingArtists.current) {
+              batch.push(artist);
+              pendingArtists.current.delete(artist);
+              if (batch.length >= 200) break;
+            }
+            try {
+              const result = await backend.artistPreviewList(batch);
+              if (!mounted.current) return;
+              if (result.ok) {
+                startTransition(() => setArtists((current) => {
+                  if (!result.data.some((preview) => !current.has(preview.artist.trim().toLocaleLowerCase()))) return current;
+                  const next = new Map(current);
+                  result.data.forEach((preview) => {
+                    const key = preview.artist.trim().toLocaleLowerCase();
+                    if (!next.has(key)) next.set(key, preview);
+                  });
+                  return next;
+                }));
+              } else {
+                batch.forEach((artist) => requestedArtists.current.delete(artist));
+              }
+            } catch {
+              batch.forEach((artist) => requestedArtists.current.delete(artist));
+            }
+          }
+        } finally {
+          artistWorker.current = null;
+        }
+      };
+      artistWorker.current = drainArtists();
+    }
+  }, [backend, galleries]);
 
   const save = useCallback(async (galleryId: GalleryId, sourcePage: number | null) => {
     const result = await backend.galleryPreviewSet({ galleryId, sourcePage });
