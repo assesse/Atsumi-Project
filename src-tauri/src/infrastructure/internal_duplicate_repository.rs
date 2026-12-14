@@ -292,7 +292,7 @@ impl InternalDuplicateRepository for SqliteRepository {
     }
 
     fn internal_scan_is_running(&self, run_id: &str) -> Result<bool, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         connection
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM internal_duplicate_runs WHERE run_id = ?1 AND state = 'running')",
@@ -303,7 +303,7 @@ impl InternalDuplicateRepository for SqliteRepository {
     }
 
     fn internal_snapshot(&self) -> Result<InternalDuplicateSnapshot, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         Ok(InternalDuplicateSnapshot {
             run: read_latest_internal_run(&connection)?,
             groups: read_internal_groups(&connection, None)?,
@@ -316,7 +316,7 @@ impl InternalDuplicateRepository for SqliteRepository {
         &self,
         entry_id: &str,
     ) -> Result<Option<InternalDuplicateReview>, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         let gallery = connection
             .query_row(
                 r#"
@@ -845,7 +845,7 @@ impl InternalDuplicateRepository for SqliteRepository {
     }
 
     fn internal_pending_page_sagas(&self) -> Result<Vec<PageQuarantineSaga>, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         let mut statement = connection
             .prepare(
                 r#"
@@ -870,7 +870,7 @@ impl InternalDuplicateRepository for SqliteRepository {
         &self,
         plan_id: &str,
     ) -> Result<Vec<InternalRemovalSelection>, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         read_plan_selections(&connection, plan_id)
     }
 }

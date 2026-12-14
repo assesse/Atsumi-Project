@@ -16,7 +16,7 @@ describe("SideRail source switcher", () => {
         const foot=host.querySelector(".sidebar-foot")!;
         const children=[...foot.children];
         expect(children[0]).toHaveClass("x-sidebar-slot");
-        expect(children.slice(1).map(node=>node.getAttribute("aria-label"))).toEqual(["오류·의견 보내기","프라이버시 모드","설정"]);
+        expect(children.slice(1).map(node=>node.getAttribute("aria-label"))).toEqual(["브라우저 열기","오류·의견 보내기","프라이버시 모드","설정"]);
         expect(children.at(-1)).toHaveAttribute("aria-label","설정");
         if(commonNodes.length)children.slice(1).forEach((node,index)=>expect(node).toBe(commonNodes[index]));
         else commonNodes.push(...children.slice(1));
@@ -70,7 +70,7 @@ describe("SideRail source switcher", () => {
     try {
       await render(false);
       const foot = host.querySelector(".sidebar-foot")!;
-      expect([...foot.querySelectorAll("button")].map(node => node.getAttribute("aria-label"))).toEqual(["오류·의견 보내기", "프라이버시 모드", "설정"]);
+      expect([...foot.querySelectorAll("button")].map(node => node.getAttribute("aria-label"))).toEqual(["브라우저 열기", "오류·의견 보내기", "프라이버시 모드", "설정"]);
       const feedback = vi.fn();
       window.addEventListener(OPEN_FEEDBACK, feedback, { once: true });
       await act(async () => foot.querySelector<HTMLButtonElement>('[aria-label="오류·의견 보내기"]')!.click());

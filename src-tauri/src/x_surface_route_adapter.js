@@ -4,7 +4,7 @@
 (() => {
   'use strict';
   const config=__ATSUMI_X_SOURCE_COMPAT__;
-  if(window!==window.top||location.protocol!=='https:'||!['x.com','www.x.com'].includes(location.hostname)||location.port||!config.nonce||config.feed==='preview')return;
+  if(window!==window.top||location.protocol!=='https:'||!['x.com','www.x.com'].includes(location.hostname)||location.port||!config.nonce||!config.feed)return;
   const key='__atsumiXRouteAdapter';if(Object.hasOwn(window,key))return;
   const name='[A-Za-z_$][A-Za-z0-9_$]*';
   const escaped=value=>value.replace(/[$]/g,'\\$');

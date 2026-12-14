@@ -51,7 +51,7 @@ fn stored_profile(row: &Row<'_>) -> Option<DownloadTuningProfile> {
 
 impl DownloadTuningStore for SqliteRepository {
     fn load_all(&self) -> Result<Vec<DownloadTuningProfile>, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         let mut statement = connection
             .prepare(
                 "SELECT host, algorithm_version, stable_limit, baseline_bytes_per_second,

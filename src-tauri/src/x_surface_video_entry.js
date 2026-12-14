@@ -4,7 +4,7 @@
   const config = __ATSUMI_X_SOURCE_COMPAT__;
   if (Object.hasOwn(window, '__atsumiXVideoEntry')) return;
   if (window !== window.top || location.protocol !== 'https:' || location.port ||
-      !['x.com', 'www.x.com'].includes(location.hostname) || !config.nonce || config.feed === 'preview') return;
+      !['x.com', 'www.x.com'].includes(location.hostname) || !config.nonce || !config.feed) return;
 
   const hosts = new WeakMap();
   const entries = new WeakMap();

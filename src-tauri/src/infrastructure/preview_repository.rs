@@ -136,7 +136,7 @@ impl GalleryPreviewRepository for SqliteRepository {
         &self,
         gallery_ids: &[GalleryId],
     ) -> Result<Vec<GalleryPreview>, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         let mut result = Vec::new();
         for gallery_id in gallery_ids.iter().copied().collect::<BTreeSet<_>>() {
             if let Some(preview) = read_preview(&connection, gallery_id)? {
@@ -189,7 +189,7 @@ impl GalleryPreviewRepository for SqliteRepository {
     }
 
     fn gallery_preview_pending(&self) -> Result<Vec<GalleryId>, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         let mut query = connection.prepare(
             "SELECT DISTINCT artifact.gallery_id FROM download_artifacts artifact JOIN download_entries entry ON entry.entry_id = artifact.entry_id
              LEFT JOIN gallery_previews preview ON preview.gallery_id = artifact.gallery_id
@@ -212,7 +212,7 @@ impl GalleryPreviewRepository for SqliteRepository {
         gallery_id: GalleryId,
     ) -> Result<Option<ArtifactBundle>, RepositoryError> {
         let entry_id = {
-            let connection = self.connection()?;
+            let connection = self.read_connection()?;
             active_entry(&connection, gallery_id)?
         };
         match entry_id {
@@ -248,7 +248,7 @@ impl GalleryPreviewRepository for SqliteRepository {
         &self,
         entry_id: &str,
     ) -> Result<Option<std::path::PathBuf>, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         let stored: String = connection
             .query_row(
                 "SELECT root_snapshot FROM download_artifacts WHERE entry_id = ?1",
@@ -263,7 +263,7 @@ impl GalleryPreviewRepository for SqliteRepository {
         &self,
         artists: &[String],
     ) -> Result<Vec<ArtistPreview>, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         artists
             .iter()
             .map(|artist| read_artist(&connection, artist))

@@ -1757,7 +1757,11 @@ pub async fn auto_find_exclude(
     gallery_ids: Vec<i64>,
     reason: String,
 ) -> Result<ApiResult<AutoFindExclusionResult>, ApiError> {
-    Ok(state.service.auto_find_exclude(gallery_ids, reason).into())
+    let service = state.service.clone();
+    Ok(run_application_blocking("auto_find_exclude", move || {
+        service.auto_find_exclude(gallery_ids, reason)
+    })
+    .await)
 }
 
 #[tauri::command]

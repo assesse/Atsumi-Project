@@ -413,6 +413,20 @@ it.each(['foryou','preview'])('keeps the %s video handoff for the current detail
   a.doc.body.innerHTML=nativeVideo;a.update();a.flush();
   expect(a.status()).toMatchObject({state:'ready',owner:'alice',proof:{video:true}});
 });
+it.each(['foryou','preview'])('keeps the %s video handoff across /history, handle casing, and /i/web focal URLs',feed=>{
+  vi.spyOn(performance,'now').mockReturnValue(100);
+  for(const [detail,link] of [['/creator/status/123456','/Creator/status/123456/history'],['/i/web/status/123456','/creator/status/123456']] as const){
+    const a=adapter(identity+'<main data-testid="primaryColumn"><article data-testid="tweet"><div data-testid="User-Name"><a href="/creator">Creator</a></div>'+nativeVideo+'<a href="'+link+'"><time>today</time></a></article></main>',feed);
+    a.location.pathname=detail;a.location.href='https://x.com'+detail;
+    Object.defineProperty(a.doc,'hidden',{value:false,configurable:true});
+    a.flush();a.win.__atsumiXSurface!.visibility(true);a.flush();
+    a.handlers.pointerdown!.forEach(handler=>handler({type:'pointerdown',isTrusted:true,button:0,target:a.doc.querySelector('video')!}));
+    a.doc.body.innerHTML='';a.location.pathname='/creator/status/123456/video/2';a.message.mockClear();
+    a.update();expect(a.message).not.toHaveBeenCalled();
+    a.doc.body.innerHTML=nativeVideo;a.update();a.flush();
+    expect(a.status()).toMatchObject({state:'ready',owner:'alice',proof:{video:true}});
+  }
+});
 it.each([
   nativeVideo,
   nativeVideo+'<a href="/other/status/654321"><time>elsewhere</time></a>',
@@ -485,11 +499,12 @@ it.each(['quoted','hidden','unknown-owner','login'])('does not accept %s text as
   if(kind==='login')a.doc.body.insertAdjacentHTML('beforeend','<input type="password">');
   a.update();expect(a.status().state).not.toBe('unavailable');
 });
-it('enables the feed entry only through its document-owned delivery nonce and never in preview',()=>{
+it('enables the feed entry through its document-owned delivery nonce in both main feeds and preview',()=>{
   for(const feed of ['foryou','preview']){
-    const a=adapter(undefined,feed),api=a.win.__atsumiXSurface as unknown as {registerSourceMediaViewer(nonce:string):void;sourceMediaViewerAvailable():boolean};
+    const a=adapter(undefined,feed),api=a.win.__atsumiXSurface as unknown as {registerSourceMediaViewer(nonce:string):void;sourceMediaViewerAvailable():boolean;feedVideoMode:boolean};
+    expect(api.feedVideoMode).toBe(true);
     expect(api.sourceMediaViewerAvailable()).toBe(false);api.registerSourceMediaViewer('foreign');expect(api.sourceMediaViewerAvailable()).toBe(false);
-    api.registerSourceMediaViewer('fixture');expect(api.sourceMediaViewerAvailable()).toBe(feed==='foryou');
+    api.registerSourceMediaViewer('fixture');expect(api.sourceMediaViewerAvailable()).toBe(true);
   }
 });
 it('recognizes an original video poster during hydration and a same-origin blob without starting playback',()=>{

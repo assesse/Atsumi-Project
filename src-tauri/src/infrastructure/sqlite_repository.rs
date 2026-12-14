@@ -1347,7 +1347,7 @@ impl AutomationRepository for SqliteRepository {
     }
 
     fn auto_find_is_running(&self, run_id: &str) -> Result<bool, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         auto_find_run_is_running(&connection, run_id)
     }
 
@@ -1418,8 +1418,10 @@ impl AutomationRepository for SqliteRepository {
                 )
                 .map_err(map_sqlite_error)?;
         }
-        let snapshot = read_auto_find_snapshot(&transaction)?;
         transaction.commit().map_err(map_sqlite_error)?;
+        drop(connection);
+        let read_connection = self.read_connection()?;
+        let snapshot = read_auto_find_snapshot(&read_connection)?;
         Ok(AutoFindExclusionResult {
             excluded_gallery_ids: gallery_ids.to_vec(),
             snapshot,
@@ -1427,7 +1429,7 @@ impl AutomationRepository for SqliteRepository {
     }
 
     fn exploration_exclusions_list(&self) -> Result<Vec<ExplorationExclusion>, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         read_exploration_exclusions(&connection)
     }
 
@@ -1435,7 +1437,7 @@ impl AutomationRepository for SqliteRepository {
         &self,
         gallery_id: GalleryId,
     ) -> Result<crate::domain::ExplorationExclusionContext, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         read_exploration_exclusion_context(&connection, gallery_id)
     }
 
@@ -1465,8 +1467,10 @@ impl AutomationRepository for SqliteRepository {
                 )
                 .map_err(map_sqlite_error)?;
         }
-        let snapshot = read_auto_find_snapshot(&transaction)?;
         transaction.commit().map_err(map_sqlite_error)?;
+        drop(connection);
+        let read_connection = self.read_connection()?;
+        let snapshot = read_auto_find_snapshot(&read_connection)?;
         Ok(ExplorationExclusionRestoreResult {
             restored_gallery_ids: gallery_ids.to_vec(),
             snapshot,
@@ -4316,7 +4320,7 @@ impl DownloadOverlapRepository for SqliteRepository {
         &self,
         incoming_entry_id: &DownloadEntryId,
     ) -> Result<Vec<DownloadOverlapCandidateIdentity>, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         read_overlap_candidate_identities(&connection, incoming_entry_id, None)
     }
 
@@ -4325,7 +4329,7 @@ impl DownloadOverlapRepository for SqliteRepository {
         incoming_entry_id: &DownloadEntryId,
         candidate_entry_id: &DownloadEntryId,
     ) -> Result<bool, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         Ok(!read_overlap_candidate_identities(
             &connection,
             incoming_entry_id,
@@ -4338,7 +4342,7 @@ impl DownloadOverlapRepository for SqliteRepository {
         &self,
         candidate_entry_id: &DownloadEntryId,
     ) -> Result<bool, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         overlap_target_is_terminally_removed(&connection, candidate_entry_id.as_str())
     }
 
@@ -4386,7 +4390,7 @@ impl DownloadOverlapRepository for SqliteRepository {
     ) -> Result<bool, RepositoryError> {
         let (left, right) =
             canonical_overlap_fingerprints(incoming_fingerprint, existing_fingerprint)?;
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         connection
             .query_row(
                 r#"
@@ -5218,7 +5222,7 @@ impl DuplicateRepository for SqliteRepository {
         let mut bundles = Vec::new();
         for gallery_id in gallery_ids {
             let entry_ids = {
-                let connection = self.connection()?;
+                let connection = self.read_connection()?;
                 let mut statement = connection.prepare(
                     "SELECT a.entry_id FROM download_artifacts a JOIN download_entries e ON e.entry_id=a.entry_id
                      WHERE a.gallery_id=?1 AND a.state='complete' AND e.state='completed'
@@ -5264,7 +5268,7 @@ impl DuplicateRepository for SqliteRepository {
         profile_version: u32,
         artifact_sha256: &str,
     ) -> Result<Option<DuplicatePageHash>, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         connection
             .query_row(
                 r#"
@@ -5666,7 +5670,7 @@ impl DuplicateRepository for SqliteRepository {
     }
 
     fn duplicate_scan_is_running(&self, run_id: &str) -> Result<bool, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         connection
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM duplicate_scan_runs WHERE run_id = ?1 AND state = 'running')",
@@ -5677,7 +5681,7 @@ impl DuplicateRepository for SqliteRepository {
     }
 
     fn duplicate_snapshot(&self) -> Result<DuplicateSnapshot, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         read_duplicate_snapshot(&connection)
     }
 
@@ -5685,7 +5689,7 @@ impl DuplicateRepository for SqliteRepository {
         &self,
         candidate_id: &str,
     ) -> Result<Option<DuplicateReview>, RepositoryError> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         read_duplicate_review(&connection, candidate_id)
     }
 
@@ -13220,6 +13224,8 @@ mod migration_backup_tests {
 #[cfg(test)]
 mod responsiveness_tests {
     use super::*;
+    use crate::application::GalleryPreviewRepository;
+    use crate::InternalDuplicateRepository;
     #[test]
     fn interactive_reads_observe_committed_data_without_waiting_for_writer() {
         let dir = tempfile::tempdir().unwrap();
@@ -13239,5 +13245,48 @@ mod responsiveness_tests {
         let result = receive.recv_timeout(Duration::from_secs(2));
         transaction.rollback().unwrap(); drop(writer); task.join().unwrap();
         assert_eq!(result.unwrap().download_root, expected.download_root);
+    }
+
+    #[test]
+    fn wal_exclusions_round_trip_and_non_blocking_reads_do_not_wait_for_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository =
+            std::sync::Arc::new(SqliteRepository::open(dir.path().join("wal-exclusions.sqlite3")).unwrap());
+        let id = GalleryId::new(123456).unwrap();
+
+        let excluded = repository
+            .auto_find_exclude(&[id], "unit-test exclusion")
+            .unwrap();
+        assert_eq!(excluded.excluded_gallery_ids, vec![id]);
+        assert!(repository
+            .exploration_exclusions_list()
+            .unwrap()
+            .iter()
+            .any(|item| item.gallery_id == id));
+
+        let restored = repository.exploration_exclusions_restore(&[id]).unwrap();
+        assert_eq!(restored.restored_gallery_ids, vec![id]);
+        assert!(repository
+            .exploration_exclusions_list()
+            .unwrap()
+            .iter()
+            .all(|item| item.gallery_id != id));
+
+        let writer = repository.connection().unwrap();
+        let reader = repository.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        let task = std::thread::spawn(move || {
+            let _ = reader.exploration_exclusions_list().unwrap();
+            let _ = reader.duplicate_snapshot().unwrap();
+            let _ = reader.gallery_preview_pending().unwrap();
+            let _ = reader.internal_snapshot().unwrap();
+            let entry_id = DownloadEntryId::new("missing-entry".to_owned()).unwrap();
+            let _ = reader.overlap_candidate_identities(&entry_id).unwrap();
+            send.send(()).unwrap();
+        });
+        let result = receive.recv_timeout(Duration::from_secs(2));
+        drop(writer);
+        task.join().unwrap();
+        result.expect("WAL snapshot reads must not block behind writer lock");
     }
 }

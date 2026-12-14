@@ -35,8 +35,8 @@ it('requires original presentation imports and keeps the original gate if the JS
   changed[1][456]({},exports,(id:number)=>id===77?{jsx:undefined}:a.imports(id));expect(a.registered).not.toHaveBeenCalled();
   expect(a.runtime.__atsumiXSurface.sourceMediaViewerAvailable()).toBe(false);
 });
-it('refuses preview, foreign hosts/tokens, ambiguous factories and changed gates',()=>{
-  expect(setup('preview').api).toBeUndefined();expect(setup('foryou','x.com.evil.test').api).toBeUndefined();
+it('enables preview, refuses unscoped or foreign hosts/tokens, ambiguous factories and changed gates',()=>{
+  expect(setup('preview').api).toBeDefined();expect(setup('').api).toBeUndefined();expect(setup('foryou','x.com.evil.test').api).toBeUndefined();
   const a=setup();expect(a.api.adapt('foreign',a.packet())).toBeNull();
   expect(a.api.adapt('owned',[[123],{456:a.original,789:a.original}])).toBeNull();
   for(const code of [factory.replace('explore_relaunch_enable_immersive_web','subscriptions_paid_gate'),factory.replace('match:e.match','match:other.match'),factory.replace('j=r(77)','j=unverified(77)'),factory.replace('component:route,','component:other,'),factory.replace('/status/','/unsupported/')])expect(a.api.shape(code)).toBeNull();

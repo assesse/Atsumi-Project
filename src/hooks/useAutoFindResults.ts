@@ -25,7 +25,7 @@ export function useAutoFindResults(
   const pending = useRef<Load | null>(null);
   const worker = useRef<Promise<void> | null>(null);
 
-  const replaceSnapshot = useCallback((data: AutoFindSnapshot) => {
+  const replaceSnapshot = useCallback((data: AutoFindSnapshot, options?: { skipMerge?: boolean }) => {
     const latest = latestRun.current;
     if (latest && data.run?.runId !== latest.runId && (!data.run || olderThan(data.run, latest))) return;
     const run = data.run && olderThan(data.run, latest) ? latest : data.run;
@@ -33,7 +33,7 @@ export function useAutoFindResults(
     const next = { ...data, run };
     projection.current = next;
     needsSnapshot.current = data.run?.state !== run?.state;
-    mergeGalleries(data.candidates);
+    if (!options?.skipMerge) mergeGalleries(data.candidates);
     setSnapshot(next);
   }, [mergeGalleries]);
 

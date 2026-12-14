@@ -8,7 +8,7 @@ const apiKey = '__atsumiXSourceCompat';
 const factory = new Function('return function(){class V{_renderBlurredMediaTombstone=()=>{let{displaySensitiveMedia:t}=this.props;return "rweb_age_assurance_flow_enabled"}}}')();
 const original = () => [[123], { 456: factory }];
 const fixed = () => [[123], { 456: factory }];
-function setup(hostname = 'x.com', feed = 'preview') {
+function setup(hostname = 'x.com', feed = '') {
   const runtime: Record<string, any> = {
     location: { protocol: 'https:', hostname, port: '' },
     setTimeout() { throw Error('No source polling or packet delay allowed'); },
@@ -43,9 +43,14 @@ describe('public source compatibility handoff', () => {
     expect(api.deliver('owned',()=>queue.push(route()),'viewer')).toBe(false);expect(queue).toEqual([before]);
     expect(api.status().kinds.viewer).toEqual({delivered:false,originalSeen:true,closed:true});
   });
-  it('never registers the feed route correction in preview documents',()=>{
-    const {queue,api}=setup();const before=route();queue.push(before);
-    expect(api.deliver('owned',()=>queue.push(route()),'viewer')).toBe(false);expect(queue).toEqual([before]);
+  it('registers the feed route correction in preview documents and refuses unscoped documents',()=>{
+    const {queue,api}=setup('x.com','preview');const after=route();
+    expect(api.deliver('owned',()=>queue.push(after),'viewer')).toBe(true);
+    queue.push(route());expect(queue).toEqual([after]);
+    expect(api.status().kinds.viewer).toEqual({delivered:true,originalSeen:true,closed:true});
+    const unscoped=setup('x.com','');const unscopedBefore=route();unscoped.queue.push(unscopedBefore);
+    expect(unscoped.api.deliver('owned',()=>unscoped.queue.push(route()),'viewer')).toBe(false);expect(unscoped.queue).toEqual([unscopedBefore]);
+    expect(unscoped.api.status().kinds.viewer).toBeUndefined();
   });
   it('never holds an original network packet past its onload and refuses a late correction', () => {
     const { runtime, queue, api } = setup();

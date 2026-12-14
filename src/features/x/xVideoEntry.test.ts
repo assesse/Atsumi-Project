@@ -135,9 +135,16 @@ describe('source-owned X viewer actions', () => {
     } finally { a.cleanup(); }
   });
 
-  it('leaves preview registration to its own controls', () => {
+  it('enables preview registration as well as feed controls', () => {
     const a = setup('combined','preview');
-    expect(a.api).toBeUndefined();
+    expect(typeof a.api?.open).toBe('function');
+    try {
+      const mounted = a.mount();
+      expect(a.api.waiting()).toBe(false);
+      expect(mounted.stack).toBe('desktop');
+      expect(a.api.open({isTrusted:true}, mounted.root, mounted.button, post)).toBe(true);
+      expect(mounted.navigate).toHaveBeenCalledExactlyOnceWith(href);
+    } finally { a.cleanup(); }
   });
 
   it('scopes screen.width below theme.breakpoints.large only inside the verified tweet entry module', () => {

@@ -410,6 +410,10 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   const [exclusionContext, setExclusionContext] = useState<ExplorationExclusionContext | null>(null);
   const restoringExclusionIds = useRef(new Set<GalleryId>());
   const [restoringExclusions, setRestoringExclusions] = useState<ReadonlySet<GalleryId>>(() => new Set());
+  const excludingGalleryIdsRef = useRef(new Set<GalleryId>());
+  const [excludingGalleryIds, setExcludingGalleryIds] = useState<ReadonlySet<GalleryId>>(() => new Set());
+  const queuingGalleryIdsRef = useRef(new Set<GalleryId>());
+  const [queuingGalleryIds, setQueuingGalleryIds] = useState<ReadonlySet<GalleryId>>(() => new Set());
   const [downloadsLoading, setDownloadsLoading] = useState(true);
   const [downloadsError, setDownloadsError] = useState<string | null>(null);
   const [exploreContextIds, setExploreContextIds] = useState<string[]>([]);
@@ -521,7 +525,6 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   const duplicatePendingRef = useRef(false);
   const duplicateDecisionPendingRef = useRef(false);
   const downloadOverlapReviewToken = useRef(0);
-  const exploreExclusionPendingRef = useRef(false);
   const downloadOverlapAutomationHistoryBodyToken = useRef(0);
   const downloadOverlapAutomationHistoryCountToken = useRef(0);
   const downloadOverlapAutomationHistoryPendingRef = useRef(new Set<string>());
@@ -3609,6 +3612,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     async (ids: GalleryId[]) => {
       const galleryMap = galleriesRef.current;
       const uniqueIds = [...new Set(ids)].filter((id) => !duplicateHiddenGalleryIds.has(id)
+        && !queuingGalleryIdsRef.current.has(id)
         && !pendingDownloadEntriesRef.current.has(galleriesRef.current.get(id)?.download?.entryId ?? ""));
       const newGalleryIds = uniqueIds.filter((id) => !galleryMap.get(id)?.download);
       const retryGalleryIds = uniqueIds.filter((id) => {
@@ -3621,6 +3625,12 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         dispatch({ type: "selection.clear" });
         return;
       }
+      const pendingIds = [...new Set([...newGalleryIds, ...retryGalleryIds])];
+      pendingIds.forEach((id) => queuingGalleryIdsRef.current.add(id));
+      setQueuingGalleryIds(new Set(queuingGalleryIdsRef.current));
+      retryEntryIds.forEach((entryId) => pendingDownloadEntriesRef.current.add(entryId));
+      if (retryEntryIds.length) setPendingDownloadEntries(new Set(pendingDownloadEntriesRef.current));
+      dispatch({ type: "selection.clear" });
       let started = 0;
       try {
         if (retryEntryIds.length) {
@@ -3648,8 +3658,14 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         showToast(`${started}개 항목의 다운로드를 시작했습니다.`);
       } catch {
         showToast("다운로드 대기열에 연결하지 못했습니다.");
+      } finally {
+        pendingIds.forEach((id) => queuingGalleryIdsRef.current.delete(id));
+        setQueuingGalleryIds(new Set(queuingGalleryIdsRef.current));
+        if (retryEntryIds.length) {
+          retryEntryIds.forEach((entryId) => pendingDownloadEntriesRef.current.delete(entryId));
+          setPendingDownloadEntries(new Set(pendingDownloadEntriesRef.current));
+        }
       }
-      dispatch({ type: "selection.clear" });
     },
     [duplicateHiddenGalleryIds, recordSessionDownloadActivity, showToast],
   );
@@ -3785,11 +3801,12 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   }, [recordSessionDownloadActivity]);
 
   const quarantineGalleries = useCallback(async (ids: GalleryId[]) => {
-    const downloads = ids
-      .map((id) => galleriesRef.current.get(id)?.download)
-      .filter((download): download is NonNullable<Gallery["download"]> => download !== undefined);
-    const restoring = downloads.length > 0 && downloads.every((download) => download.state === "quarantined");
-    const eligible = downloads.filter((download) =>
+    const downloads = [...new Set(ids)].flatMap((id) => {
+      const download = galleriesRef.current.get(id)?.download;
+      return download ? [{ id, download }] : [];
+    });
+    const restoring = downloads.length > 0 && downloads.every(({ download }) => download.state === "quarantined");
+    const eligible = downloads.filter(({ download }) =>
       restoring ? download.state === "quarantined" : download.state === "completed",
     );
     if (!eligible.length || eligible.length !== downloads.length) {
@@ -3802,11 +3819,19 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       ? `${eligible.length}개 항목을 원래 위치로 복원할까요?`
       : `${eligible.length}개 항목을 복구 가능한 격리 폴더로 옮길까요? 자동으로 영구 삭제되지 않습니다.`);
     if (!confirmed) return;
+    const targetIds = eligible.map(({ id }) => id);
+    const activePending = restoring ? restoringExclusionIds.current : excludingGalleryIdsRef.current;
+    const activeIds = targetIds.filter((id) => !activePending.has(id));
+    if (!activeIds.length) return;
+    activeIds.forEach((id) => activePending.add(id));
+    if (restoring) setRestoringExclusions(new Set(activePending));
+    else setExcludingGalleryIds(new Set(activePending));
+    dispatch({ type: "selection.clear" });
     try {
       const result = restoring
-        ? await backend.downloadQuarantineUndo(eligible.map((download) => download.entryId))
+        ? await backend.downloadQuarantineUndo(eligible.map(({ download }) => download.entryId))
         : await backend.downloadQuarantine(
-            eligible.map((download) => download.entryId),
+            eligible.map(({ download }) => download.entryId),
             "사용자가 Downloads 화면에서 격리를 확인함",
           );
       if (!result.ok) {
@@ -3814,9 +3839,8 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         return;
       }
       setGalleries((current) => mergeDownloadEntries(current, result.data));
-      dispatch({ type: "selection.clear" });
       if (restoring) {
-        const restoredEntryIds = new Set(eligible.map((download) => download.entryId));
+        const restoredEntryIds = new Set(eligible.map(({ download }) => download.entryId));
         setLastUndoAction((current) => current?.kind === "download-quarantine"
           && current.entryIds.some((entryId) => restoredEntryIds.has(entryId))
           ? null
@@ -3826,12 +3850,16 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         setLastUndoAction({
           at: performance.now(),
           kind: "download-quarantine",
-          entryIds: eligible.map((download) => download.entryId),
+          entryIds: eligible.map(({ download }) => download.entryId),
         });
         showToast("파일을 복구 가능한 격리 폴더로 옮겼습니다. Ctrl+Z로 실행 취소할 수 있습니다.");
       }
     } catch {
       showToast(restoring ? "격리 파일 복원 요청에 실패했습니다." : "파일 격리 요청에 실패했습니다.");
+    } finally {
+      activeIds.forEach((id) => activePending.delete(id));
+      if (restoring) setRestoringExclusions(new Set(activePending));
+      else setExcludingGalleryIds(new Set(activePending));
     }
   }, [showToast]);
 
@@ -3905,23 +3933,23 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   }, [acceptAutoFindRun, autoFindPending, autoFindSnapshot.run?.state, setAutoFindError, showToast]);
 
   const excludeAutoFindCandidates = useCallback(async (ids: GalleryId[]) => {
-    const candidateIds = [...new Set(ids)].filter((id) => autoFindIds.includes(id));
+    const candidateIds = [...new Set(ids)].filter((id) => autoFindIds.includes(id)
+      && !excludingGalleryIdsRef.current.has(id));
     if (!candidateIds.length) return;
+    candidateIds.forEach((id) => excludingGalleryIdsRef.current.add(id));
+    setExcludingGalleryIds(new Set(excludingGalleryIdsRef.current));
+    dispatch({ type: "selection.clear" });
     try {
       const result = await backend.autoFindExclude(candidateIds, "사용자가 Auto Find 후보 목록에서 제외함");
       if (!result.ok) {
         showToast(result.error.message);
         return;
       }
-      applyAutoFindSnapshot(result.data.snapshot);
-      ++explorationExclusionsHydrationToken.current;
-      setExplorationExclusionsReady(false);
+      applyAutoFindSnapshot(result.data.snapshot, { skipMerge: true });
       setExplorationExcludedGalleryIds((current) => new Set([
         ...current,
         ...result.data.excludedGalleryIds,
       ]));
-      void loadExplorationExclusionsAndSync().catch(() => undefined);
-      dispatch({ type: "selection.clear" });
       setLastUndoAction({
         at: performance.now(),
         kind: "auto-find-exclusion",
@@ -3930,41 +3958,50 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       showToast(`${result.data.excludedGalleryIds.length}개 후보를 다음 탐색에서도 제외합니다. Ctrl+Z로 실행 취소할 수 있습니다.`);
     } catch {
       showToast("자동 탐색 후보 제외 요청을 저장하지 못했습니다.");
+    } finally {
+      candidateIds.forEach((id) => excludingGalleryIdsRef.current.delete(id));
+      setExcludingGalleryIds(new Set(excludingGalleryIdsRef.current));
     }
-  }, [applyAutoFindSnapshot, autoFindIds, loadExplorationExclusionsAndSync, showToast]);
+  }, [applyAutoFindSnapshot, autoFindIds, showToast]);
 
   const excludeExploreGalleries = useCallback(async (ids: GalleryId[]) => {
-    if (exploreExclusionPendingRef.current) return;
     const targets = [...new Set(ids)].filter((id) => !explorationExcludedGalleryIds.has(id)
-      && !duplicateHiddenGalleryIds.has(id));
+      && !duplicateHiddenGalleryIds.has(id)
+      && !excludingGalleryIdsRef.current.has(id));
     if (!targets.length) return;
-    exploreExclusionPendingRef.current = true;
+    targets.forEach((id) => excludingGalleryIdsRef.current.add(id));
+    setExcludingGalleryIds(new Set(excludingGalleryIdsRef.current));
+    dispatch({ type: "selection.clear" });
     const excluded: GalleryId[] = [];
     let failure: string | undefined;
     try {
       for (let offset = 0; offset < targets.length; offset += 200) {
-        const result = await backend.autoFindExclude(targets.slice(offset, offset + 200), "사용자가 Explore 탐색에서 제외함");
+        const chunk = targets.slice(offset, offset + 200);
+        const result = await backend.autoFindExclude(chunk, "사용자가 Explore 탐색에서 제외함");
         if (!result.ok) { failure = result.error.message; break; }
         excluded.push(...result.data.excludedGalleryIds);
-        applyAutoFindSnapshot(result.data.snapshot);
+        applyAutoFindSnapshot(result.data.snapshot, { skipMerge: true });
         setExplorationExcludedGalleryIds((current) => new Set([...current, ...result.data.excludedGalleryIds]));
+        chunk.forEach((id) => excludingGalleryIdsRef.current.delete(id));
+        setExcludingGalleryIds(new Set(excludingGalleryIdsRef.current));
       }
     } catch {
       failure = "탐색 제외 요청을 저장하지 못했습니다.";
     } finally {
+      targets.forEach((id) => excludingGalleryIdsRef.current.delete(id));
+      setExcludingGalleryIds(new Set(excludingGalleryIdsRef.current));
       if (excluded.length) {
-        ++explorationExclusionsHydrationToken.current;
-        setExplorationExclusionsReady(false);
-        void loadExplorationExclusionsAndSync().catch(() => undefined);
-        dispatch({ type: "selection.clear" });
         setLastUndoAction({ kind: "explore-exclusion", galleryIds: excluded, at: performance.now() });
       }
-      exploreExclusionPendingRef.current = false;
-      showToast(failure
-        ? `${excluded.length}개 제외 완료 · 나머지는 처리하지 못했습니다. ${failure}`
-        : `${excluded.length}개 앨범을 탐색에서 제외했습니다. 파일은 유지하며 Ctrl+Z로 되돌릴 수 있습니다.`);
+      if (failure && !excluded.length) {
+        showToast(failure);
+      } else {
+        showToast(failure
+          ? `${excluded.length}개 제외 완료 · 나머지는 처리하지 못했습니다. ${failure}`
+          : `${excluded.length}개 앨범을 탐색에서 제외했습니다. 파일은 유지하며 Ctrl+Z로 되돌릴 수 있습니다.`);
+      }
     }
-  }, [applyAutoFindSnapshot, duplicateHiddenGalleryIds, explorationExcludedGalleryIds, loadExplorationExclusionsAndSync, showToast]);
+  }, [applyAutoFindSnapshot, duplicateHiddenGalleryIds, explorationExcludedGalleryIds, showToast]);
 
   const undoLastGalleryAction = useCallback(async () => {
     const action = lastUndoAction;
@@ -4941,7 +4978,14 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
           onStatusDetail={openStatusDetail}
           onMetadataSearch={searchMetadata}
           onMetadataFavorite={toggleMetadataFavorite}
-          pendingAction={restoringExclusions.has(gallery.id) || Boolean(gallery.download && pendingDownloadEntries.has(gallery.download.entryId))}
+          pendingOperation={excludingGalleryIds.has(gallery.id)
+            ? "excluding"
+            : restoringExclusions.has(gallery.id)
+              ? "restoring"
+              : (queuingGalleryIds.has(gallery.id) || Boolean(gallery.download && pendingDownloadEntries.has(gallery.download.entryId)))
+                ? "queuing"
+                : undefined}
+          pendingAction={excludingGalleryIds.has(gallery.id) || restoringExclusions.has(gallery.id) || queuingGalleryIds.has(gallery.id) || Boolean(gallery.download && pendingDownloadEntries.has(gallery.download.entryId))}
           onQueue={queueGalleryFromMenu}
           onOpenNeighborhood={openNeighborhoodFromMenu}
           onSetIdRangeBound={setIdRangeBoundFromCard}
@@ -4966,7 +5010,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     duplicateHiddenGalleryIds, explorationExcludedGalleryIds, favoriteMetadataForDisplay, duplicateCandidateCounts,
     internalDuplicateResultCounts, internalArtifactProgress, effectiveKeyboardFocusId, selectGallery, openDetail, openDownloadPreview,
     openArtifact, openDownloadFolder, openReview, openInternalReview, openStatusDetail, searchMetadata,
-    toggleMetadataFavorite, restoringExclusions, pendingDownloadEntries, queueGalleryFromMenu, openNeighborhoodFromMenu, setIdRangeBoundFromCard, excludeGalleryFromMenu,
+    toggleMetadataFavorite, excludingGalleryIds, restoringExclusions, queuingGalleryIds, pendingDownloadEntries, queueGalleryFromMenu, openNeighborhoodFromMenu, setIdRangeBoundFromCard, excludeGalleryFromMenu,
     inspectExclusion, restoreExclusionFromMenu, nearbyDownloadIds]);
   const galleryGridContent = useMemo(() => ui.view !== "explore" && ui.grouping[ui.view] !== "all" ? null
     : renderGalleryGrid(renderedVisible, ui.view === "explore" ? config.title : `${config.title} 전체 목록`),
@@ -4978,6 +5022,11 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     .filter((reviewId) => !persistedAutomaticReviewIds.has(reviewId)).length;
   const activityBadgeCount = unreadActivityCount
     + unreadAutomaticOverlapSessionCount;
+  const pendingSummary = [
+    excludingGalleryIds.size ? `${excludingGalleryIds.size}개 앨범 제외 처리 중…` : null,
+    queuingGalleryIds.size ? `${queuingGalleryIds.size}개 앨범 대기열 추가 중…` : null,
+    restoringExclusions.size ? `${restoringExclusions.size}개 앨범 복원 처리 중…` : null,
+  ].filter(Boolean).join(" · ");
 
   return (
     <DownloadProgressContext.Provider value={downloadProgress}>
@@ -5505,6 +5554,12 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         onMetadataSearch={searchMetadata}
         onMetadataFavorite={toggleMetadataFavorite}
       />
+      {pendingSummary ? (
+        <div className="hitomi-pending-toast" role="status" aria-live="polite" aria-label={pendingSummary}>
+          <span className="card-pending-spinner" aria-hidden="true" />
+          <span>{pendingSummary}</span>
+        </div>
+      ) : null}
         </>
         ) : null,
         favoriteMetadata: favoriteMetadataForDisplay,

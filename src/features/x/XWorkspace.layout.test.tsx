@@ -43,7 +43,7 @@ describe.skipIf(!layoutBrowser)('X official surface shell geometry (not authenti
     expect(results.flatMap(result=>result.issues.map(issue=>result.name+": "+issue))).toEqual([]);
     type Geometry={xSidebarFooter:Record<string,{x:number;y:number;width:number;height:number}>;account:{x:number;y:number;width:number;height:number}|null;blackSurfaces:Record<string,string>};
     const baseline=results[0]!.geometry as Geometry;
-    expect(Object.keys(baseline.xSidebarFooter)).toHaveLength(3);
+    expect(Object.keys(baseline.xSidebarFooter)).toHaveLength(4);
     for(const result of results){
       const geometry=result.geometry as Geometry;
       for(const [label,expected] of Object.entries(baseline.xSidebarFooter)){
@@ -51,7 +51,7 @@ describe.skipIf(!layoutBrowser)('X official surface shell geometry (not authenti
         expect(geometry.xSidebarFooter[label]!.y,result.name+": fixed "+label).toBeCloseTo(expected.y,1);
         expect(geometry.xSidebarFooter[label]!.height,result.name+": fixed height "+label).toBeCloseTo(expected.height,1);
       }
-      if(geometry.account)expect(geometry.account.y+geometry.account.height,result.name+": account above feedback").toBeLessThanOrEqual(geometry.xSidebarFooter["오류·의견 보내기"]!.y);
+      if(geometry.account)expect(geometry.account.y+geometry.account.height,result.name+": account above browser launcher").toBeLessThanOrEqual(geometry.xSidebarFooter["브라우저 열기"]!.y);
       for(const [selector,color] of Object.entries(geometry.blackSurfaces))expect(color,result.name+": black "+selector).toBe("rgb(0, 0, 0)");
     }
   },60000);

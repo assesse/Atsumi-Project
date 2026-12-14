@@ -10,7 +10,7 @@
   if (before && (!before.configurable || before.get || before.set)) return;
   let queue, currentPush, originalPush, pushGet, pushSet, closed = false;
   let delivery = null, depth = 0;
-  const states = new Map((config.feed&&config.feed!=='preview'?['media','viewer','layout']:['media']).map(kind=>[kind,{delivered:false,originalSeen:false,closed:false}]));
+  const states = new Map((config.feed?['media','viewer','layout']:['media']).map(kind=>[kind,{delivered:false,originalSeen:false,closed:false}]));
   let errorClass = '';
 
   function target(packet) {

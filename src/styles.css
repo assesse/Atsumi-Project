@@ -226,7 +226,7 @@ select:focus-visible {
   display: grid;
   gap: 6px;
   margin-top: auto;
-  padding-top: 16px;
+  padding-top: 10px;
 }
 
 .nav-live-item { position:relative; min-width:0; }
@@ -240,6 +240,8 @@ select:focus-visible {
 @media(prefers-reduced-motion:reduce) { .nav-live-disclosure>.fluent { transition:none; } }
 
 .sidebar-foot .nav-item { width: 100%; }
+.sidebar-browser-error { font-size: 13px; line-height: 1.35; padding: 2px 8px; color: var(--danger, #e06c75); overflow-wrap: anywhere; }
+.sidebar-collapsed .sidebar-browser-error { display: none; }
 .sidebar-privacy:disabled { cursor: progress; opacity: .65; }
 
 /* The rail edge itself is the control; no separate button occupies the footer. */
@@ -6922,6 +6924,30 @@ dialog::backdrop {
   box-shadow: var(--shadow);
 }
 
+.hitomi-pending-toast {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 201;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 420px;
+  padding: 11px 15px;
+  color: #fff;
+  background: #182930;
+  border: 1px solid #38505a;
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+body:has(.toast) .hitomi-pending-toast {
+  bottom: 78px;
+}
+
 .empty-state {
   display: grid;
   place-items: center;
@@ -7521,6 +7547,59 @@ dialog::backdrop {
 .quarantined-blind-overlay span {
   color: var(--text-soft);
   font-size: var(--font-size-min);
+}
+
+@keyframes pending-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes pending-card-pulse {
+  0%, 100% { background: color-mix(in srgb, var(--canvas) 58%, transparent); }
+  50% { background: color-mix(in srgb, var(--canvas) 74%, transparent); }
+}
+
+.card-pending-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 9;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 16px;
+  color: var(--text);
+  text-align: center;
+  background: color-mix(in srgb, var(--canvas) 66%, transparent);
+  backdrop-filter: blur(2px);
+  pointer-events: none;
+  animation: pending-card-pulse 1.2s ease-in-out infinite;
+}
+
+.card-pending-overlay strong {
+  font-size: 14px;
+  letter-spacing: 0.02em;
+}
+
+.card-pending-spinner {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 2px solid color-mix(in srgb, var(--text) 24%, transparent);
+  border-top-color: var(--accent, var(--text));
+  animation: pending-spin 0.75s linear infinite;
+}
+
+.hitomi-pending-toast .card-pending-spinner {
+  border-color: rgba(255, 255, 255, 0.28);
+  border-top-color: #fff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-pending-overlay,
+  .card-pending-spinner {
+    animation: none;
+  }
 }
 
 .gallery-card-skeleton {

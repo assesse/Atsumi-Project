@@ -661,7 +661,7 @@ impl ExcludedArtifactService {
         entry_id: &str,
         directory: &Path,
     ) -> Result<(), ApplicationError> {
-        let connection = self.repository.connection()?;
+        let connection = self.repository.read_connection()?;
         let mut statement = connection.prepare("SELECT root_snapshot,relative_directory FROM download_artifacts WHERE entry_id<>?1").map_err(db_error)?;
         let rows = statement
             .query_map([entry_id], |row| {
@@ -684,7 +684,7 @@ impl ExcludedArtifactService {
     }
 
     fn records(&self, condition: &str) -> Result<Vec<Relocation>, ApplicationError> {
-        let connection = self.repository.connection()?;
+        let connection = self.repository.read_connection()?;
         let mut statement = connection.prepare(&format!(
             "SELECT record_id,entry_id,gallery_id,root_snapshot,original_relative_path,excluded_relative_path,state,artifact_revision,backup_json
              FROM excluded_artifact_relocations WHERE {condition} ORDER BY created_at,record_id"

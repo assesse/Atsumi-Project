@@ -386,6 +386,13 @@
     signal('wheel');
   }, {capture:true,passive:true});
   const mediaRoot = element => element?.closest('video,audio,[data-testid="videoPlayer"]');
+  const samePostIdentity = (left, right) => {
+    const a = left.toLowerCase(), b = right.toLowerCase();
+    if (a === b) return true;
+    const aId = a.startsWith('/i/web/status/') ? a.slice('/i/web'.length) : null;
+    const bId = b.startsWith('/i/web/status/') ? b.slice('/i/web'.length) : null;
+    return !!(aId && b.endsWith(aId) || bId && a.endsWith(bId));
+  };
   const videoTransitionPost = root => {
     const path = articlePath(root);
     if (path) return path;
@@ -396,9 +403,15 @@
       || window.__atsumiXAds?.blocked(root)) return null;
     const times = [...article.querySelectorAll('time')];
     if (times.length > 64) return null;
+    const historyPostPath = raw => {
+      const url = local(raw);
+      return url ? postPath(url.pathname.replace(/\/history$/i, '')) : null;
+    };
     const paths = new Set(times.filter(node => node.closest('article') === article && !nestedRoot(node,article))
-      .map(node => postPath(node.closest('a')?.getAttribute('href'))).filter(Boolean));
-    return paths.size === 1 && paths.has(detail) ? detail : null;
+      .map(node => historyPostPath(node.closest('a')?.getAttribute('href'))).filter(Boolean));
+    if (paths.size !== 1) return null;
+    const found = [...paths][0];
+    return samePostIdentity(found, detail) ? found : null;
   };
   const paneBackControl = target => {
     const button = target?.closest('button[data-testid="app-bar-back"],[role="button"][data-testid="app-bar-back"]');
@@ -480,9 +493,9 @@
     }, 0);
   });
   window.__atsumiXSurface = Object.freeze({
-    feedVideoMode:config.feed!=='preview',
-    sourceMediaViewerAvailable:()=>config.feed!=='preview'&&sourceViewerAvailable,
-    registerSourceMediaViewer(nonce,available=true) { if(nonce===config.nonce&&config.feed!=='preview')sourceViewerAvailable=available===true; },
+    feedVideoMode:true,
+    sourceMediaViewerAvailable:()=>sourceViewerAvailable,
+    registerSourceMediaViewer(nonce,available=true) { if(nonce===config.nonce)sourceViewerAvailable=available===true; },
     visibility(value) { const next = value === true, resumed = next && !visible; if (next !== visible) { visibilityEpoch++; cancelRouteIntent(); cancelRouteRecovery(); dismissMenus(); } else if (!next) { cancelRouteRecovery(); dismissMenus(); } visible = next; if(!visible)window.__atsumiXCollection?.update(false); window.__atsumiXInput?.visibility(visible); window.__atsumiXActions?.visibility(visible); if (!visible) { videoTransition = null; lastWheelClaim = -Infinity; scrollMediaIntent = null; window.__atsumiXAds?.clear(); stopPhotoProbe(); mediaIntent = null; pointerRoot = null; pause(); } else { if (resumed) window.__atsumiXAds?.update(verifiedOwner === config.owner); schedule(); } },
     refresh() { lastStatus = ''; schedule(); },
     collectionOpen(event,path) {
@@ -862,7 +875,8 @@
     if (!visible || document.hidden || !readyPublished || intent.epoch !== visibilityEpoch
       || now >= intent.until || !routeOwnerCurrent()) { videoTransition = null; return false; }
     const path = postPath(location.pathname)||mediaViewerPath(location.href);
-    if (!/\/(?:video\/[1-4]|mediaviewer|mediaViewer)$/.test(path || '') || path.replace(/\/(?:video\/[1-4]|mediaviewer|mediaViewer)$/, '') !== intent.path) return false;
+    const basePath = (path || '').replace(/\/(?:video\/[1-4]|mediaviewer|mediaViewer)$/, '');
+    if (!/\/(?:video\/[1-4]|mediaviewer|mediaViewer)$/.test(path || '') || !samePostIdentity(basePath, intent.path)) return false;
     if (!intent.scheduled) {
       intent.scheduled = true;videoDeferrals = Math.min(videoDeferrals+1,32);
       const finish = () => {

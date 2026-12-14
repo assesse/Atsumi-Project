@@ -71,6 +71,7 @@ type GalleryCardProps = {
   onInspectExclusion?: (id: GalleryId, context: ExplorationExclusionContext) => void;
   onRestoreExclusion?: (id: GalleryId) => void;
   pendingAction?: boolean;
+  pendingOperation?: "excluding" | "queuing" | "restoring";
 };
 
 const workLabel: Partial<Record<NonNullable<Gallery["download"]>["state"], string>> = {
@@ -134,6 +135,7 @@ function GalleryCardComponent({
   onInspectExclusion,
   onRestoreExclusion,
   pendingAction,
+  pendingOperation,
 }: GalleryCardProps) {
   const menu = useCardContextMenu();
   const download = useGalleryDownload(gallery.id, gallery.download);
@@ -359,15 +361,26 @@ function GalleryCardComponent({
     exclude: onExclude ? () => onExclude(gallery.id) : undefined,
     excludeLabel: view === "downloads" ? download?.state === "quarantined" ? "격리 해제·복원" : "목록에서 제외·격리…" : "앞으로 탐색에서 제외",
     excludeDisabled: view === "downloads" && download?.state !== "completed" && download?.state !== "quarantined",
-    pending: pendingAction,
+    pending: Boolean(pendingAction || pendingOperation),
   };
+  const pendingStatusLabel = pendingOperation === "excluding"
+    ? "제외 처리 중…"
+    : pendingOperation === "queuing"
+      ? "대기열 추가 중…"
+      : pendingOperation === "restoring"
+        ? "복원 처리 중…"
+        : pendingAction
+          ? "처리 중…"
+          : undefined;
   return (
     <>
     <article
-      className={`gallery-card${displayMode === "compact" ? " is-compact" : ""}${compactFavoriteTagCount ? " has-compact-favorites" : ""}${selected ? " is-selected" : ""}${neighborhoodAnchor ? " is-neighborhood-anchor" : ""}${gallery.favorite ? " is-favorite" : ""}${cardStatusClass}${visibleInternalDuplicateProgress ? " is-internal-scanning" : ""}${isExplorationBlind ? " is-quarantined-blind is-exploration-blind" : ""}${isExplorationBlind && menu.anchor ? " is-exclusion-menu-open" : ""}`}
+      className={`gallery-card${displayMode === "compact" ? " is-compact" : ""}${compactFavoriteTagCount ? " has-compact-favorites" : ""}${selected ? " is-selected" : ""}${neighborhoodAnchor ? " is-neighborhood-anchor" : ""}${gallery.favorite ? " is-favorite" : ""}${cardStatusClass}${visibleInternalDuplicateProgress ? " is-internal-scanning" : ""}${isExplorationBlind ? " is-quarantined-blind is-exploration-blind" : ""}${isExplorationBlind && menu.anchor ? " is-exclusion-menu-open" : ""}${pendingOperation ? ` is-pending-action is-pending-${pendingOperation}` : ""}`}
       ref={cardRef}
       data-gallery-id={gallery.id}
       data-neighborhood-anchor={neighborhoodAnchor ? "true" : undefined}
+      data-pending-operation={pendingOperation}
+      aria-busy={pendingStatusLabel ? true : undefined}
       data-tour="hitomi-album"
       {...processingSurfaceAttributes(download, view === "explore" && !disableBlindOverlay, { duplicateCount: showsGlobalDuplicate ? duplicateCandidateCount : 0, exclusionLabel: explorationExcluded ? explorationExcludedLabel : undefined })}
       data-display-mode={displayMode}
@@ -380,6 +393,7 @@ function GalleryCardComponent({
         neighborhoodAnchor ? "기준 앨범" : null,
         download?.state === "completed" ? "다운로드 완료" : null,
         visibleInternalDuplicateProgress ? `내부 중복 검사 ${internalScanPercent}%` : null,
+        pendingStatusLabel ?? null,
         isExplorationBlind ? `${explorationBlindLabel}, 호버 미리보기·우클릭 관리` : null,
         selected ? "선택됨" : "선택 안 됨",
       ].filter(Boolean).join(", ")}
@@ -634,6 +648,12 @@ function GalleryCardComponent({
           <span>#{gallery.id}</span>
         </div>
       </div> : null}
+      {pendingStatusLabel ? (
+        <div className="card-pending-overlay" aria-hidden="true">
+          <span className="card-pending-spinner" />
+          <strong>{pendingStatusLabel}</strong>
+        </div>
+      ) : null}
       {isExplorationBlind ? (
         <div className="quarantined-blind-overlay" aria-hidden="true">
           <GalleryStatusIcon kind="warning" />
