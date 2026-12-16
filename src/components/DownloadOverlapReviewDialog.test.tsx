@@ -175,8 +175,8 @@ describe("DownloadOverlapReviewDialog", () => {
       const scroll=container.querySelector<HTMLDivElement>(".overlap-group-grid-scroll")!;
       const covers=[...container.querySelectorAll(".overlap-group-cover img")];
       const selected=()=>container.querySelector<HTMLElement>('[aria-label^="#100 1페이지"]')!;
-      expect([...container.querySelectorAll(".download-overlap-page-filter")].map(b=>b.textContent)).toEqual(["일치 보기","추가 보기"]);
-      expect(container.querySelector(".is-gap")).toBeNull();
+      expect([...container.querySelectorAll(".download-overlap-page-filter")].map(b=>b.textContent)).toEqual(["일치 보기","누락·추가 보기"]);
+      expect(container.querySelector(".is-filtered")).toBeNull();
       expect(container.querySelector('input[type="checkbox"]')).toBeNull();
       await act(async()=>selected().dispatchEvent(new MouseEvent("click",{bubbles:true,ctrlKey:true,button:0})));
       expect(selected()).toHaveAttribute("data-merge-state","source");
@@ -809,7 +809,7 @@ describe("DownloadOverlapReviewDialog", () => {
       await act(async () => page.dispatchEvent(new MouseEvent("mouseout", { bubbles: true })));
       expect(dialog.querySelector(".download-overlap-page-hover-preview")).toBeNull();
 
-      const gap = container.querySelector<HTMLElement>(".download-overlap-page-cell.is-filtered")!;
+      const gap = container.querySelector<HTMLElement>(".download-overlap-page-cell.is-gap")!;
       await act(async () => gap.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
       expect(dialog.querySelector(".download-overlap-page-hover-preview")).toBeNull();
     } finally {

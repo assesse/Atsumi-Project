@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { markUi } from "../../diagnostics/uiDiagnostics";
 import { readNavigationCheckpoint, writeNavigationCheckpoint } from "../../state/navigationCheckpoint";
@@ -66,7 +67,7 @@ import { AutoFindPager } from "../../components/AutoFindPager";
 import { DetailWorkspace } from "../../components/DetailWorkspace";
 import { DownloadArtistFolderGrid } from "../../components/DownloadArtistFolderGrid";
 import { DuplicateReviewDialog } from "../../components/DuplicateReviewDialog";
-import { executeEditionBatch, type EditionBatchHandler, type EditionBatchProgress } from '../../downloadOverlap/editionBatch';
+import { executeEditionBatch, watchRemoval, type EditionBatchHandler, type EditionBatchProgress } from '../../downloadOverlap/editionBatch';
 import { OverlapBatchStatus } from '../../components/OverlapBatchStatus';
 import { DownloadOverlapReviewDialog } from "../../components/DownloadOverlapReviewDialog";
 import { ExploreContextBar, type ExploreContextTab } from "../../components/ExploreContextBar";
@@ -139,6 +140,7 @@ import {
   DOWNLOAD_OVERLAP_AUTO_RULE_VERSION,
 } from "../../state/downloadOverlapAuto";
 import { buildDownloadOverlapContainmentGroup, buildDownloadOverlapContainmentGroups, prepareDownloadOverlapContainment, prioritizeDownloadOverlapReviews, refreshContainmentGroupReview, type DownloadOverlapContainmentGroup } from "../../state/downloadOverlapContainment";
+import type { AiRow } from "../../downloadOverlap/ai";
 import { collectManualOverlapReviews, requiresManualOverlapApproval, type ManualOverlapItem } from "../../state/manualOverlapSequence";
 import { initialUiState, uiReducer } from "../../state/uiState";
 import { useDownloadPopularity } from "../../hooks/useDownloadPopularity";
@@ -191,6 +193,15 @@ const activityNotificationStates: ReadonlySet<DownloadState> = new Set([
   "quarantined",
 ]);
 const DOWNLOAD_OVERLAP_AUTOMATION_HISTORY_PAGE_SIZE = 50;
+
+type BackgroundEditionJob = {
+  reviewId: string;
+  galleryId: GalleryId;
+  keeperId: GalleryId | null;
+  focus?: AiRow;
+  progress: EditionBatchProgress;
+  group?: DownloadOverlapContainmentGroup;
+};
 
 type AutomationReviewSession = {
   items: ManualOverlapItem[];
@@ -463,12 +474,13 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   const [duplicateReviewError, setDuplicateReviewError] = useState<string | null>(null);
   const [duplicateDecisionPending, setDuplicateDecisionPending] = useState(false);
   const [downloadOverlapReviewId, setDownloadOverlapReviewId] = useState<string | null>(null);
+  const [aiFocus, setAiFocus] = useState<AiRow>();
   const [downloadOverlapReview, setDownloadOverlapReview] = useState<DownloadOverlapReview | null>(null);
   const [overlapInventory, setOverlapInventory] = useState<DownloadOverlapReview[]>([]);
   const [overlapInventoryLoading, setOverlapInventoryLoading] = useState(false);
   const [overlapInventoryRefresh, setOverlapInventoryRefresh] = useState(0);
   const [reviewBackgrounded, setReviewBackgrounded] = useState(false);
-  const [editionBatchProgress, setEditionBatchProgress] = useState<EditionBatchProgress | null>(null);
+  const [backgroundJobs, setBackgroundJobs] = useState<BackgroundEditionJob[]>([]);
   const [containmentBatchProgress, setContainmentBatchProgress] = useState<{ completed: number; total: number; failure?: string; completedKeys?: string[]; failedKey?: string }>();
   const [containmentKeeperId, setContainmentKeeperId] = useState<GalleryId | null>(null);
   const [containmentBatchGroup, setContainmentBatchGroup] = useState<DownloadOverlapContainmentGroup>();
@@ -2100,6 +2112,24 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     .map(item => [item.reviewId, item.revision])), [pendingOverlapIdsKey]);
   const overlapReconcileIds = useMemo(() => new Set((JSON.parse(pendingOverlapIdsKey) as {reviewId:string;needsReconcile?:boolean}[])
     .filter(item => item.needsReconcile).map(item => item.reviewId)), [pendingOverlapIdsKey]);
+  // AI results do not change the download revision. Evict only the affected
+  // snapshots and retry through the ordinary sweep, including a closed drawer.
+  useEffect(() => {
+    if (backend.runtime !== "tauri") return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void listen<string[]>("atsumi:overlap-evidence", ({ payload }) => {
+      if (disposed || !Array.isArray(payload)) return;
+      const ids = new Set(payload.filter(id => typeof id === "string"));
+      if (!ids.size) return;
+      overlapReviewCache.invalidate([...ids]);
+      for (const key of automaticOverlapAttemptedRef.current) {
+        if (ids.has(key.slice(0, key.lastIndexOf(":")))) automaticOverlapAttemptedRef.current.delete(key);
+      }
+      setOverlapInventoryRefresh(value => value + 1);
+    }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; }).catch(() => {});
+    return () => { disposed = true; stop?.(); };
+  }, [backend.runtime, overlapReviewCache]);
   const overlapInventoryEnabled = shell.activityOpen || downloadOverlapReviewId !== null;
   useEffect(() => {
     if (!overlapInventoryEnabled) return;
@@ -2464,9 +2494,13 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     try {
       // Navigation reads the prefetched snapshot; every applying action still
       // reloads and validates current native evidence before changing files.
-      const result = useSnapshot
-        ? await overlapReviewCache.get(reviewId, pendingOverlapVersions.get(reviewId))
-        : await backend.downloadOverlapReviewGet(reviewId);
+      // Reconciliation can wait behind the native filesystem lock. While a
+      // write is active, read the snapshot directly, even on a cold cache.
+      const result = downloadOverlapDecisionPendingRef.current
+        ? await backend.downloadOverlapReviewGet(reviewId, true)
+        : useSnapshot
+          ? await overlapReviewCache.get(reviewId, pendingOverlapVersions.get(reviewId))
+          : await backend.downloadOverlapReviewGet(reviewId);
       if (token !== downloadOverlapReviewToken.current) return;
       if (!result.ok) {
         setDownloadOverlapError(result.error.message);
@@ -2475,8 +2509,9 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       overlapReviewCache.store(result.data);
       await prepareDownloadOverlapContainment([result.data]);
       if (token !== downloadOverlapReviewToken.current) return;
-      setDownloadOverlapReview(result.data);
-      setContainmentBatchGroup((current) => refreshContainmentGroupReview(current, result.data));
+      const currentReview = overlapReviewCache.peek(reviewId, result.data.revision) ?? result.data;
+      setDownloadOverlapReview(currentReview);
+      setContainmentBatchGroup((current) => refreshContainmentGroupReview(current, currentReview));
       if (result.data.state === "stale") setDownloadsRefresh((value) => value + 1);
     } catch {
       if (token === downloadOverlapReviewToken.current) {
@@ -2491,12 +2526,8 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     }
   }, [overlapReviewCache, pendingOverlapVersions]);
   const openReview = useCallback((id: GalleryId) => {
-    if (downloadOverlapDecisionPendingRef.current) {
-      showToast("판본 적용 중입니다. 진행 표시에서 검토를 다시 열 수 있습니다.");
-      return;
-    }
     setReviewBackgrounded(false);
-    setEditionBatchProgress(null);
+    setAiFocus(undefined);
     cancelAutomationReviewSequence();
     setContainmentKeeperId(null);
     setContainmentBatchGroup(undefined);
@@ -2525,6 +2556,9 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       void hydrateDuplicateSnapshot();
       return;
     }
+    ++downloadOverlapReviewToken.current;
+    setDownloadOverlapReviewId(null);
+    setDownloadOverlapReview(null);
     setDuplicateReviewCandidateId(candidate.candidateId);
     setDuplicateReview(null);
     setDuplicateReviewError(null);
@@ -2541,13 +2575,12 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     dispatch({ type: "overlay.review", galleryId: null });
   }, []);
   const closeDownloadOverlapReview = useCallback(() => {
-    if (downloadOverlapDecisionPendingRef.current
-      || (downloadOverlapReviewId !== null
-        && downloadOverlapAutomationHistoryPendingRef.current.has(downloadOverlapReviewId))) return;
-    setReviewBackgrounded(false);setEditionBatchProgress(null);
+    if (downloadOverlapReviewId && downloadOverlapAutomationHistoryPendingRef.current.has(downloadOverlapReviewId)) return;
+    setReviewBackgrounded(false);
     cancelAutomationReviewSequence();
     downloadOverlapReviewToken.current += 1;
     setDownloadOverlapReviewId(null);
+    setAiFocus(undefined);
     setDownloadOverlapReview(null);
     setDownloadOverlapError(null);
     setDownloadOverlapLoading(false);
@@ -2557,11 +2590,6 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     dispatch({ type: "overlay.review", galleryId: null });
   }, [cancelAutomationReviewSequence, downloadOverlapReviewId]);
   const showAutomaticOverlapReview = useCallback((reviewId: string, id: GalleryId) => {
-    if (downloadOverlapDecisionPendingRef.current && !automationReviewSessionRef.current) {
-      showToast("판본 적용 중입니다. 진행 표시에서 검토를 다시 열 수 있습니다.");
-      return;
-    }
-    setEditionBatchProgress(null);
     setReviewBackgrounded(false);
     setContainmentKeeperId(null);
     setContainmentBatchGroup(undefined);
@@ -2573,7 +2601,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     setDownloadOverlapError(null);
     dispatch({ type: "overlay.review", galleryId: id });
     void hydrateDownloadOverlapReview(reviewId, true);
-  }, [hydrateDownloadOverlapReview, overlapReviewCache, pendingOverlapVersions, showToast]);
+  }, [hydrateDownloadOverlapReview, overlapReviewCache, pendingOverlapVersions]);
   const navigateAutomationReviewSequence = useCallback((index: number) => {
     const session = automationReviewSessionRef.current;
     const current = session?.items[session.index];
@@ -2717,314 +2745,213 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       setDuplicateDecisionPending(false);
     }
   }, [closeDuplicateReview, duplicateReview, hydrateDuplicateReview, hydrateDuplicateSnapshot, recordSessionDownloadActivity, refreshMergedGallery, showToast, thumbnailClient]);
-  const applyDownloadOverlapMerge = useCallback(async (request: DownloadOverlapMergeRequest) => {
-    if (downloadOverlapDecisionPendingRef.current
-      || downloadOverlapAutomationHistoryPendingRef.current.has(request.reviewId)) return;
-    if (automaticOverlapMutationRef.current) { showToast("진행 중인 자동 판정이 끝난 뒤 다시 시도해 주세요."); return; }
-    const sourceReview = downloadOverlapReview?.reviewId === request.reviewId ? downloadOverlapReview
-      : containmentBatchGroup?.items.find((item) => item.review.reviewId === request.reviewId)?.review
-        ?? overlapInventory.find((item) => item.reviewId === request.reviewId);
-    const candidate = sourceReview?.candidates.find((item) => item.candidateId === request.candidateId);
-    if (!sourceReview || !candidate) return;
-    const targetEntryId = request.sourceSide === "existing" ? sourceReview.entryId : candidate.existing.entryId;
-    downloadOverlapDecisionPendingRef.current = true;
-    setDownloadOverlapDecisionPending(true);
-    setDownloadOverlapError(null);
-    setReviewBackgrounded(true);
-    setEditionBatchProgress({ completedKeys: [], total: 1 });
-    dispatch({type:"overlay.review",galleryId:null});
-    try {
-      const result = await backend.downloadOverlapMerge({ ...request, excludeSource: true });
-      if (!result.ok) {
-        if (result.error.code === "REVISION_CONFLICT") {
-          if (request.reviewId === downloadOverlapReviewId) await hydrateDownloadOverlapReview(request.reviewId);
-          else {
-            const fresh = await backend.downloadOverlapReviewGet(request.reviewId);
-            if (fresh.ok) {
-              setContainmentBatchGroup((group) => refreshContainmentGroupReview(group, fresh.data));
-              setOverlapInventory((items) => items.map((item) => item.reviewId === request.reviewId ? fresh.data : item));
-            }
-          }
-          setDownloadOverlapError("검토가 변경되었습니다. 최신 대응 페이지를 확인하고 다시 선택해 주세요.");
-        } else setDownloadOverlapError(result.error.message);
-        return;
-      }
-      const merged = result.data;
-      refreshMergedGallery(merged.targetGalleryId);
-      thumbnailClient.invalidate((key) => key.kind === "overlap-review-page" ? merged.affectedReviewIds.includes(key.reviewId) : key.kind === "artifact-page"
-        ? key.entryId === targetEntryId : key.galleryId === merged.targetGalleryId);
-      if (merged.sourceExcluded) {
-        setDuplicateHiddenGalleryIds((known) => new Set([...known, merged.sourceGalleryId]));
-        recordSessionDownloadActivity(merged.sourceGalleryId, "cancelled");
-      }
-      recordSessionDownloadActivity(merged.targetGalleryId);
-      workQueue.changed();
-      setOverlapInventoryRefresh((value) => value + 1);
-      overlapReviewCache.invalidate(merged.affectedReviewIds);
-      setOverlapInventory((reviews) => reviews.filter((review) => !merged.affectedReviewIds.includes(review.reviewId)));
-      downloadOverlapDecisionPendingRef.current = false;
-      if (automationReviewSessionRef.current) await hydrateDownloadOverlapReview(request.reviewId);
-      else closeDownloadOverlapReview();
-      showToast(`${merged.replacedPages}장 교체${merged.addedPages ? ` · ${merged.addedPages}장 추가` : ""} · #${merged.targetGalleryId}에 병합 완료${merged.sourceExcluded ? ` · 원본 #${merged.sourceGalleryId} 제외` : ""} · 교체 전 파일은 백업에 보존했습니다.`);
-    } catch {
-      setDownloadOverlapError("병합 요청의 결과를 확인하지 못했습니다. 새로 고침으로 현재 상태를 확인해 주세요. 복구용 원본은 보존됩니다.");
-    } finally {
-      downloadOverlapDecisionPendingRef.current = false;
-      setDownloadOverlapDecisionPending(false);
-      setEditionBatchProgress(null);
-    }
-  }, [closeDownloadOverlapReview, downloadOverlapReview, downloadOverlapReviewId, containmentBatchGroup, overlapInventory, hydrateDownloadOverlapReview, recordSessionDownloadActivity, refreshMergedGallery, showToast, thumbnailClient]);
-  const applyDownloadOverlapDecision = useCallback(async (request: DownloadOverlapDecisionRequest) => {
-    if (downloadOverlapDecisionPendingRef.current
-      || downloadOverlapAutomationHistoryPendingRef.current.has(request.reviewId)) return;
-    if (automaticOverlapMutationRef.current) { showToast("진행 중인 자동 판정이 끝난 뒤 다시 시도해 주세요."); return; }
-    downloadOverlapDecisionPendingRef.current = true;
-    setDownloadOverlapDecisionPending(true);
-    setDownloadOverlapError(null);
-    setReviewBackgrounded(true);
-    setEditionBatchProgress({ completedKeys: [], total: 1 });
-    dispatch({type:"overlay.review",galleryId:null});
-    try {
-      const result = await backend.downloadOverlapDecisionApply(request);
-      if (!result.ok) {
-        if (result.error.code === "REVISION_CONFLICT") {
-          if (request.reviewId === downloadOverlapReviewId) await hydrateDownloadOverlapReview(request.reviewId);
-          else {
-            const fresh = await backend.downloadOverlapReviewGet(request.reviewId);
-            if (fresh.ok) {
-              setContainmentBatchGroup((group) => refreshContainmentGroupReview(group, fresh.data));
-              setOverlapInventory((items) => items.map((item) => item.reviewId === request.reviewId ? fresh.data : item));
-            }
-          }
-          setDownloadOverlapError("다른 창에서 검토가 변경되어 최신 내용을 다시 불러왔습니다.");
-          return;
-        }
-        setDownloadOverlapError(result.error.message);
-        return;
-      }
-      const sameReview = request.reviewId === downloadOverlapReviewId;
-      if (sameReview) setDownloadOverlapReview(result.data.review);
-      overlapReviewCache.store(result.data.review);
-      setContainmentBatchGroup((group) => refreshContainmentGroupReview(group, result.data.review));
-      setOverlapInventory((items) => items.map((item) => item.reviewId === request.reviewId ? result.data.review : item));
-      const excludedGalleryId = request.action === "remove_incoming"
-        ? result.data.review.incoming.galleryId
-        : request.action === "remove_existing_continue"
-          ? result.data.review.candidates.find((candidate) => candidate.candidateId === request.candidateId)?.existing.galleryId
-          : undefined;
-      if (excludedGalleryId !== undefined) {
-        setDuplicateHiddenGalleryIds((current) => new Set([...current, excludedGalleryId]));
-        recordSessionDownloadActivity(
-          excludedGalleryId,
-          galleriesRef.current.get(excludedGalleryId)?.download?.state,
-        );
-      }
-      workQueue.changed();
-      setOverlapInventoryRefresh((value) => value + 1);
-      if (result.data.resumed || result.data.cancelled) {
-        downloadOverlapDecisionPendingRef.current = false;
-        if (sameReview && !automationReviewSessionRef.current) closeDownloadOverlapReview();
-        showToast(result.data.cancelled
-          ? "신규 앨범 B를 취소했습니다. 기존 앨범 A와 다른 보유 파일은 변경하지 않았습니다."
-          : request.action === "remove_existing_continue"
-            ? "기존 앨범 A를 제거 처리하고 신규 앨범 B 완료 절차를 다시 시작했습니다. 완료본은 격리되고 검토 중 staging은 취소됩니다."
-            : "현재 후보 판정을 저장하고 신규 앨범 B 완료 절차를 다시 시작했습니다.");
-      } else {
-        showToast(request.action === "remove_existing_continue"
-          ? "기존 앨범 A를 제거 처리했습니다. 완료본은 격리되고 검토 중 staging은 취소됩니다. 남은 후보를 검토해 주세요."
-          : "현재 후보 판정을 저장했습니다. 남은 후보를 검토해 주세요.");
-      }
-    } catch {
-      setDownloadOverlapError("다운로드 판본 판정을 backend에 전달하지 못했습니다.");
-    } finally {
-      downloadOverlapDecisionPendingRef.current = false;
-      setDownloadOverlapDecisionPending(false);
-      setEditionBatchProgress(null);
-    }
-  }, [closeDownloadOverlapReview, downloadOverlapReviewId, hydrateDownloadOverlapReview, recordSessionDownloadActivity, showToast]);
-
   const applyEditionBatch: EditionBatchHandler = useCallback(async (requestedOperations, report) => {
     const sequence = automationReviewSessionRef.current;
-    const originId = downloadOverlapReviewId;
     const sequenceToken = automationSequenceToken.current;
-    const sequential = Boolean(sequence && originId);
-    if (automaticOverlapMutationRef.current || (downloadOverlapDecisionPendingRef.current && (!sequential || !manualReviewWork.size))) {
-      return {completedKeys:[],total:requestedOperations.length,failure:'진행 중인 판정이 끝난 뒤 다시 적용해 주세요.'};
-    }
+    const submittedToken = downloadOverlapReviewToken.current;
+    const originId = downloadOverlapReviewId;
+    const total = requestedOperations.length;
+    const reject = (failure: string) => {
+      setDownloadOverlapError(failure);
+      return { completedKeys: [], total, failure };
+    };
+    if (!originId || downloadOverlapReview?.reviewId !== originId || !total) return reject("검토를 다시 열어 주세요.");
+    if (automaticOverlapMutationRef.current || downloadOverlapAutomationHistoryPendingRef.current.size)
+      return reject("진행 중인 자동 판정이나 기록 변경이 끝난 뒤 다시 적용해 주세요.");
+
     const operations = structuredClone(requestedOperations);
-    const ids = [...new Set([...(originId ? [originId] : []), ...operations.map(item=>item.request.reviewId)])];
-    if (ids.some(id=>manualReviewWork.ids.has(id))) return {completedKeys:[],total:operations.length,failure:'이미 적용 중인 판본입니다.'};
-    const changedReviews = new Map<string,DownloadOverlapReview>();
+    const ids = [...new Set([originId, ...operations.map(item => item.request.reviewId)])];
+    const entries = [...new Set(operations.flatMap(item => [item.incomingEntryId, item.existingEntryId]))];
+    if (manualReviewWork.conflicts(ids, entries)) return reject("같은 앨범이 이미 적용 중입니다. 완료 후 다시 확인해 주세요.");
+
+    const initial: EditionBatchProgress = { completedKeys: [], total };
+    const job: BackgroundEditionJob = {
+      reviewId: originId, galleryId: downloadOverlapReview.incoming.galleryId, keeperId: containmentKeeperId,
+      focus: aiFocus, progress: initial, group: operations[0]?.containmentKeeper ? containmentBatchGroup ?? containmentGroup ?? undefined : undefined,
+    };
+    const progressForJob = (progress: EditionBatchProgress) => {
+      report(progress);
+      if (!sequence) setBackgroundJobs(jobs => jobs.map(j => j.reviewId === originId ? { ...j, progress } : j));
+    };
+    const changedReviews = new Map<string, DownloadOverlapReview>();
+    const remember = (review: DownloadOverlapReview) => {
+      changedReviews.set(review.reviewId, review);
+      overlapReviewCache.store(review);
+    };
     const hidden = new Set<GalleryId>();
-    let mergedAny=false;
+    let mergedAny = false;
+    let latest = initial;
     const run = async () => {
-      const initial={completedKeys:[],total:operations.length};report(initial);
-      if(!sequential)setEditionBatchProgress(initial);
+      let stopWatching = () => {};
       const result = await executeEditionBatch(operations, {
-        load:id=>backend.downloadOverlapReviewGet(id), decide:request=>backend.downloadOverlapDecisionApply(request), merge:request=>backend.downloadOverlapMerge(request),
-        onReview:review=>{changedReviews.set(review.reviewId,review);overlapReviewCache.store(review);},
-        onProgress:progress=>{report(progress);if(!sequential)setEditionBatchProgress(progress);},
-        onDecision:(operation,value)=>{
-          changedReviews.set(value.review.reviewId,value.review);overlapReviewCache.store(value.review);
-          if(operation.kind!=='decision')return;
-          const id=operation.request.action==='remove_incoming'?value.review.incoming.galleryId
-            :operation.request.action==='remove_existing_continue'?value.review.candidates.find(c=>c.candidateId===operation.request.candidateId)?.existing.galleryId:undefined;
-          if(id!==undefined)hidden.add(id);
+        load: id => backend.downloadOverlapReviewGet(id),
+        decide: request => backend.downloadOverlapDecisionApply(request),
+        merge: request => backend.downloadOverlapMerge(request),
+        onReview: remember,
+        onApplying: (operation, review) => {
+          if (!sequence) stopWatching = watchRemoval(operation, review.revision,
+            id => backend.downloadOverlapReviewGet(id, true), () => progressForJob({ ...latest, decisionSaved: true }));
         },
-        onMerge:(operation,merged)=>{
-          mergedAny=true;
-          const targetEntryId=operation.kind==='merge'&&operation.request.sourceSide==='existing'?operation.incomingEntryId:operation.existingEntryId;
-          overlapReviewCache.invalidate(merged.affectedReviewIds);refreshMergedGallery(merged.targetGalleryId);
-          thumbnailClient.invalidate(key=>key.kind==='overlap-review-page'?merged.affectedReviewIds.includes(key.reviewId)
-            :key.kind==='artifact-page'?key.entryId===targetEntryId:key.galleryId===merged.targetGalleryId);
-          if(merged.sourceExcluded)hidden.add(merged.sourceGalleryId);
+        onProgress: progress => {
+          stopWatching();
+          latest = progress;
+          progressForJob(progress);
         },
-      });
-      if(mergedAny)for(const id of ids){
-        const fresh=await backend.downloadOverlapReviewGet(id).catch(()=>null);
-        if(fresh?.ok){changedReviews.set(id,fresh.data);overlapReviewCache.store(fresh.data);}
+        onDecision: (operation, value) => {
+          remember(value.review);
+          if (operation.kind !== 'decision') return;
+          const id = operation.request.action === 'remove_incoming' ? value.review.incoming.galleryId
+            : operation.request.action === 'remove_existing_continue'
+              ? value.review.candidates.find(c => c.candidateId === operation.request.candidateId)?.existing.galleryId : undefined;
+          if (id !== undefined) hidden.add(id);
+        },
+        onMerge: (operation, merged) => {
+          mergedAny = true;
+          const targetEntryId = operation.kind === 'merge' && operation.request.sourceSide === 'existing'
+            ? operation.incomingEntryId : operation.existingEntryId;
+          overlapReviewCache.invalidate(merged.affectedReviewIds);
+          refreshMergedGallery(merged.targetGalleryId);
+          thumbnailClient.invalidate(key => key.kind === 'overlap-review-page' ? merged.affectedReviewIds.includes(key.reviewId)
+            : key.kind === 'artifact-page' ? key.entryId === targetEntryId : key.galleryId === merged.targetGalleryId);
+          if (merged.sourceExcluded) hidden.add(merged.sourceGalleryId);
+        },
+      }).finally(() => stopWatching());
+      if (mergedAny || result.failure) for (const id of ids) {
+        const fresh = await backend.downloadOverlapReviewGet(id, true).catch(() => null);
+        if (fresh?.ok) remember(fresh.data);
       }
-      startTransition(()=>{
-        setOverlapInventory(items=>items.map(item=>changedReviews.get(item.reviewId)??item));
-        setContainmentBatchGroup(group=>{let next=group;for(const review of changedReviews.values())next=refreshContainmentGroupReview(next,review);return next;});
-        setDownloadOverlapReview(current=>current?changedReviews.get(current.reviewId)??current:current);
-        if(hidden.size)setDuplicateHiddenGalleryIds(current=>new Set([...current,...hidden]));
-        for(const id of hidden)recordSessionDownloadActivity(id,'cancelled');
-        if(result.completedKeys.length){workQueue.changed();setOverlapInventoryRefresh(value=>value+1);}
+      // Keep the currently inspected review intact when an earlier job finishes.
+      const updated = (review: DownloadOverlapReview) => {
+        const fresh = changedReviews.get(review.reviewId);
+        return fresh && fresh.revision >= review.revision ? fresh : review;
+      };
+      startTransition(() => {
+        setOverlapInventory(items => items.map(updated));
+        setDownloadOverlapReview(current => current && updated(current));
+        setContainmentBatchGroup(group => {
+          let next = group;
+          for (const review of changedReviews.values()) next = refreshContainmentGroupReview(next, review);
+          return next;
+        });
+        if (hidden.size) setDuplicateHiddenGalleryIds(current => new Set([...current, ...hidden]));
+        for (const id of hidden) recordSessionDownloadActivity(id, 'cancelled');
+        if (result.completedKeys.length || result.failure) {
+          workQueue.changed();
+          setOverlapInventoryRefresh(value => value + 1);
+        }
       });
       return result;
     };
-    if(sequential){
-      const pending=manualReviewWork.enqueue(ids,run);
-      const next=nextManualReviewIndex(sequence!,manualReviewWork.ids);
-      if(next>=0){
-        const advanced={...sequence!,index:next};automationReviewSessionRef.current=advanced;setAutomationReviewSession(advanced);
-        const item=advanced.items[next]!;showAutomaticOverlapReview(item.reviewId,item.incomingGalleryId);
+
+    setDownloadOverlapError(null);
+    manualFailedReviewsRef.current.delete(originId);
+    setManualFailedReviews(new Map(manualFailedReviewsRef.current));
+    const pending = manualReviewWork.enqueue(ids, run, entries);
+    if (!sequence) {
+      setBackgroundJobs(jobs => [...jobs.filter(j => j.reviewId !== originId), job]);
+      // Keep the original dialog and draft available until navigation replaces them.
+      setReviewBackgrounded(true);
+      if (job.group) setContainmentBatchGroup(job.group);
+      dispatch({ type: "overlay.review", galleryId: null });
+    } else {
+      setBackgroundJobs(jobs => jobs.filter(j => j.reviewId !== originId));
+      const next = nextManualReviewIndex(sequence, manualReviewWork.ids);
+      if (next >= 0) {
+        const advanced = { ...sequence, index: next };
+        automationReviewSessionRef.current = advanced;
+        setAutomationReviewSession(advanced);
+        const item = advanced.items[next]!;
+        showAutomaticOverlapReview(item.reviewId, item.incomingGalleryId);
       }
-      let result;
-      try {result=await pending;}
-      catch(error){result={completedKeys:[],total:operations.length,failure:error instanceof Error?error.message:'처리 결과를 확인하지 못했습니다.'};}
-      if(result.failure)manualFailedReviewsRef.current.set(originId!,result.failure);
-      else manualFailedReviewsRef.current.delete(originId!);
-      setManualFailedReviews(new Map(manualFailedReviewsRef.current));
-      if(sequenceToken===automationSequenceToken.current && automationReviewSessionRef.current){
-        const session=automationReviewSessionRef.current;
-        const completed=new Set([...changedReviews.values()].filter(review=>review.state!=='pending'&&review.state!=='stale').map(review=>review.reviewId));
-        if(result.failure)completed.delete(originId!);
-        const settled=settleManualReviewSession(session,completed);
-        if(!settled){
-          closeDownloadOverlapReview();showToast('수동 검토를 마쳤습니다.');
-        }else{
-          const before=session.items[session.index]?.reviewId;
-          automationReviewSessionRef.current=settled;setAutomationReviewSession(settled);
-          const current=settled.items[settled.index]!;
-          if(current.reviewId!==before) {
-            if(uiRef.current.overlays.reviewGalleryId !== null) showAutomaticOverlapReview(current.reviewId,current.incomingGalleryId);
-            else {
-              setDownloadOverlapReviewId(current.reviewId);
-              setDownloadOverlapReview(overlapReviewCache.peek(current.reviewId) ?? null);
-              setDownloadOverlapError(manualFailedReviewsRef.current.get(current.reviewId) ?? null);
-            }
-          }
-          else if(current.reviewId===originId && result.failure)setDownloadOverlapError(result.failure);
-        }
-      }else if(result.failure)showToast('판본 적용 실패 · 검토 필요 목록에서 다시 확인해 주세요.');
+    }
+    let result: EditionBatchProgress;
+    try { result = await pending; }
+    catch (error) {
+      result = { ...latest, failure: error instanceof Error ? error.message : '처리 결과를 확인하지 못했습니다.' };
+    }
+    if (result.failure) manualFailedReviewsRef.current.set(originId, result.failure);
+    setManualFailedReviews(new Map(manualFailedReviewsRef.current));
+    if (!sequence) {
+      setBackgroundJobs(jobs => jobs.flatMap(j => {
+        if (j.reviewId !== originId) return [j];
+        if (!result.failure) return [];
+        let group = j.group;
+        for (const review of changedReviews.values()) group = refreshContainmentGroupReview(group, review);
+        return [{ ...j, group, progress: result }];
+      }));
+      // A late response must never close the next comparison, even when the
+      // next one happens to have the same gallery or review ID.
+      if (!result.failure && submittedToken === downloadOverlapReviewToken.current && sequenceToken === automationSequenceToken.current)
+        closeDownloadOverlapReview();
+      const done = result.completedKeys.length;
+      const label = '#' + job.galleryId + ' · ';
+      showToast(label + (job.group
+        ? result.failure ? done + '/' + total + '개 처리 완료 · 나머지는 변경하지 않았습니다.' : '포함 앨범 ' + done + '개 제외 완료'
+        : result.failure ? done + '/' + total + ' 처리 · 확인 필요' : done + '개 판본 적용 완료'));
       return result;
     }
-    downloadOverlapDecisionPendingRef.current=true;setDownloadOverlapDecisionPending(true);setDownloadOverlapError(null);
-    setReviewBackgrounded(true);dispatch({type:'overlay.review',galleryId:null});
-    let result;
-    try {result=await run();}
-    catch(error){result={completedKeys:[],total:operations.length,failure:error instanceof Error?error.message:'처리 결과를 확인하지 못했습니다.'};}
-    finally{downloadOverlapDecisionPendingRef.current=false;setDownloadOverlapDecisionPending(false);}
-    if(result.failure){setDownloadOverlapError(result.failure);showToast(result.completedKeys.length+'/'+result.total+' 처리 · 남은 검토 필요');}
-    else{setEditionBatchProgress(null);closeDownloadOverlapReview();showToast(result.completedKeys.length+'개 판본 적용 완료');}
+    if(sequenceToken===automationSequenceToken.current && automationReviewSessionRef.current){
+      const session=automationReviewSessionRef.current;
+      const completed=new Set([...changedReviews.values()].filter(review=>review.state!=='pending'&&review.state!=='stale').map(review=>review.reviewId));
+      if(result.failure)completed.delete(originId);
+      const settled=settleManualReviewSession(session,completed);
+      if(!settled){
+        closeDownloadOverlapReview();showToast('수동 검토를 마쳤습니다.');
+      }else{
+        const before=session.items[session.index]?.reviewId;
+        automationReviewSessionRef.current=settled;setAutomationReviewSession(settled);
+        const current=settled.items[settled.index]!;
+        if(current.reviewId!==before) {
+          if(uiRef.current.overlays.reviewGalleryId !== null) showAutomaticOverlapReview(current.reviewId,current.incomingGalleryId);
+          else {
+            setDownloadOverlapReviewId(current.reviewId);
+            setDownloadOverlapReview(overlapReviewCache.peek(current.reviewId) ?? null);
+            setDownloadOverlapError(manualFailedReviewsRef.current.get(current.reviewId) ?? null);
+          }
+        }
+        else if(current.reviewId===originId && result.failure)setDownloadOverlapError(result.failure);
+      }
+    }else if(result.failure)showToast('판본 적용 실패 · 검토 필요 목록에서 다시 확인해 주세요.');
     return result;
-  },[closeDownloadOverlapReview,downloadOverlapReviewId,manualReviewWork,overlapReviewCache,recordSessionDownloadActivity,refreshMergedGallery,showAutomaticOverlapReview,showToast,thumbnailClient,workQueue]);
+  }, [aiFocus, closeDownloadOverlapReview, containmentBatchGroup, containmentGroup, containmentKeeperId, downloadOverlapReview, downloadOverlapReviewId,
+    manualReviewWork, overlapReviewCache, recordSessionDownloadActivity, refreshMergedGallery, showAutomaticOverlapReview, showToast, thumbnailClient, workQueue]);
 
-  const applyContainmentBatch = useCallback(async (itemKeys: string[]) => {
-    if(automationReviewSessionRef.current && containmentGroup) {
-      const selected=new Set(itemKeys);
-      const operations=containmentGroup.items.filter(item=>selected.has(item.key)).map(item=>({
-        key:item.key,evidence:overlapEvidenceKey(item.review,item.candidate),galleryId:Number(item.excluded.galleryId),
-        incomingEntryId:item.review.incoming.entryId,existingEntryId:item.candidate.existing.entryId,
-        kind:'decision' as const,request:{reviewId:item.review.reviewId,expectedRevision:item.review.revision,candidateId:item.candidate.candidateId,action:item.action},
-      }));
-      if(operations.length)await applyEditionBatch(operations,()=>{});
+  const applySingleEdition = (request: DownloadOverlapDecisionRequest | DownloadOverlapMergeRequest) => {
+    const source = currentOverlapInventory.find(review => review.reviewId === request.reviewId);
+    const candidate = source?.candidates.find(item => request.candidateId
+      ? item.candidateId === request.candidateId : !item.decision);
+    if (!source || !candidate || request.expectedRevision !== source.revision) {
+      setDownloadOverlapError("검토가 변경되었습니다. 최신 내용을 다시 확인해 주세요.");
       return;
     }
-    if (downloadOverlapDecisionPendingRef.current || !containmentGroup
-      || (downloadOverlapReviewId !== null
-        && downloadOverlapAutomationHistoryPendingRef.current.has(downloadOverlapReviewId))) return;
-    if (automaticOverlapMutationRef.current) { showToast("진행 중인 자동 판정이 끝난 뒤 다시 시도해 주세요."); return; }
-    const requested = new Set(itemKeys);
-    const items = containmentGroup.items.filter((item) => requested.has(item.key));
-    if (!items.length) return;
-    downloadOverlapDecisionPendingRef.current = true;
-    setDownloadOverlapDecisionPending(true);
-    setDownloadOverlapError(null);
-    setReviewBackgrounded(true);
-    setEditionBatchProgress({ completedKeys: [], total: items.length });
-    dispatch({type:"overlay.review",galleryId:null});
-    setContainmentBatchProgress({ completed: 0, total: items.length, completedKeys: [] });
-    setContainmentBatchGroup(containmentGroup);
-    let completed = 0;
-    const completedKeys: string[] = [];
-    let failedKey: string | undefined;
-    let batchError: string | undefined;
-    let failedGalleryId: GalleryId | undefined;
-    try {
-      for (const original of items) {
-        failedGalleryId = original.excluded.galleryId;
-        failedKey = original.key;
-        // Every decision is separately durable. Never reuse another review's
-        // revision, or continue a batch after a failed/stale containment proof.
-        const loaded = await backend.downloadOverlapReviewGet(original.review.reviewId);
-        if (!loaded.ok) throw new Error(loaded.error.message);
-        setContainmentBatchGroup((current) => refreshContainmentGroupReview(current, loaded.data));
-        const fresh = buildDownloadOverlapContainmentGroup(containmentGroup.keeper.galleryId, [loaded.data])
-          ?.items.find((item) => item.key === original.key && item.excluded.entryId === original.excluded.entryId);
-        if (!fresh) throw new Error("포함관계 또는 처리 상태가 변경되었습니다. 최신 목록에서 다시 확인해 주세요.");
-        const result = await backend.downloadOverlapDecisionApply({
-          reviewId: fresh.review.reviewId, expectedRevision: fresh.review.revision,
-          candidateId: fresh.candidate.candidateId, action: fresh.action, actor: "human",
-          reasonCode: "manual_containment_batch_v1", ruleVersion: 1,
-          featureSnapshotJson: JSON.stringify({
-            rule: "manual_containment_batch_v1", ruleVersion: 1,
-            reviewId: fresh.review.reviewId, reviewRevision: fresh.review.revision,
-            candidateId: fresh.candidate.candidateId,
-            keeperGalleryId: containmentGroup.keeper.galleryId, excludedGalleryId: fresh.excluded.galleryId,
-          }),
-        });
-        if (!result.ok) throw new Error(result.error.message);
-        completed += 1;
-        completedKeys.push(original.key);
-        setEditionBatchProgress({ completedKeys: [...completedKeys], total: items.length });
-        setContainmentBatchGroup((current) => refreshContainmentGroupReview(current, result.data.review));
-        setContainmentBatchProgress({ completed, total: items.length, completedKeys: [...completedKeys] });
-        setDuplicateHiddenGalleryIds((current) => new Set([...current, fresh.excluded.galleryId]));
-        recordSessionDownloadActivity(fresh.excluded.galleryId, "cancelled");
-        setOverlapInventory((current) => current.map((review) => review.reviewId === result.data.review.reviewId ? result.data.review : review));
-        if (downloadOverlapReviewId === result.data.review.reviewId) setDownloadOverlapReview(result.data.review);
-        overlapReviewCache.store(result.data.review);
-        workQueue.changed();
-      }
-      showToast(`합본 #${containmentGroup.keeper.galleryId} 보존 · 포함 앨범 ${completed}개 제외 완료. 나머지 관계는 별도 검토로 유지합니다.`);
-    } catch (error) {
-      const failure = `${failedGalleryId === undefined ? "" : `#${failedGalleryId} 처리 실패 · `}${error instanceof Error ? error.message : "일괄 처리를 완료하지 못했습니다."}`;
-      setContainmentBatchProgress({ completed, total: items.length, failure, completedKeys: [...completedKeys], failedKey });
-      batchError = `${completed}/${items.length}개 처리 완료 · 나머지는 변경하지 않았습니다. ${failure}`;
-      setDownloadOverlapError(batchError);
-      showToast(batchError);
-    } finally {
-      downloadOverlapDecisionPendingRef.current = false;
-      setDownloadOverlapDecisionPending(false);
-      setEditionBatchProgress(null);
-      setOverlapInventoryRefresh((value) => value + 1);
-      if (downloadOverlapReviewId) await hydrateDownloadOverlapReview(downloadOverlapReviewId);
-      if (batchError) setDownloadOverlapError(batchError);
+    const incoming = "sourceSide" in request ? request.sourceSide === "incoming" : request.action === "remove_incoming";
+    const operation = {
+      key: request.reviewId + ":" + candidate.candidateId, evidence: overlapEvidenceKey(source, candidate),
+      galleryId: Number(incoming ? source.incoming.galleryId : candidate.existing.galleryId),
+      incomingEntryId: source.incoming.entryId, existingEntryId: candidate.existing.entryId,
+    };
+    void applyEditionBatch(["sourceSide" in request
+      ? { ...operation, kind: "merge", request }
+      : { ...operation, kind: "decision", request: { ...request, candidateId: candidate.candidateId } }], () => {});
+  };
+
+  const applyContainmentBatch = (itemKeys: string[]) => {
+    const group = containmentBatchGroup ?? containmentGroup;
+    if (!group) return;
+    const selected = new Set(itemKeys);
+    const operations = group.items.filter(item => selected.has(item.key)).map(item => ({
+      key: item.key, evidence: overlapEvidenceKey(item.review, item.candidate), galleryId: Number(item.excluded.galleryId),
+      containmentKeeper: group.keeper.galleryId,
+      incomingEntryId: item.review.incoming.entryId, existingEntryId: item.candidate.existing.entryId,
+      kind: 'decision' as const, request: { reviewId: item.review.reviewId, expectedRevision: item.review.revision,
+        candidateId: item.candidate.candidateId, action: item.action },
+    }));
+    if (operations.length !== selected.size) {
+      setDownloadOverlapError("포함관계가 변경되었습니다. 최신 목록을 확인해 주세요.");
+      return;
     }
-  }, [applyEditionBatch, containmentGroup, downloadOverlapReviewId, hydrateDownloadOverlapReview, recordSessionDownloadActivity, showToast]);
+    if (operations.length) void applyEditionBatch(operations, () => {});
+  };
 
   useEffect(() => {
     if (settingsLoading
@@ -3433,14 +3360,13 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       else document.querySelector<HTMLElement>("[aria-controls='activity-panel']")?.focus();
     });
   }, [cancelAutomationReviewSequence, setActivityOpen]);
-  const openAutomaticOverlapReview = useCallback((reviewId: string, id: GalleryId) => {
+  const openAutomaticOverlapReview = useCallback((reviewId: string, id: GalleryId, focus?: AiRow) => {
     cancelAutomationReviewSequence();
-    closeActivity();
+    setAiFocus(focus);
     showAutomaticOverlapReview(reviewId, id);
-  }, [cancelAutomationReviewSequence, closeActivity, showAutomaticOverlapReview]);
-  const startAutomationReviewSequence = useCallback(async () => {
-    if (automationSequenceLoadingRef.current || downloadOverlapDecisionPendingRef.current
-      || downloadOverlapAutomationHistoryPendingRef.current.size > 0) return;
+  }, [cancelAutomationReviewSequence, showAutomaticOverlapReview]);
+  const startAutomationReviewSequence = useCallback(async (selected?: readonly string[]) => {
+    if (automationSequenceLoadingRef.current || downloadOverlapAutomationHistoryPendingRef.current.size > 0) return;
     if (automaticOverlapMutationRef.current) {
       showToast("진행 중인 자동 판정이 끝난 뒤 순차 검토를 시작해 주세요.");
       return;
@@ -3450,25 +3376,28 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     setAutomationSequenceLoading(true);
     setDownloadOverlapAutomationHistoryError(null);
     try {
-      const items = await collectManualOverlapReviews(
+      const allItems = await collectManualOverlapReviews(
         backend,
         () => token === automationSequenceToken.current,
       );
-      if (items === null || token !== automationSequenceToken.current) return;
+      if (allItems === null || token !== automationSequenceToken.current) return;
+      const chosen = selected && new Set(selected);
+      const applying = manualReviewWork.ids;
+      const items = allItems.filter(item => (!chosen || chosen.has(item.reviewId)) && !applying.has(item.reviewId));
       if (items.length === 0) {
-        showToast("수동 판단이 필요한 다운로드가 없습니다.");
+        showToast(manualReviewWork.size ? "선택한 목록에서 적용 중인 항목을 제외하면 검토할 판본이 없습니다." : "수동 판단이 필요한 다운로드가 없습니다.");
         void hydrateDownloadOverlapAutomationHistoryMeta();
         return;
       }
       automationSequenceLoadingRef.current = false;
       setAutomationSequenceLoading(false);
-      closeActivity();
-      const reviewIds = new Set(items.map(item => item.reviewId));
+      const reviewIds = new Set(allItems.map(item => item.reviewId));
       manualFailedReviewsRef.current = new Map([...manualFailedReviewsRef.current].filter(([id]) => reviewIds.has(id)));
       setManualFailedReviews(new Map(manualFailedReviewsRef.current));
       const session = { items, index: 0 };
       automationReviewSessionRef.current = session;
       setAutomationReviewSession(session);
+      setAiFocus(undefined);
       showAutomaticOverlapReview(items[0]!.reviewId, items[0]!.incomingGalleryId);
     } catch (error) {
       if (token !== automationSequenceToken.current) return;
@@ -3481,7 +3410,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         setAutomationSequenceLoading(false);
       }
     }
-  }, [closeActivity, hydrateDownloadOverlapAutomationHistoryMeta, showAutomaticOverlapReview, showToast]);
+  }, [hydrateDownloadOverlapAutomationHistoryMeta, manualReviewWork, showAutomaticOverlapReview, showToast]);
   const openStatusDetail = useCallback((_: GalleryId) => openActivity(), [openActivity]);
 
   const openArtifact = useCallback(
@@ -4920,6 +4849,8 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       openAutomaticOverlapReview(exclusionContext.reviewId, exclusionContext.reviewGalleryId ?? exclusionContext.galleryId);
     } else if (exclusionContext.legacyCandidateId) {
       cancelAutomationReviewSequence();
+      ++downloadOverlapReviewToken.current;
+      setReviewBackgrounded(false);
       setDownloadOverlapReviewId(null);
       setDownloadOverlapReview(null);
       setDuplicateReviewCandidateId(exclusionContext.legacyCandidateId);
@@ -5015,6 +4946,13 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   const galleryGridContent = useMemo(() => ui.view !== "explore" && ui.grouping[ui.view] !== "all" ? null
     : renderGalleryGrid(renderedVisible, ui.view === "explore" ? config.title : `${config.title} 전체 목록`),
   [renderGalleryGrid, renderedVisible, ui.view, ui.grouping, config.title]);
+  const backgroundJob = backgroundJobs.find(item => !item.progress.failure) ?? backgroundJobs[0];
+  const currentJob = backgroundJobs.find(job => job.reviewId === downloadOverlapReviewId);
+  const currentReviewBusy = Boolean(manualPendingIds.size && downloadOverlapReviewId && (
+    manualPendingIds.has(downloadOverlapReviewId) || (downloadOverlapReview && manualReviewWork.conflicts([], [
+      downloadOverlapReview.incoming.entryId,
+      ...downloadOverlapReview.candidates.filter(c => !c.decision).map(c => c.existing.entryId),
+    ]))));
   const persistedAutomaticReviewIds = new Set(
     downloadOverlapAutomationHistory.map((item) => item.reviewId),
   );
@@ -5214,6 +5152,8 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
                   {duplicateRun.state === "completed" ? (() => {
                     const candidate = duplicateSnapshot?.candidates.find((item) => pairCompareRun.ids.includes(item.parent.galleryId) && pairCompareRun.ids.includes(item.candidate.galleryId));
                     return candidate ? <button type="button" className="text-button" onClick={() => {
+                      ++downloadOverlapReviewToken.current;
+                      setReviewBackgrounded(false);
                       setDownloadOverlapReviewId(null);
                       setDuplicateReviewCandidateId(candidate.candidateId);
                       setDuplicateReview(null);
@@ -5579,13 +5519,15 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         containmentLoading={overlapInventoryLoading}
         onReviewContainment={(keeperId, reviewId) => {
           cancelAutomationReviewSequence();
+          setReviewBackgrounded(false);
+          setAiFocus(undefined);
+          setDuplicateReviewCandidateId(null);
           setContainmentKeeperId(keeperId);
           setDownloadOverlapReviewId(reviewId);
           setDownloadOverlapReview(null);
           setContainmentBatchProgress(undefined);
           setContainmentBatchGroup(undefined);
           dispatch({ type: "overlay.review", galleryId: keeperId });
-          closeActivity();
           void hydrateDownloadOverlapReview(reviewId);
         }}
         open={shell.activityOpen && (shell.source === "hitomi" || shell.source === "danbooru")}
@@ -5599,13 +5541,18 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         automationHistoryUnacknowledgedItems={downloadOverlapAutomationHistoryUnacknowledgedItems}
         automationHistoryPendingReviewIds={downloadOverlapAutomationHistoryPendingReviewIds}
         automationSequenceLoading={automationSequenceLoading}
-        onStartAutomationSequence={() => void startAutomationReviewSequence()}
+        applyingReviews={manualPendingIds}
+        failedReviews={manualFailedReviews}
+        onStartAutomationSequence={ids => void startAutomationReviewSequence(ids)}
         danbooruActivities={danbooruSessionActivities}
         duplicateExcludedGalleryIds={duplicateHiddenGalleryIds}
         onClose={closeActivity}
         onReview={openReview}
         onOpenLinkedGallery={(id) => { closeActivity(); openDetail(galleryId(id)); }}
         onReviewOverlap={openAutomaticOverlapReview}
+        onReviewAi={backend.runtime === "tauri" && shell.source === "hitomi" ? row => {
+          openAutomaticOverlapReview(row.reviewId, row.b, row);
+        } : undefined}
         onAcknowledgeAutomationHistory={(reviewId) => void acknowledgeDownloadOverlapAutomationHistory(reviewId)}
         onRestoreAutomationExclusions={(reviewId, galleryIds) => void restoreDownloadOverlapAutomationExclusions(reviewId, galleryIds)}
         onRetryAutomationHistory={() => void hydrateDownloadOverlapAutomationHistoryPage(1, true)}
@@ -5690,22 +5637,43 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         onMergePages={(request) => void applyCompletedPairMerge(request)}
       />
 
-      {reviewBackgrounded && !editionBatchProgress && downloadOverlapReview ? <aside className="overlap-batch-status"><button type="button" className="text-button" onClick={()=>{setReviewBackgrounded(false);dispatch({type:"overlay.review",galleryId:downloadOverlapReview.incoming.galleryId});}}>검토 계속</button>{downloadOverlapError ? <span role="alert">{downloadOverlapError}</span> : null}</aside> : null}
-      {editionBatchProgress ? <OverlapBatchStatus progress={editionBatchProgress} onReview={()=>{setReviewBackgrounded(false);if(downloadOverlapReview)dispatch({type:"overlay.review",galleryId:downloadOverlapReview.incoming.galleryId});}} /> : null}
+      {reviewBackgrounded && automationReviewSession && downloadOverlapReview ? <aside className="overlap-batch-status">
+        <button type="button" className="text-button" onClick={() => {
+          setReviewBackgrounded(false);
+          dispatch({ type: "overlay.review", galleryId: downloadOverlapReview.incoming.galleryId });
+        }}>검토 계속</button>{downloadOverlapError ? <span role="alert">{downloadOverlapError}</span> : null}
+      </aside> : backgroundJob && ui.overlays.reviewGalleryId === null ? <OverlapBatchStatus
+        progress={backgroundJob.progress} galleryId={backgroundJob.galleryId}
+        waiting={backgroundJobs.filter(job => !job.progress.failure).length - 1}
+        onReview={() => {
+          if (reviewBackgrounded && downloadOverlapReview?.reviewId === backgroundJob.reviewId) {
+            setReviewBackgrounded(false);
+            dispatch({ type: "overlay.review", galleryId: backgroundJob.galleryId });
+          } else {
+            openAutomaticOverlapReview(backgroundJob.reviewId, backgroundJob.galleryId, backgroundJob.focus);
+          }
+          setContainmentKeeperId(backgroundJob.keeperId);
+          if (backgroundJob.group) {
+            setContainmentBatchGroup(backgroundJob.group);
+            setContainmentBatchProgress({ ...backgroundJob.progress, completed: backgroundJob.progress.completedKeys.length });
+          }
+          if (backgroundJob.progress.failure) setBackgroundJobs(jobs => jobs.filter(job => job !== backgroundJob));
+        }} /> : null}
       <DownloadOverlapReviewDialog
+        aiFocus={aiFocus}
         loadPageEvidence={(request) => backend.downloadOverlapDisplayMatches(request)}
         relatedReviews={overlapInventory}
         containmentGroup={containmentBatchGroup ?? containmentGroup ?? undefined}
         containmentLoading={overlapInventoryLoading}
         onApplyContainmentBatch={(keys) => void applyContainmentBatch(keys)}
         onApplyEditions={applyEditionBatch}
-        preserveDraftOnHide={Boolean(editionBatchProgress) || reviewBackgrounded || manualReviewWork.size > 0}
-        batchProgress={containmentBatchProgress}
+        preserveDraftOnHide={backgroundJobs.length > 0 || reviewBackgrounded || manualPendingIds.size > 0}
+        batchProgress={currentJob?.group ? { ...currentJob.progress, completed: currentJob.progress.completedKeys.length } : containmentBatchProgress}
         open={!reviewBackgrounded && ui.overlays.reviewGalleryId !== null && downloadOverlapReviewId !== null}
         review={downloadOverlapReview ?? undefined}
         loading={downloadOverlapLoading}
-        error={downloadOverlapError}
-        decisionPending={automationReviewSession ? Boolean(downloadOverlapReviewId && manualPendingIds.has(downloadOverlapReviewId)) : downloadOverlapDecisionPending}
+        error={downloadOverlapError ?? (downloadOverlapReviewId ? manualFailedReviews.get(downloadOverlapReviewId) : undefined)}
+        decisionPending={currentReviewBusy || Boolean(downloadOverlapAutomationHistoryItem && downloadOverlapDecisionPending)}
         processingCount={automationReviewSession ? manualReviewWork.size : 0}
         failedCount={automationReviewSession ? manualFailedReviews.size : 0}
         onFailedReview={() => {
@@ -5740,18 +5708,15 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         autoMode={settings.downloadOverlapAutoMode}
         previewWidth={previewWidth}
         thumbnailClient={thumbnailClient}
-        onClose={()=>{if(downloadOverlapDecisionPendingRef.current){setReviewBackgrounded(true);dispatch({type:"overlay.review",galleryId:null});}else closeDownloadOverlapReview();}}
-        onRetry={() => downloadOverlapReviewId && void hydrateDownloadOverlapReview(downloadOverlapReviewId)}
-        onDecision={(request) => {
-          if(automationReviewSessionRef.current && downloadOverlapReview) {
-            const candidate=downloadOverlapReview.candidates.find(item=>item.candidateId===request.candidateId);
-            if(candidate)void applyEditionBatch([{key:request.reviewId+":"+candidate.candidateId,
-              evidence:overlapEvidenceKey(downloadOverlapReview,candidate),galleryId:Number(candidate.existing.galleryId),
-              incomingEntryId:downloadOverlapReview.incoming.entryId,existingEntryId:candidate.existing.entryId,
-              kind:"decision",request}],()=>{});
-          } else void applyDownloadOverlapDecision(request);
+        onClose={() => {
+          if (automationReviewSession && manualReviewWork.size) {
+            setReviewBackgrounded(true);
+            dispatch({ type: "overlay.review", galleryId: null });
+          } else closeDownloadOverlapReview();
         }}
-        onMergePages={(request) => void applyDownloadOverlapMerge(request)}
+        onRetry={() => downloadOverlapReviewId && void hydrateDownloadOverlapReview(downloadOverlapReviewId)}
+        onDecision={applySingleEdition}
+        onMergePages={applySingleEdition}
       />
 
       <InternalDuplicateDialog

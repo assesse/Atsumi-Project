@@ -3,6 +3,7 @@ mod autostart;
 mod browser_identity;
 pub mod general_browser;
 mod community;
+mod user_secret;
 pub mod cloud_recording;
 mod context_menu_policy;
 mod scrollbar_theme;
@@ -159,6 +160,7 @@ fn apply_pending_factory_reset(data_dir: &std::path::Path) -> std::io::Result<()
         ("atsumi-next.sqlite3-wal", false),
         ("atsumi-next.sqlite3-shm", false),
         ("thumbnail-cache", true),
+        ("overlap-ai", true),
         // This standalone opt-in config must not reactivate after settings reset.
         ("soop-auto-record.json", false),
         ("youtube-auto-record.json", false),
@@ -1211,6 +1213,9 @@ fn initialize_backend(
             },
         ),
     )?;
+    app.manage(Arc::new(infrastructure::overlap_ai::OverlapAi::new(
+        repository.clone(), artifact_store.clone(), data_dir.join("overlap-ai"),
+    )));
     let completion_previews = gallery_previews.clone();
     downloads.set_completion_handler(Arc::new(move |gallery_id| {
         completion_previews.enqueue(gallery_id)
@@ -1997,6 +2002,7 @@ pub fn run_with_context(context: tauri::Context<tauri::Wry>) -> tauri::Result<()
             interface::commands::duplicate_scan_cancel,
             interface::commands::duplicate_review_get,
             interface::commands::duplicate_decision_apply,
+            infrastructure::overlap_ai::overlap_ai,
             interface::commands::download_overlap_review_get,
             interface::commands::download_overlap_display_matches,
             interface::commands::download_overlap_automation_history_list,

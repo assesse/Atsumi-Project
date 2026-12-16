@@ -51,8 +51,8 @@ async function filterScenes(): Promise<LayoutScene[]> {
     await toggle("일치 보기");
     expect(container.querySelector(".overlap-group-selection-count[role=status]")).toHaveTextContent("1장 선택");
     scenes.push(scene("differences-hidden-selection"));
-    expect(container.querySelector('.is-gap')).toBeNull();
-    await toggle('추가 보기');
+    expect(container.querySelectorAll('.is-gap')).toHaveLength(3);
+    await toggle('누락·추가 보기');
     scenes.push(scene('all-off-selection-preserved'));
     await toggle('일치 보기');
     scenes.push(scene('matches-only'));

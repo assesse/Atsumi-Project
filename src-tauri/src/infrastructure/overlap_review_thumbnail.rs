@@ -21,6 +21,7 @@ pub(super) struct ReviewPage {
     pub root: PathBuf,
     /// An authorized read descriptor, not a persisted page/state mutation.
     pub page: PageArtifact,
+    pub contiguous_page_count: Option<u32>,
     artifact_revision: u64,
     fingerprint: String,
 }
@@ -182,7 +183,7 @@ pub(super) fn load_review_page(
         digest.update([0xff]);
     }
     if format!("{:x}", digest.finalize()) != expected {
-        if let Some((root, page, artifact_revision)) =
+        if let Some((root, page, artifact_revision, contiguous_page_count)) =
             super::overlap_merge::review_backup_page(repository, &entry_id, &expected, *source_page)
                 .map_err(database_error)?
         {
@@ -190,11 +191,15 @@ pub(super) fn load_review_page(
                 root,
                 page,
                 artifact_revision,
+                contiguous_page_count,
                 fingerprint: expected,
             });
         }
         return Err(changed());
     }
+    let contiguous_page_count = pages.iter().enumerate()
+        .all(|(index, p)| p.page_id.source_page_number.get() == index as u32 + 1)
+        .then_some(pages.len() as u32);
     let page = pages
         .into_iter()
         .find(|page| page.page_id.source_page_number.get() == *source_page)
@@ -204,6 +209,7 @@ pub(super) fn load_review_page(
         root,
         page,
         artifact_revision: bundle.artifact.revision,
+        contiguous_page_count,
         fingerprint: expected,
     })
 }

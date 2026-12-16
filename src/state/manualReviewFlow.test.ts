@@ -22,6 +22,19 @@ describe('continuous manual review work',()=>{
     gate.resolve();expect(await a).toBe('verify failed');expect(await b).toBe('done');
     expect(order).toEqual(['a-start','a-end','b-start']);expect(work.ids.size).toBe(0);
   });
+  it('locks a shared album across review IDs without blocking independent work',async()=>{
+    const work = new SerializedReviewWork(), gate = deferred();
+    const first = work.enqueue(['r1'], () => gate.promise, ['a','b']);
+    expect(work.conflicts(['r2'], ['b','c'])).toBe(true);
+    await expect(work.enqueue(['r2'], async () => {}, ['b','c'])).rejects.toThrow('이미 적용 중');
+    expect(work.conflicts(['r3'], ['c','d'])).toBe(false);
+    const next = work.enqueue(['r3'], async () => 'ok', ['c','d']);
+    gate.resolve();
+    await first;
+    expect(work.conflicts(['r1'], ['a','b'])).toBe(false);
+    expect(await next).toBe('ok');
+    expect(work.size).toBe(0);
+  });
   it('only removes confirmed terminal reviews and keeps current selection through preceding completions',()=>{
     const current={...session,index:2};
     const settled=settleManualReviewSession(current,new Set(['a']))!;

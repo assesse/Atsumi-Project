@@ -9,6 +9,7 @@ pub(crate) use gallery_summary_cache::decode_persisted_summary;
 mod hitomi_live;
 mod internal_duplicate_repository;
 mod migrations;
+pub(crate) mod overlap_ai;
 mod overlap_merge;
 mod overlap_review_thumbnail;
 mod preview_repository;

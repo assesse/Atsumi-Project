@@ -103,6 +103,7 @@ pub struct DownloadOverlapGalleryRef {
     pub entry_id: String,
     pub gallery_id: GalleryId,
     pub title: String,
+    pub language: Option<super::Language>,
     pub artists: Vec<String>,
     pub page_count: u32,
 }
@@ -124,6 +125,11 @@ pub struct DownloadOverlapPagePair {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadOverlapCandidate {
+    /// Derived for this server-side snapshot only, never accepted from a request.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub trusted_match: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ai_pairs: Vec<(u32, u32)>,
     pub candidate_id: String,
     pub existing: DownloadOverlapGalleryRef,
     pub existing_fingerprint: String,
@@ -423,6 +429,7 @@ mod tests {
                 entry_id: "entry-a".to_owned(),
                 gallery_id: GalleryId::new(1).expect("valid gallery ID"),
                 title: "Incoming".to_owned(),
+                language: None,
                 artists: Vec::new(),
                 page_count: 1,
             },

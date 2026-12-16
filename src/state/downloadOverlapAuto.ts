@@ -36,6 +36,7 @@ export const completeContainmentThresholds = Object.freeze({
 
 export const DOWNLOAD_OVERLAP_AUTO_HELP = [
   "완전 포함: 작은 판본의 모든 페이지 대응 · 고유 페이지 0 · 순서 일치 · 신뢰도 85% 이상.",
+  "번역·가공 판본은 언어가 같고 작가가 겹치며 완전 포함이 검증된 경우만 정리합니다.",
   "일반 판본: 포함률 95% 이상 · 페이지 차이 5장 이하 · 신뢰도 90% 이상.",
   "정보성·연속 일치 기준도 충족해야 합니다. 3장 이하 작품은 정확한 SHA-256 일치가 필요합니다.",
   "포함 판본을 우선합니다. 거의 동일하면 제목 표식(무검열 > 미표시 > 검열) → 페이지 수 → 기존본 순으로 보존합니다.",
@@ -66,7 +67,7 @@ export type StrictOverlapPlan = {
 
 export type CandidateEvaluation = {
   winner: StrictWinner;
-  decisionPath: "balanced" | "complete_containment";
+  decisionPath: "balanced" | "complete_containment" | "full_match";
   featureSnapshotJson: string;
 };
 
@@ -118,7 +119,8 @@ export const strictCandidateEvaluation = (
   review: DownloadOverlapReview,
   candidate: DownloadOverlapCandidate,
 ): CandidateEvaluation | null => {
-  if ((candidate.existingUniquePages > 0 && candidate.incomingUniquePages > 0)
+  const trusted = candidate.trustedMatch === true && candidate.existing.pageCount === review.incoming.pageCount;
+  if ((!trusted && candidate.existingUniquePages > 0 && candidate.incomingUniquePages > 0)
     || automaticUncensoredMerge(review, candidate)) return null;
   if (candidate.existing.galleryId === review.incoming.galleryId
     || candidate.existing.entryId === review.incoming.entryId) return null;
@@ -141,10 +143,22 @@ export const strictCandidateEvaluation = (
   const incomingPreferenceRank = preferenceRank(incomingPreference);
   const existingPreferenceRank = preferenceRank(existingPreference);
 
+  // High coverage on both sides is stored as near_equivalent even when
+  // an insertion splits a complete match into two shorter runs.
+  const near = candidate.relation === "near_equivalent";
+  const visual = candidate.relation === "translation_edition";
+  if (visual || trusted) {
+    const normalize = (artist: string) => artist.normalize("NFKC").toLowerCase().replace(/[_\s]+/gu, " ").trim();
+    const artists = new Set(review.incoming.artists.map(normalize).filter(Boolean));
+    if (!review.incoming.language || review.incoming.language !== candidate.existing.language
+      || !candidate.existing.artists.some(artist => artists.has(normalize(artist)))) return null;
+  }
+  if (!trusted && near && Math.min(candidate.existingCoverage, candidate.incomingCoverage)
+    < strictOverlapThresholds.loserCoverage) return null;
   const containmentWinner: StrictWinner | null =
-    candidate.relation === "incoming_contains_existing" && incomingPageCount > existingPageCount
+    (near || visual || candidate.relation === "incoming_contains_existing") && incomingPageCount > existingPageCount
       ? "incoming"
-      : candidate.relation === "existing_contains_incoming" && existingPageCount > incomingPageCount
+      : (near || visual || candidate.relation === "existing_contains_incoming") && existingPageCount > incomingPageCount
         ? "existing"
         : null;
   const containmentLoserCoverage = containmentWinner === "incoming"
@@ -168,7 +182,14 @@ export const strictCandidateEvaluation = (
     completeContainmentThresholds.minimumAlignedRun,
     candidate.matchedPages,
   );
+  const inBounds = candidate.pagePairs.every((pair) =>
+    pair.incomingSourcePage >= 1 && pair.incomingSourcePage <= incomingPageCount
+    && pair.existingSourcePage >= 1 && pair.existingSourcePage <= existingPageCount);
+  if ((near || visual) && containmentWinner && candidate.matchedPages === containedPageCount && containedUniquePages === 0
+    && (!inBounds || !monotonicPageOrder || candidate.pagePairs.length !== containedPageCount
+      || Math.max(candidate.existingUniquePages, candidate.incomingUniquePages) !== pageDifference)) return null;
   const completeContainment = containmentWinner !== null
+    && inBounds
     && containmentLoserCoverage >= completeContainmentThresholds.loserCoverage
     && containedUniquePages <= completeContainmentThresholds.maximumContainedUniquePages
     && candidate.matchedPages === containedPageCount
@@ -180,7 +201,8 @@ export const strictCandidateEvaluation = (
     && (containedPageCount > 3 || candidate.exactPages === candidate.matchedPages)
     && monotonicPageOrder;
 
-  if (!completeContainment && (
+  if (!trusted && visual && !completeContainment) return null;
+  if (!trusted && !completeContainment && (
     pageDifference > strictOverlapThresholds.maximumPageDifference
     || candidate.matchedPages < requiredMatchedPages
     || candidate.confidence < strictOverlapThresholds.confidence
@@ -194,7 +216,12 @@ export const strictCandidateEvaluation = (
   let preferenceReason: "containment" | "complete_containment" | "uncensored" | "page_count" | "stable_existing";
   let decisionPath: CandidateEvaluation["decisionPath"] = "balanced";
 
-  if (completeContainment) {
+  if (trusted) {
+    winner = incomingPreferenceRank > existingPreferenceRank ? "incoming" : "existing";
+    preferenceReason = incomingPreferenceRank === existingPreferenceRank ? "stable_existing" : "uncensored";
+    loserCoverage = 1;
+    decisionPath = "full_match";
+  } else if (completeContainment) {
     winner = containmentWinner;
     loserCoverage = containmentLoserCoverage;
     preferenceReason = "complete_containment";
@@ -247,7 +274,8 @@ export const strictCandidateEvaluation = (
       },
       metrics: {
         confidence: candidate.confidence,
-        matchedPages: candidate.matchedPages,
+        matchedPages: trusted ? incomingPageCount : candidate.matchedPages,
+        ...(trusted && { orderedMatches: candidate.matchedPages, aiMatches: candidate.aiPairs?.length ?? 0 }),
         exactPages: candidate.exactPages,
         loserCoverage,
         pageDifference,

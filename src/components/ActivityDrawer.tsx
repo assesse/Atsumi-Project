@@ -11,6 +11,8 @@ import { GalleryProcessingBadge } from "./GalleryProcessingBadge";
 import { splitGalleryTitle } from "./galleryCardLayout";
 import type { DownloadOverlapContainmentGroup } from "../state/downloadOverlapContainment";
 import { requiresManualOverlapApproval } from "../state/manualOverlapSequence";
+import { initialAiView, type AiRow } from "../downloadOverlap/ai";
+import { OverlapAiPanel } from "./OverlapAiPanel";
 import "./ActivityDrawer.css";
 
 type ActivityDrawerProps = {
@@ -32,6 +34,8 @@ type ActivityDrawerProps = {
   automationHistoryUnacknowledgedItems?: number;
   automationHistoryPendingReviewIds?: ReadonlySet<string>;
   automationSequenceLoading?: boolean;
+  applyingReviews?: ReadonlySet<string>;
+  failedReviews?: ReadonlyMap<string, string>;
   danbooruActivities?: DanbooruSessionActivity[];
   duplicateExcludedGalleryIds?: ReadonlySet<GalleryId>;
   onClose: () => void;
@@ -42,7 +46,8 @@ type ActivityDrawerProps = {
   onRestoreAutomationExclusions?: (reviewId: string, galleryIds: GalleryId[]) => void;
   onRetryAutomationHistory?: () => void;
   onLoadMoreAutomationHistory?: () => void;
-  onStartAutomationSequence?: () => void;
+  onStartAutomationSequence?: (reviewIds?: readonly string[]) => void;
+  onReviewAi?: (row: AiRow) => void;
   onRetry: (id: GalleryId) => void;
   onCancel: (id: GalleryId) => void;
   pendingEntryIds?: ReadonlySet<string>;
@@ -153,6 +158,8 @@ export function ActivityDrawer({
   automationHistoryTotalItems = 0,
   automationHistoryPendingReviewIds = new Set(),
   automationSequenceLoading = false,
+  applyingReviews,
+  failedReviews,
   danbooruActivities = [],
   duplicateExcludedGalleryIds = new Set(),
   onClose,
@@ -164,10 +171,14 @@ export function ActivityDrawer({
   onRetryAutomationHistory,
   onLoadMoreAutomationHistory,
   onStartAutomationSequence,
+  onReviewAi,
   onRetry,
   onCancel,
   pendingEntryIds = new Set(),
 }: ActivityDrawerProps) {
+  const [showAi, setShowAi] = useState(false);
+  const [aiView, setAiView] = useState(initialAiView);
+  const [omitted, setOmitted] = useState<Set<string>>(new Set());
   const closeButton = useRef<HTMLButtonElement>(null);
   const [activeSection, setActiveSection] = useState<"session" | "automation" | "queue">("session");
 
@@ -229,6 +240,21 @@ export function ActivityDrawer({
       .filter((activity) => !persistedReviewIds.has(activity.reviewId))
       .map((activity) => ({ kind: "live" as const, activity, occurredAt: activity.occurredAt })),
   ].sort((left, right) => right.occurredAt - left.occurredAt);
+
+  const containment = (containmentGroups.length > 0 || containmentLoading) && (
+        <section className="activity-containment-priority" aria-label="합본 우선 검토">
+          <h3>합본 우선 검토</h3>
+          {containmentLoading && <small role="status">연관 검토를 모으는 중…</small>}
+          {containmentGroups.map((group) => (
+            <article className="activity-item" key={group.keeper.galleryId}>
+              <span className="activity-icon"><FluentIcon glyph="\uE8B7" /></span>
+              <div><strong>{group.keeper.title}</strong><span>#{group.keeper.galleryId} · {group.keeper.pageCount}p · 포함 앨범 {group.items.length}개</span></div>
+              <button type="button" className="text-button" disabled={containmentLoading}
+                onClick={() => onReviewContainment?.(group.keeper.galleryId, group.items[0]!.review.reviewId)}>한 번에 검토</button>
+            </article>
+          ))}
+        </section>
+  );
 
   return (
     <aside
@@ -292,20 +318,7 @@ export function ActivityDrawer({
       </nav>
       <div className="activity-panel-content">
       {activeSection === "queue" ? queuePanel : null}
-      {activeSection !== "queue" && (containmentGroups.length > 0 || containmentLoading) && (
-        <section className="activity-containment-priority" aria-label="합본 우선 검토">
-          <h3>합본 우선 검토</h3>
-          {containmentLoading && <small role="status">연관 검토를 모으는 중…</small>}
-          {containmentGroups.map((group) => (
-            <article className="activity-item" key={group.keeper.galleryId}>
-              <span className="activity-icon"><FluentIcon glyph="\uE8B7" /></span>
-              <div><strong>{group.keeper.title}</strong><span>#{group.keeper.galleryId} · {group.keeper.pageCount}p · 포함 앨범 {group.items.length}개</span></div>
-              <button type="button" className="text-button" disabled={containmentLoading}
-                onClick={() => onReviewContainment?.(group.keeper.galleryId, group.items[0]!.review.reviewId)}>한 번에 검토</button>
-            </article>
-          ))}
-        </section>
-      )}
+      {activeSection === "session" && containment}
       {activeSection === "session" ? <div id="activity-session-panel" role="tabpanel" className="activity-list">
         <p className="activity-history-note">이번 앱 실행에서 관찰한 작업입니다. 대기·실행뿐 아니라 완료·중단도 포함합니다.</p>
         {allSessionActivities.length > RECENT_ACTIVITY_LIMIT ? (
@@ -416,11 +429,18 @@ export function ActivityDrawer({
         <div id="activity-automation-panel" role="tabpanel" className="activity-list">
           {onStartAutomationSequence ? (
             <div className="activity-history-toolbar">
-              <button type="button" className="mini-command" disabled={automationSequenceLoading || automationHistoryPendingReviewIds.size > 0} onClick={onStartAutomationSequence} title="수기 판단이 필요한 다운로드만 순서대로 검토합니다.">
+              <button type="button" className="mini-command" disabled={automationSequenceLoading || automationHistoryPendingReviewIds.size > 0} onClick={() => onStartAutomationSequence()} title="수기 판단이 필요한 다운로드만 순서대로 검토합니다.">
                 {automationSequenceLoading ? <><span className="spinner" /> 검토 목록 준비 중…</> : <><FluentIcon glyph="\uE8FD" /> 검토 필요 목록</>}
               </button>
+              {onReviewAi && <button className="mini-command" type="button" aria-pressed={showAi}
+                onClick={() => setShowAi(value => !value)}>{showAi ? "AI 분류 닫기" : "AI 분류"}</button>}
             </div>
           ) : null}
+          {showAi && onReviewAi ? <OverlapAiPanel view={aiView} setView={setAiView} onReview={onReviewAi}
+            applyingReviews={applyingReviews} failedReviews={failedReviews}
+            omitted={omitted} setOmitted={setOmitted} onSequence={onStartAutomationSequence}
+            sequenceBusy={automationSequenceLoading || automationHistoryPendingReviewIds.size > 0} /> : <>
+          {containment}
           <p className="activity-history-note" title="탐색·목록 제외만 해제하며 격리된 실제 파일은 복원하지 않습니다.">
             목록 복원 시 격리 파일은 복원되지 않습니다.
           </p>
@@ -443,6 +463,7 @@ export function ActivityDrawer({
             }
             const { item, live } = row;
             const pending = automationHistoryPendingReviewIds.has(item.reviewId);
+            const mutationBusy = pending || Boolean(applyingReviews?.size);
             const acknowledged = Boolean(item.acknowledgedAt);
             return (
               <article key={item.reviewId} className={`activity-item automatic-overlap activity-history-item${item.reviewState === "pending" || item.reviewState === "stale" ? " warning" : " complete"}`}>
@@ -460,12 +481,12 @@ export function ActivityDrawer({
                       type="button"
                       className="mini-command"
                       title="탐색·목록 제외만 해제합니다. 격리된 실제 파일은 복원하지 않습니다."
-                      disabled={pending}
+                      disabled={mutationBusy}
                       onClick={() => onRestoreAutomationExclusions?.(item.reviewId, item.removedGalleryIds)}
                     >복원</button>
                   ) : null}
                   {requiresManualOverlapApproval(item) ? (
-                    <button type="button" className="mini-command" title="이 기록의 검토를 승인합니다. 남은 판본 판단은 그대로 유지됩니다." disabled={pending} onClick={() => onAcknowledgeAutomationHistory?.(item.reviewId)}>승인</button>
+                    <button type="button" className="mini-command" title="이 기록의 검토를 승인합니다. 남은 판본 판단은 그대로 유지됩니다." disabled={mutationBusy} onClick={() => onAcknowledgeAutomationHistory?.(item.reviewId)}>승인</button>
                   ) : null}
                 </div>
               </article>
@@ -494,6 +515,7 @@ export function ActivityDrawer({
               {automationHistoryLoading ? "불러오는 중" : "더 보기"}
             </button>
           ) : null}
+          </>}
         </div>
       ) : null}
       </div>

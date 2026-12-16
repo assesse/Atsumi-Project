@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { DownloadOverlapReview } from "../api/contracts";
 import { galleryId } from "../core/types";
 import { buildDownloadOverlapContainmentGroup } from "../state/downloadOverlapContainment";
-import { buildGroupAlignment, buildOverlapReviewGroup, overlapEvidenceKey, relationDisplayPairs, visibleGroupRelations, type GroupSupplement } from "./groupReview";
+import { withScenePairs, buildGroupAlignment, buildOverlapReviewGroup, overlapEvidenceKey, relationDisplayPairs, visibleGroupRelations, type GroupSupplement } from "./groupReview";
 const fixture = (): DownloadOverlapReview => ({
  reviewId:"r",entryId:"keeper",incoming:{entryId:"keeper",galleryId:galleryId(100),title:"Omnibus",artists:[],pageCount:12},
  revision:1,state:"pending",profileVersion:1,policyVersion:1,incomingFingerprint:"keeper-fp",createdAt:"",updatedAt:"",
@@ -14,6 +14,38 @@ const fixture = (): DownloadOverlapReview => ({
  dHashDistance:0,pHashDistance:0,detailHashDistance:0,edgeSimilarity:1,visualSimilarity:1,lowInformation:false}))}))
 });
 describe("group review evidence and alignment",()=>{
+ it("aligns reciprocal scenes only for the reviewed pair without changing merge evidence",()=>{
+  const review=fixture(), c=review.candidates[2]!;
+  const group=buildOverlapReviewGroup(review)!, edge=group.editions.find(e=>e.candidate.candidateId===c.candidateId)!;
+  const native=buildGroupAlignment(group.keeper,[edge]);
+  const focus={candidateId:c.candidateId,reviewId:review.reviewId,revision:review.revision,
+    a:c.existing.galleryId,b:review.incoming.galleryId,matched:3,aUnique:1,bUnique:9,ai:true,
+    category:"variant" as const,model:null,reason:"검열 차이",tokens:null,
+    pages:(["A","B"] as const).map(side=>({side,number:side==="A"?4:12,peer:side==="A"?12:4,
+      category:"variant" as const,confidence:99,reason:"검열 차이"}))};
+  const rows=withScenePairs(native,[edge],focus);
+  expect(rows).toHaveLength(12);
+  const scene=rows.find(r=>r.scene)!;
+  expect(scene.keeperPage).toBe(12);
+  expect(scene.keeperAi).toBe(true);
+  expect(scene.pages[edge.key]?.ai).toBe(true);
+  const personal = withScenePairs(native,[edge],{...focus,bUnique:1,originalCategory:"review"});
+  expect(personal.find(row=>row.scene)?.keeperAi).toBe(false);
+  c.aiPairs = [[4,12]];
+  const fromHistory = buildGroupAlignment(group.keeper,[edge]);
+  expect(fromHistory.find(r=>r.keeperPage===12)?.pages[edge.key]?.ai).toBe(true);
+  expect(fromHistory.find(r=>r.keeperPage===11)?.keeperAi).toBeFalsy();
+  expect(fromHistory.find(r=>r.keeperPage===12)?.pages[edge.key]?.pair).toBeUndefined();
+  expect(scene.pages[edge.key]?.page).toBe(4);
+  expect(scene.pages[edge.key]?.pair).toBeUndefined();
+  expect(native).toHaveLength(13);
+  expect(c.pagePairs).toHaveLength(3);
+  expect(withScenePairs(native,[edge],{...focus,revision:0})).toBe(native);
+  expect(withScenePairs(native,group.editions,focus)).toBe(native);
+  expect(withScenePairs(native,[edge],{...focus,pages:focus.pages.slice(0,1)})).toBe(native);
+  expect(withScenePairs(native,[edge],{...focus,pages:focus.pages.map(p=>({...p,confidence:82}))})).toBe(native);
+  expect(withScenePairs(native,[edge],{...focus,originalCategory:"review",category:"extra"})).toBe(native);
+ });
  it("includes complete, uncertain and completed direct edges without inferring peer-peer matches",()=>{
   const review=fixture();review.candidates[0]!.decision="existing_removed";
   const containment=buildDownloadOverlapContainmentGroup(review.incoming.galleryId,[review])!;

@@ -1,0 +1,90 @@
+.activity-history-toolbar .mini-command[aria-pressed="true"],
+.overlap-ai .mini-command[aria-pressed="true"] {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary-strong);
+}
+.overlap-ai {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  min-width: 0;
+  padding: 5px 1px;
+  font-size: var(--font-size-min);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.overlap-ai :is(.mini-command, .text-button, .primary-button) { min-height: 30px; padding: 4px 8px; font-size: inherit; }
+.overlap-ai .ai-filters, .overlap-ai .ai-limits { display: grid; gap: 6px; }
+.overlap-ai .ai-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.overlap-ai .ai-filters button { padding: 3px 7px; white-space: normal; }
+.overlap-ai .ai-settings, .overlap-ai .ai-progress {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-soft);
+}
+.overlap-ai .ai-progress { gap: 3px; background: var(--surface); }
+.overlap-ai progress { width: 100%; accent-color: var(--primary); }
+.overlap-ai .ai-limits { grid-template-columns: 1.15fr 1fr 1fr; }
+.overlap-ai .ai-cost > div { margin: 6px 0; padding: 6px 8px; border-radius: 5px; background: var(--surface); }
+.overlap-ai .ai-model, .overlap-ai .ai-limits label { display: grid; gap: 3px; min-width: 0; }
+.overlap-ai :is(input:not([type="checkbox"]), select) {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  height: 32px;
+  padding: 4px 6px;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.overlap-ai .ai-key, .overlap-ai .ai-check, .overlap-ai .ai-pair, .overlap-ai .ai-results-heading, .overlap-ai .ai-pages {
+  display: flex; align-items: center; gap: 7px;
+}
+.overlap-ai .ai-start:not(:disabled) { background: var(--primary); color: var(--on-primary, #19171b); border-color: var(--primary); }
+.overlap-ai .ai-key { margin: 6px 0; }
+.overlap-ai .ai-key button { flex: none; }
+
+.overlap-ai .ai-check { padding: 4px 0; cursor: pointer; }
+.overlap-ai .ai-check input { accent-color: var(--primary); }
+.overlap-ai .ai-pair button, .overlap-ai .ai-check span, .overlap-ai .ai-results-heading button { margin-left: auto; }
+.overlap-ai .ai-choices { max-height: 162px; overflow: auto; padding: 4px 8px; background: var(--surface); }
+.overlap-ai summary { color: var(--primary-strong); cursor: pointer; }
+.overlap-ai p { margin: 0; color: var(--muted); }
+.overlap-ai p[role="alert"], .overlap-ai [data-category="review"] { color: var(--warning); }
+.overlap-ai [data-category="exclusive"] { color: var(--primary-strong); }
+.overlap-ai [data-category="same"] { color: var(--success); }
+.overlap-ai article { display: grid; gap: 4px; padding: 8px 2px; border-top: 1px solid var(--line); }
+.overlap-ai .ai-pages { justify-content: center; gap: 16px; padding: 9px 0; }
+.overlap-ai-focus { display: block; font-size: var(--font-size-min); color: var(--primary-strong); overflow-wrap: anywhere; }
+
+.overlap-ai .ai-results-heading b { color: var(--primary-strong); margin-left: 4px; }
+.overlap-ai .ai-controls { display: grid; gap: 8px; padding-top: 8px; }
+.overlap-ai .ai-plan { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
+.overlap-ai .ai-plan details[open] { flex-basis: 100%; }
+.overlap-ai .ai-plan summary { font-weight: 600; }
+.overlap-ai .ai-pair { flex-wrap: wrap; gap: 4px 7px; }
+.overlap-ai .ai-pair strong[data-category] {
+  padding: 2px 6px; background: var(--surface-soft); border-radius: 4px;
+}
+.overlap-ai .ai-suggestion { font-weight: 600; color: var(--text); }
+.overlap-ai .ai-alignment {
+  display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr);
+  align-items: center; gap: 4px; color: var(--text); text-align: center;
+}
+.overlap-ai .ai-alignment > span:is(:first-child, :last-child) {
+  background: var(--surface-soft); border-radius: 5px; padding: 5px 2px;
+}
+.overlap-ai .ai-alignment > span:nth-child(2),
+.overlap-ai .ai-alignment b, .overlap-ai .ai-evidence summary { color: var(--muted); }
+.overlap-ai .ai-alignment b[data-gap="true"] { color: var(--primary-strong); }
+.overlap-ai .ai-evidence[open] { padding: 4px 6px; background: var(--surface-soft); }
+.overlap-ai .ai-evidence p { margin-top: 5px; color: var(--text); }
+.overlap-ai-focus b { margin-left: 8px; color: var(--text); }

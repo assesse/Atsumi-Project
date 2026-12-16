@@ -35,9 +35,10 @@ pub use download_pipeline::{
     DownloadPipelineError, DownloadPipelineErrorCode, DownloadPipelineRepository, DownloadPrepared,
     DownloadRootPicker, DownloadSourceImageFormat, DownloadSourcePage, DownloadSourcePort,
     ExistingPageVerification, QuarantineSaga, QuarantineSagaState, ReconcileIssue, ReconcileReport,
-    StoredPage,
+    ReviewedArtifact, StoredPage,
 };
 pub use download_supervisor::DownloadSupervisor;
+pub(crate) use download_supervisor::{manual_overlap_candidate_ids, recover_unordered_pairs};
 pub use download_tuning::{DownloadTuningProfile, DownloadTuningStore};
 pub use duplicate_supervisor::{DisabledDuplicateRelationProvider, DuplicateSupervisor};
 pub use error::{ApplicationError, RepositoryError};

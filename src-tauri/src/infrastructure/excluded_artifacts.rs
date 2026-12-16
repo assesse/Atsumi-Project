@@ -205,7 +205,7 @@ impl ExcludedArtifactService {
         for entry_id in candidates {
             let result = self
                 .begin(&entry_id)
-                .and_then(|record| self.finish(&record).map(|()| record.gallery_id));
+                .and_then(|record| self.finish_move(&record, true).map(|()| record.gallery_id));
             match result {
                 Ok(gallery_id) => {
                     report.moved += 1;
@@ -393,6 +393,10 @@ impl ExcludedArtifactService {
     }
 
     fn finish(&self, record: &Relocation) -> Result<(), ApplicationError> {
+        self.finish_move(record, false)
+    }
+
+    fn finish_move(&self, record: &Relocation, fresh_exclusion: bool) -> Result<(), ApplicationError> {
         let restoring = record.state == "pending_restore";
         let (from, to, complete_state) = if restoring {
             (&record.excluded, &record.original, "restored")
@@ -449,7 +453,11 @@ impl ExcludedArtifactService {
             self.write_backup(&root, record)?;
             self.reject_nested_artifacts(&record.entry_id, &source)?;
             self.verify_manifest(&root, from, &bundle, backup.manifest.is_some(), None)?;
-            self.verify_page_files(&root, from, &bundle, false)?;
+            // A new exclusion is an atomic directory rename. Recovery and
+            // restoration still validate the content of their source/destination.
+            if restoring || !fresh_exclusion {
+                self.verify_page_files(&root, from, &bundle, false)?;
+            }
             self.store.move_managed_directory(&root, from, to)?;
         }
         if let Some(mut expected) = self.expected_manifest(&bundle, backup.manifest.is_some())? {
