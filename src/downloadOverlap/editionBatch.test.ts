@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from 'vitest';
-import {executeEditionBatch,orderEditionBatch,type EditionBatchOperation} from './editionBatch';
+import {executeEditionBatch,orderEditionBatch,removalRecorded,watchRemoval,type EditionBatchOperation} from './editionBatch';
 import {overlapEvidenceKey} from './groupReview';
 import type {DownloadOverlapReview,DownloadOverlapDecisionRequest} from '../api/contracts';
 import {galleryId} from '../core/types';
@@ -18,6 +18,36 @@ describe('edition batch execution',()=>{
  it('rejects stale evidence anywhere in the batch before the first write',async()=>{const f=fixture(),r=f.getReview();f.setReview({...r,candidates:r.candidates.map((c,i)=>i===3?{...c,existingFingerprint:'changed'}:c)});const result=await executeEditionBatch(f.operations,f.ports);expect(result.completedKeys).toEqual([]);expect(f.ports.decide).not.toHaveBeenCalled();expect(result.failedKey).toBe('r:c3');});
  it('detects external evidence changes after a prior successful operation',async()=>{const f=fixture();f.ports.onDecision.mockImplementation(()=>{const r=f.getReview();f.setReview({...r,incomingFingerprint:'external-change'});});const result=await executeEditionBatch(f.operations,f.ports);expect(result.completedKeys).toEqual(['r:c0']);expect(f.ports.decide).toHaveBeenCalledTimes(1);});
  it('does not report success when the backend does not confirm the requested disposition',async()=>{const f=fixture();f.ports.decide.mockImplementation(async()=>({ok:true,data:{review:f.getReview(),resumed:false,cancelled:false}}));const r=await executeEditionBatch(f.operations,f.ports);expect(r.completedKeys).toEqual([]);expect(r.failure).toContain('결과');});
+ it('reports committed removals only with proof for this entry and a newer revision',()=>{
+   const f = fixture(), item = f.operations[0]!, review = f.getReview();
+   const stored = { ...review, revision:8, candidates:review.candidates.map(c=>({...c,decision:'existing_removed' as const})) };
+   expect(removalRecorded(item,7,stored)).toBe(true);
+   expect(removalRecorded(item,8,stored)).toBe(false);
+   expect(removalRecorded(item,7,{...stored,entryId:'other'})).toBe(false);
+   const removal:EditionBatchOperation = {...item,kind:'decision',request:{...item.request,action:'remove_incoming'}};
+   const cancelled = {...review,revision:8,state:'cancelled' as const};
+   expect(removalRecorded(removal,7,cancelled)).toBe(false);
+   expect(removalRecorded(removal,7,{...cancelled,decisions:[{action:'remove_incoming',actor:'human',createdAt:'now'}]})).toBe(true);
+ });
+ it('ignores a late snapshot after the corresponding write has returned', async () => {
+   vi.useFakeTimers();
+   try {
+     const f=fixture(), item=f.operations[0]!, review=f.getReview(), saved=vi.fn();
+     let finish!:()=>void;
+     const snapshot = new Promise<void>(resolve=>{finish=resolve;});
+     const read = vi.fn(async () => {await snapshot;return {ok:true as const,data:{...review,revision:8,
+       candidates:review.candidates.map(c=>({...c,decision:'existing_removed' as const}))}};});
+     const stop = watchRemoval(item,7,read,saved);
+     await vi.advanceTimersByTimeAsync(3100);
+     expect(read).toHaveBeenCalledOnce();
+     stop();finish();
+     await vi.advanceTimersByTimeAsync(12000);
+     expect(read).toHaveBeenCalledOnce();expect(saved).not.toHaveBeenCalled();
+     const second=watchRemoval(item,7,read,saved);
+     await vi.advanceTimersByTimeAsync(24000);second();
+     expect(saved).toHaveBeenCalledOnce();expect(read).toHaveBeenCalledTimes(2);
+   } finally {vi.useRealTimers();}
+ });
  it('orders a page-changing merge last and blocks conflicting rewrites before mutation',()=>{const f=fixture(),first=f.operations[0]!;const merge:EditionBatchOperation={...first,kind:'merge',request:{reviewId:'r',candidateId:'c0',expectedRevision:7,sourceSide:'existing',sourcePages:[1],selectedPages:{incoming:[],existing:[1]},excludeSource:true}};expect(orderEditionBatch([merge,f.operations[1]!]).map(x=>x.kind)).toEqual(['decision','merge']);expect(()=>orderEditionBatch([merge,{...merge,key:'second'}])).toThrow('한 판본씩');});
  it('yields to UI work between completed decisions',async()=>{const f=fixture();let painted=false;f.ports.onDecision.mockImplementationOnce(()=>{setTimeout(()=>{painted=true;},0);});f.ports.onDecision.mockImplementation(()=>{expect(painted).toBe(true);});await executeEditionBatch(f.operations,f.ports);expect(painted).toBe(true);});
 });

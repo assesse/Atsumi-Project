@@ -1,17 +1,21 @@
 import type { ApiResult, DownloadOverlapDecisionRequest, DownloadOverlapDecisionResult, DownloadOverlapMergeRequest, DownloadOverlapMergeResult, DownloadOverlapReview } from '../api/contracts';
 import { overlapEvidenceKey } from './groupReview';
+import { buildDownloadOverlapContainmentGroup } from '../state/downloadOverlapContainment';
+import type { GalleryId } from '../core/types';
 
 export type EditionBatchOperation = {
   key: string; evidence: string; galleryId: number;
   incomingEntryId: string; existingEntryId: string;
+  containmentKeeper?: GalleryId;
 } & ({ kind: 'decision'; request: DownloadOverlapDecisionRequest } | { kind: 'merge'; request: DownloadOverlapMergeRequest });
-export type EditionBatchProgress = { completedKeys: string[]; total: number; failedKey?: string; failure?: string };
+export type EditionBatchProgress = { completedKeys: string[]; total: number; failedKey?: string; failure?: string; decisionSaved?: boolean };
 export type EditionBatchHandler = (operations: EditionBatchOperation[], onProgress: (progress: EditionBatchProgress) => void) => Promise<EditionBatchProgress>;
 
 type Ports = {
   load: (id: string) => Promise<ApiResult<DownloadOverlapReview>>;
   decide: (request: DownloadOverlapDecisionRequest) => Promise<ApiResult<DownloadOverlapDecisionResult>>;
   merge: (request: DownloadOverlapMergeRequest) => Promise<ApiResult<DownloadOverlapMergeResult>>;
+  onApplying?: (operation: EditionBatchOperation, review: DownloadOverlapReview) => void;
   onDecision: (operation: EditionBatchOperation, result: DownloadOverlapDecisionResult) => void;
   onMerge: (operation: EditionBatchOperation, result: DownloadOverlapMergeResult) => void;
   onReview?: (review: DownloadOverlapReview) => void;
@@ -43,6 +47,40 @@ function validateFresh(item: EditionBatchOperation, review: DownloadOverlapRevie
   const candidate = review.candidates.find(candidate => candidate.candidateId === item.request.candidateId);
   if (!candidate || review.state !== 'pending' || candidate.decision !== undefined || overlapEvidenceKey(review,candidate) !== item.evidence)
     throw Error('판본 또는 페이지 근거가 변경되었습니다. 최신 내용을 다시 확인해 주세요.');
+  if (item.containmentKeeper !== undefined) {
+    const edge = buildDownloadOverlapContainmentGroup(item.containmentKeeper, [review])?.items.find(x => x.key === item.key);
+    if (item.kind !== 'decision' || !edge || edge.action !== item.request.action || edge.excluded.galleryId !== item.galleryId)
+      throw Error('포함관계 또는 처리 상태가 변경되었습니다. 최신 목록에서 다시 확인해 주세요.');
+  }
+}
+
+// A removal can be committed well before the native folder checks finish.
+// Reading the snapshot never releases the write queue or retries a mutation.
+export function removalRecorded(item: EditionBatchOperation, revision: number, snapshot: DownloadOverlapReview) {
+  if (item.kind !== 'decision' || item.request.reviewId !== snapshot.reviewId || snapshot.revision <= revision
+    || item.incomingEntryId !== snapshot.entryId) return false;
+  if (item.request.action === 'remove_incoming') return snapshot.state === 'cancelled'
+    && Boolean(snapshot.decisions?.some(d => d.action === 'remove_incoming' && d.actor === 'human'
+      && (!d.candidateId || d.candidateId === item.request.candidateId)));
+  return item.request.action === 'remove_existing_continue' && snapshot.candidates.some(c =>
+    c.candidateId === item.request.candidateId && c.existing.entryId === item.existingEntryId && c.decision === 'existing_removed');
+}
+
+/** Display-only probe. A slow native move still owns the queue until the
+ * original request returns, including when a newer snapshot is visible. */
+export function watchRemoval(item: EditionBatchOperation, revision: number,
+  read: (id: string) => Promise<ApiResult<DownloadOverlapReview>>, saved: () => void) {
+  if (item.kind !== 'decision' || !['remove_incoming', 'remove_existing_continue'].includes(item.request.action))
+    return () => {};
+  let stopped = false;
+  const check = async () => {
+    const snapshot = await read(item.request.reviewId).catch(() => null);
+    if (stopped) return;
+    if (snapshot?.ok && removalRecorded(item, revision, snapshot.data)) saved();
+    else timer = window.setTimeout(check, 10000);
+  };
+  let timer = window.setTimeout(check, 3000);
+  return () => { stopped = true; window.clearTimeout(timer); };
 }
 
 /** Every native action remains revision/fingerprint checked and independently durable.
@@ -64,8 +102,17 @@ export async function executeEditionBatch(operations: readonly EditionBatchOpera
       const loaded = await ports.load(item.request.reviewId);
       if (!loaded.ok) throw Error(loaded.error.message);
       ports.onReview?.(loaded.data); validateFresh(item,loaded.data);
+      ports.onApplying?.(item, loaded.data);
       if (item.kind === 'decision') {
-        const result = await ports.decide({...item.request,expectedRevision:loaded.data.revision,actor:'human'});
+        const audit = item.containmentKeeper === undefined ? {} : {
+          reasonCode: 'manual_containment_batch_v1', ruleVersion: 1,
+          featureSnapshotJson: JSON.stringify({
+            rule: 'manual_containment_batch_v1', ruleVersion: 1, reviewId: loaded.data.reviewId,
+            reviewRevision: loaded.data.revision, candidateId: item.request.candidateId,
+            keeperGalleryId: item.containmentKeeper, excludedGalleryId: item.galleryId,
+          }),
+        };
+        const result = await ports.decide({...item.request,...audit,expectedRevision:loaded.data.revision,actor:'human'});
         if (!result.ok) throw Error(result.error.message);
         const candidate = result.data.review.candidates.find(candidate => candidate.candidateId === item.request.candidateId);
         const confirmed = item.request.action === 'remove_incoming' ? result.data.cancelled && result.data.review.state === 'cancelled'
@@ -85,7 +132,8 @@ export async function executeEditionBatch(operations: readonly EditionBatchOpera
     }
   } catch (error) {
     progress.failedKey = current?.key;
-    progress.failure = (current ? '#'+current.galleryId+' · ' : '') + (error instanceof Error ? error.message : '처리 결과를 확인하지 못했습니다.');
+    const target = current ? '#' + current.galleryId + (current.containmentKeeper ? ' 처리 실패 · ' : ' · ') : '';
+    progress.failure = target + (error instanceof Error ? error.message : '처리 결과를 확인하지 못했습니다.');
   }
   ports.onProgress?.({...progress,completedKeys:[...progress.completedKeys]});
   return progress;

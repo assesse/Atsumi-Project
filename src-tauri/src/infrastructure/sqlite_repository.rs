@@ -3436,93 +3436,9 @@ impl DownloadPipelineRepository for SqliteRepository {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sqlite_error)?;
-        let target = read_pipeline_target(&transaction, descriptor)?;
-        if target.state != JobState::Verifying {
-            return Err(invalid_pipeline_state(&target, "complete the artifact"));
-        }
-        let expected = transaction
-            .query_row(
-                "SELECT expected_page_count FROM download_artifacts WHERE entry_id = ?1",
-                [&descriptor.entry_id],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(map_sqlite_error)?;
-        let verified = transaction
-            .query_row(
-                r#"
-                    SELECT COUNT(*)
-                    FROM download_pages
-                    WHERE entry_id = ?1 AND state = 'present' AND excluded = 0
-                      AND byte_length IS NOT NULL AND sha256 IS NOT NULL
-                      AND storage_format = 'webp' AND source_revision IS NOT NULL
-                      AND verified_at IS NOT NULL
-                "#,
-                [&descriptor.entry_id],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(map_sqlite_error)?;
-        if expected != verified
-            || stored_u32(expected, "expected artifact page count")? != manifest.expected_page_count
-            || manifest.pages.len() != manifest.expected_page_count as usize
-        {
-            return Err(RepositoryError::Other(
-                "artifact cannot complete before every source page is verified".into(),
-            ));
-        }
-        let artifact_changed = transaction
-            .execute(
-                r#"
-                    UPDATE download_artifacts
-                    SET revision = revision + 1,
-                        state = 'complete',
-                        manifest_relative_path = ?1,
-                        manifest_schema_version = ?2,
-                        writer_version = ?3,
-                        hash_profile_version = ?4,
-                        completed_at = ?5
-                    WHERE entry_id = ?6 AND state = 'incomplete'
-                "#,
-                params![
-                    manifest_relative_path.as_str(),
-                    i64::from(manifest.schema_version),
-                    manifest.writer_version,
-                    i64::from(manifest.hash_profile_version),
-                    manifest.completed_at,
-                    descriptor.entry_id,
-                ],
-            )
-            .map_err(map_sqlite_error)?;
-        if artifact_changed != 1 {
-            return Err(RepositoryError::Other(
-                "artifact changed concurrently while completing".into(),
-            ));
-        }
-        let projection = transition_pipeline_target(
-            &transaction,
-            target,
-            JobState::Completed,
-            Some(stored_u64(verified, "verified page count")?),
-            Some(stored_u64(expected, "expected page count")?),
-            None,
-            None,
-            "Download completed and artifact integrity was verified",
+        let projection = complete_pipeline_artifact(
+            &transaction, descriptor, manifest, manifest_relative_path, JobState::Verifying,
         )?;
-        transaction
-            .execute(
-                r#"
-                    UPDATE download_attempts
-                    SET finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-                        outcome_state = 'completed',
-                        error_code = NULL,
-                        error_message = NULL
-                    WHERE job_id = ?1 AND attempt = ?2
-                "#,
-                params![
-                    descriptor.job_id,
-                    to_sql_integer(descriptor.worker_attempt, "download attempt")?,
-                ],
-            )
-            .map_err(map_sqlite_error)?;
         transaction.commit().map_err(map_sqlite_error)?;
         Ok(projection)
     }
@@ -4769,6 +4685,7 @@ impl DownloadOverlapRepository for SqliteRepository {
         request: &DownloadOverlapDecisionRequest,
         verified_incoming_fingerprint: &str,
         verified_existing_fingerprints: &[(String, String)],
+        completion: Option<crate::application::ReviewedArtifact<'_>>,
     ) -> Result<DownloadOverlapDecisionApplyOutcome, RepositoryError> {
         let requires_preservation_witness = request.actor
             == DownloadOverlapDecisionActor::Automation
@@ -4879,7 +4796,7 @@ impl DownloadOverlapRepository for SqliteRepository {
             let decision_id = format!("overlap-decision-{}", Uuid::new_v4());
             let mut projection = None;
             let mut removed_existing_projection = None;
-            let mut resume = None;
+            let resume = None;
             let mut resumed = false;
             let mut cancelled = false;
 
@@ -5113,10 +5030,12 @@ impl DownloadOverlapRepository for SqliteRepository {
                     .map_err(map_sqlite_error)?;
                 if remaining == 0 {
                     finish_overlap_review(&transaction, &request.review_id, "resolved")?;
-                    let (next_projection, next_descriptor) =
-                        requeue_overlap_target(&transaction, &entry_id)?;
-                    projection = Some(next_projection);
-                    resume = Some(next_descriptor);
+                    let completed = completion.ok_or_else(|| {
+                        RepositoryError::Other("missing reviewed artifact".into())
+                    })?;
+                    projection = Some(complete_reviewed_artifact(
+                        &transaction, &entry_id, &request.review_id, completed,
+                    )?);
                     resumed = true;
                 } else {
                     bump_pending_overlap_review(&transaction, &request.review_id)?;
@@ -5184,10 +5103,11 @@ impl DownloadOverlapRepository for SqliteRepository {
         )))
     }
 
-    fn overlap_review_requeue_stale(
+    fn overlap_review_finish(
         &self,
         review_id: &str,
         expected_revision: u64,
+        completion: Option<crate::application::ReviewedArtifact<'_>>,
     ) -> Result<DownloadOverlapDecisionApplyOutcome, RepositoryError> {
         let (projection, resume) = {
             let mut connection = self.connection()?;
@@ -5214,8 +5134,19 @@ impl DownloadOverlapRepository for SqliteRepository {
             if state != "pending" {
                 return Ok(DownloadOverlapDecisionApplyOutcome::InvalidCandidate);
             }
-            finish_overlap_review(&transaction, review_id, "stale")?;
-            let (projection, resume) = requeue_overlap_target(&transaction, &entry_id)?;
+            let (projection, resume) = if let Some(completed) = completion {
+                let pending: bool = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM download_overlap_candidates WHERE review_id=?1 AND decision IS NULL)",
+                    [review_id], |row| row.get(0),
+                ).map_err(map_sqlite_error)?;
+                if pending { return Ok(DownloadOverlapDecisionApplyOutcome::InvalidCandidate); }
+                finish_overlap_review(&transaction, review_id, "resolved")?;
+                (complete_reviewed_artifact(&transaction, &entry_id, review_id, completed)?, None)
+            } else {
+                finish_overlap_review(&transaction, review_id, "stale")?;
+                let (projection, descriptor) = requeue_overlap_target(&transaction, &entry_id)?;
+                (projection, Some(descriptor))
+            };
             transaction.commit().map_err(map_sqlite_error)?;
             (projection, resume)
         };
@@ -5231,7 +5162,7 @@ impl DownloadOverlapRepository for SqliteRepository {
                 },
                 projection: Some(projection),
                 removed_existing_projection: None,
-                resume: Some(resume),
+                resume,
             },
         )))
     }
@@ -6865,6 +6796,135 @@ impl StoredPipelineTarget {
     }
 }
 
+// Keep a reviewed album visible to other downloads through one atomic
+// review_required -> completed transition, using the original attempt.
+fn complete_reviewed_artifact(
+    transaction: &Transaction<'_>,
+    entry_id: &str,
+    review_id: &str,
+    completed: crate::application::ReviewedArtifact<'_>,
+) -> Result<DownloadJobProjection, RepositoryError> {
+    let entry = DownloadEntryId::new(entry_id.to_owned()).map_err(domain_corruption)?;
+    let target = read_download_target(transaction, &entry)?
+        .ok_or_else(|| RepositoryError::Other("overlap target disappeared".into()))?;
+    if target.state != JobState::ReviewRequired
+        || target.review_id.as_deref() != Some(review_id)
+        || target.gallery_id != completed.manifest.gallery.gallery_id
+    {
+        return Err(RepositoryError::Other("review target changed before completion".into()));
+    }
+    let descriptor = DownloadJobDescriptor {
+        job_id: target.job_id,
+        entry_id: target.entry_id.to_string(),
+        gallery_id: GalleryId::new(target.gallery_id).map_err(domain_corruption)?,
+        worker_attempt: stored_u64(target.attempt, "download attempt")?,
+    };
+    let projection = complete_pipeline_artifact(
+        transaction, &descriptor, &completed.manifest, &completed.layout.manifest_relative_path,
+        JobState::ReviewRequired,
+    )?;
+    completed.store.write_manifest(&completed.layout, &completed.manifest)
+        .map_err(|error| RepositoryError::Other(error.to_string()))?;
+    Ok(projection)
+}
+
+fn complete_pipeline_artifact(
+    transaction: &Transaction<'_>,
+    descriptor: &DownloadJobDescriptor,
+    manifest: &ArtifactManifest,
+    manifest_relative_path: &ArtifactRelativePath,
+    expected_state: JobState,
+) -> Result<DownloadJobProjection, RepositoryError> {
+    let target = read_pipeline_target(transaction, descriptor)?;
+    if target.state != expected_state {
+        return Err(invalid_pipeline_state(&target, "complete the artifact"));
+    }
+    let expected = transaction
+        .query_row(
+            "SELECT expected_page_count FROM download_artifacts WHERE entry_id = ?1",
+            [&descriptor.entry_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(map_sqlite_error)?;
+    let verified = transaction
+        .query_row(
+            r#"
+                SELECT COUNT(*)
+                FROM download_pages
+                WHERE entry_id = ?1 AND state = 'present' AND excluded = 0
+                  AND byte_length IS NOT NULL AND sha256 IS NOT NULL
+                  AND storage_format = 'webp' AND source_revision IS NOT NULL
+                  AND verified_at IS NOT NULL
+            "#,
+            [&descriptor.entry_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(map_sqlite_error)?;
+    if expected != verified
+        || stored_u32(expected, "expected artifact page count")? != manifest.expected_page_count
+        || manifest.pages.len() != manifest.expected_page_count as usize
+    {
+        return Err(RepositoryError::Other(
+            "artifact cannot complete before every source page is verified".into(),
+        ));
+    }
+    let artifact_changed = transaction
+        .execute(
+            r#"
+                UPDATE download_artifacts
+                SET revision = revision + 1,
+                    state = 'complete',
+                    manifest_relative_path = ?1,
+                    manifest_schema_version = ?2,
+                    writer_version = ?3,
+                    hash_profile_version = ?4,
+                    completed_at = ?5
+                WHERE entry_id = ?6 AND state = 'incomplete'
+            "#,
+            params![
+                manifest_relative_path.as_str(),
+                i64::from(manifest.schema_version),
+                manifest.writer_version,
+                i64::from(manifest.hash_profile_version),
+                manifest.completed_at,
+                descriptor.entry_id,
+            ],
+        )
+        .map_err(map_sqlite_error)?;
+    if artifact_changed != 1 {
+        return Err(RepositoryError::Other(
+            "artifact changed concurrently while completing".into(),
+        ));
+    }
+    let projection = transition_pipeline_target(
+        transaction,
+        target,
+        JobState::Completed,
+        Some(stored_u64(verified, "verified page count")?),
+        Some(stored_u64(expected, "expected page count")?),
+        None,
+        None,
+        "Download completed and artifact integrity was verified",
+    )?;
+    transaction
+        .execute(
+            r#"
+                UPDATE download_attempts
+                SET finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                    outcome_state = 'completed',
+                    error_code = NULL,
+                    error_message = NULL
+                WHERE job_id = ?1 AND attempt = ?2
+            "#,
+            params![
+                descriptor.job_id,
+                to_sql_integer(descriptor.worker_attempt, "download attempt")?,
+            ],
+        )
+        .map_err(map_sqlite_error)?;
+    Ok(projection)
+}
+
 fn read_pipeline_target(
     transaction: &Transaction<'_>,
     descriptor: &DownloadJobDescriptor,
@@ -8305,7 +8365,7 @@ fn read_download_overlap_automation_history_item(
         .transpose()
 }
 
-fn read_download_overlap_review(
+pub(super) fn read_download_overlap_review(
     connection: &Connection,
     review_id: &str,
 ) -> Result<Option<DownloadOverlapReview>, RepositoryError> {
@@ -8315,7 +8375,7 @@ fn read_download_overlap_review(
                 SELECT r.review_id, r.entry_id, r.incoming_gallery_id,
                        r.revision, r.state, r.profile_version, r.policy_version,
                        r.incoming_fingerprint, r.created_at, r.updated_at, r.resolved_at,
-                       gallery.title, artifact.expected_page_count
+                       gallery.title, artifact.expected_page_count, gallery.language
                 FROM download_overlap_reviews r
                 JOIN galleries gallery ON gallery.gallery_id = r.incoming_gallery_id
                 JOIN download_artifacts artifact
@@ -8339,6 +8399,7 @@ fn read_download_overlap_review(
                     row.get::<_, Option<String>>(10)?,
                     row.get::<_, String>(11)?,
                     row.get::<_, i64>(12)?,
+                    row.get::<_, Option<String>>(13)?,
                 ))
             },
         )
@@ -8358,6 +8419,7 @@ fn read_download_overlap_review(
         resolved_at,
         incoming_title,
         incoming_page_count,
+        incoming_language,
     )) = stored
     else {
         return Ok(None);
@@ -8367,6 +8429,7 @@ fn read_download_overlap_review(
         entry_id: entry_id.clone(),
         gallery_id: incoming_gallery_id,
         title: incoming_title,
+        language: incoming_language.as_deref().map(parse_language).transpose()?,
         artists: read_owned_gallery_artists(connection, incoming_gallery_id)?,
         page_count: stored_u32(incoming_page_count, "overlap incoming page count")?,
     };
@@ -8381,7 +8444,7 @@ fn read_download_overlap_review(
                        candidate.incoming_coverage, candidate.existing_unique_pages,
                        candidate.incoming_unique_pages, candidate.longest_aligned_run,
                        candidate.rank, candidate.decision,
-                       gallery.title, artifact.expected_page_count
+                       gallery.title, artifact.expected_page_count, gallery.language
                 FROM download_overlap_candidates candidate
                 JOIN galleries gallery
                   ON gallery.gallery_id = candidate.existing_gallery_id
@@ -8414,6 +8477,7 @@ fn read_download_overlap_review(
                 row.get::<_, Option<String>>(15)?,
                 row.get::<_, String>(16)?,
                 row.get::<_, i64>(17)?,
+                row.get::<_, Option<String>>(18)?,
             ))
         })
         .map_err(map_sqlite_error)?;
@@ -8462,11 +8526,14 @@ fn read_download_overlap_review(
             page_pairs.push(pair);
         }
         candidates.push(DownloadOverlapCandidate {
+            ai_pairs: Vec::new(),
+            trusted_match: false,
             candidate_id: candidate.0,
             existing: DownloadOverlapGalleryRef {
                 entry_id: candidate.1,
                 gallery_id: existing_gallery_id,
                 title: candidate.16,
+                language: candidate.18.as_deref().map(parse_language).transpose()?,
                 artists: read_owned_gallery_artists(connection, existing_gallery_id)?,
                 page_count: stored_u32(candidate.17, "overlap existing page count")?,
             },
@@ -8513,7 +8580,7 @@ fn read_download_overlap_review(
         }
     }
     let decisions = read_download_overlap_decision_audits(connection, &review_id)?;
-    Ok(Some(DownloadOverlapReview {
+    let mut review = DownloadOverlapReview {
         review_id,
         entry_id,
         incoming,
@@ -8531,7 +8598,31 @@ fn read_download_overlap_review(
         created_at,
         updated_at,
         resolved_at,
-    }))
+    };
+    super::overlap_ai::enrich(connection, &mut review);
+    Ok(Some(review))
+}
+
+/// Fetch just the unpaired cached hashes against the current page rows in
+/// one read transaction. No decoder, filesystem or per-page connection.
+pub(super) fn unmatched_overlap_hashes(
+    db: &Connection, entry: &str, gallery: i64, profile: u32, count: u32,
+    used: &std::collections::HashSet<u32>,
+) -> Option<Vec<DuplicatePageHash>> {
+    let mut statement = db.prepare_cached(
+        "SELECT h.entry_id,h.gallery_id,h.source_page_number,h.profile_version,
+                h.artifact_sha256,h.coarse_d_hash_hex,h.detail_d_hash_hex,h.p_hash_hex,
+                h.mean_luma,h.std_dev,h.non_uniform_ratio,h.edge_density,h.width,h.height,h.low_information
+         FROM duplicate_page_hashes h JOIN download_pages p
+           ON p.entry_id=h.entry_id AND p.source_page_number=h.source_page_number
+          AND p.sha256=h.artifact_sha256 AND p.state='present' AND p.excluded=0
+         WHERE h.entry_id=?1 AND h.gallery_id=?2 AND h.profile_version=?3
+           AND h.source_page_number=?4"
+    ).ok()?;
+    (1..=count).filter(|number| !used.contains(number)).map(|number| {
+        statement.query_row(params![entry,gallery,profile,number],stored_duplicate_page_hash)
+            .ok()?.try_into_domain().ok()
+    }).collect()
 }
 
 fn read_download_overlap_decision_audits(
@@ -10767,6 +10858,7 @@ mod download_repository_tests {
                 },
                 &incoming_fingerprint,
                 &verified_existing,
+                None,
             )
             .expect("apply selected existing removal");
         let DownloadOverlapDecisionApplyOutcome::Applied(applied) = outcome else {
@@ -11909,6 +12001,7 @@ mod duplicate_repository_tests {
                 },
                 &incoming_fingerprint,
                 &[(candidate_id, existing_fingerprint.clone())],
+                None,
             ).unwrap_or_else(|error| panic!("automatic decision {} should succeed: {error}", index + 1));
             let DownloadOverlapDecisionApplyOutcome::Applied(applied) = outcome else {
                 panic!("automatic decision {} should apply", index + 1);

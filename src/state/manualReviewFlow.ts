@@ -23,21 +23,28 @@ export function settleManualReviewSession(session: ManualReviewSession, complete
 export class SerializedReviewWork {
   private tail: Promise<unknown> = Promise.resolve();
   private pending = new Set<string>();
+  private entries = new Set<string>();
   private jobs = 0;
   onChange?: (ids: ReadonlySet<string>, jobs: number) => void;
 
   get size() { return this.jobs; }
   get ids(): ReadonlySet<string> { return new Set(this.pending); }
 
-  enqueue<T>(ids: readonly string[], run: () => Promise<T>): Promise<T> {
+  conflicts(ids: readonly string[], entries: readonly string[]) {
+    return ids.some(id => this.pending.has(id)) || entries.some(id => this.entries.has(id));
+  }
+
+  enqueue<T>(ids: readonly string[], run: () => Promise<T>, entries: readonly string[] = []): Promise<T> {
     const unique = [...new Set(ids)];
-    if (unique.some(id => this.pending.has(id))) return Promise.reject(Error("이미 적용 중인 판본입니다."));
+    if (this.conflicts(unique, entries)) return Promise.reject(Error("이미 적용 중인 판본입니다."));
     for (const id of unique) this.pending.add(id);
+    for (const entry of entries) this.entries.add(entry);
     this.jobs++;
     this.onChange?.(this.ids, this.jobs);
 
     const result = this.tail.then(run).finally(() => {
       for (const id of unique) this.pending.delete(id);
+      for (const entry of entries) this.entries.delete(entry);
       this.jobs--;
       this.onChange?.(this.ids, this.jobs);
     });

@@ -509,6 +509,14 @@ pub trait DownloadPipelineRepository: Send + Sync {
     fn pipeline_pending_quarantine_sagas(&self) -> Result<Vec<QuarantineSaga>, RepositoryError>;
 }
 
+/// A paused download already passed page verification. Only its manifest
+/// is left to publish when the last decision commits.
+pub struct ReviewedArtifact<'a> {
+    pub store: &'a dyn ArtifactStore,
+    pub layout: ArtifactLayout,
+    pub manifest: ArtifactManifest,
+}
+
 pub trait DownloadOverlapRepository: DownloadPipelineRepository {
     fn overlap_candidate_identities(
         &self,
@@ -574,12 +582,14 @@ pub trait DownloadOverlapRepository: DownloadPipelineRepository {
         request: &DownloadOverlapDecisionRequest,
         verified_incoming_fingerprint: &str,
         verified_existing_fingerprints: &[(String, String)],
+        completion: Option<crate::application::ReviewedArtifact<'_>>,
     ) -> Result<DownloadOverlapDecisionApplyOutcome, RepositoryError>;
 
-    fn overlap_review_requeue_stale(
+    fn overlap_review_finish(
         &self,
         review_id: &str,
         expected_revision: u64,
+        completion: Option<crate::application::ReviewedArtifact<'_>>,
     ) -> Result<DownloadOverlapDecisionApplyOutcome, RepositoryError>;
 }
 

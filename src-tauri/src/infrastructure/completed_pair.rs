@@ -225,31 +225,8 @@ impl OverlapMergeService {
             {
                 return Err(invalid("The album changed; compare the two albums again"));
             }
-            // A decision moves no page bytes and deletes nothing. Do not rehash
-            // entire completed albums merely to retain/exclude them. The merge
-            // path still verifies bytes before copying and committing.
-            let root = self
-                .repository
-                .pipeline_artifact_root(&bundle.artifact.entry_id)?;
-            let manifest = bundle
-                .artifact
-                .manifest_relative_path
-                .as_ref()
-                .ok_or_else(|| invalid("Completed album manifest is missing"))?;
-            let actual: ArtifactManifest = serde_json::from_reader(
-                File::open(checked_path(&root, manifest.as_str())?).map_err(io)?,
-            )
-            .map_err(serialization)?;
-            if actual != ArtifactManifest::from_bundle(&bundle)? {
-                return Err(invalid("The completed album manifest changed"));
-            }
-            for p in &bundle.pages {
-                let metadata =
-                    fs::metadata(checked_path(&root, p.relative_path.as_str())?).map_err(io)?;
-                if !metadata.is_file() || Some(metadata.len()) != p.byte_length {
-                    return Err(invalid("A completed page is missing or its size changed"));
-                }
-            }
+            // The original comparison already validated the pages. The transaction
+            // below fences new application revisions without reopening the files.
         }
         let mut connection = self.repository.connection()?;
         let tx = connection

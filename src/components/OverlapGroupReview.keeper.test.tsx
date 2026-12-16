@@ -16,7 +16,7 @@ async function mount() {
   let draft: GroupReviewDraft | undefined;
   const render = async () => act(async () => root.render(<OverlapGroupReview group={buildOverlapReviewGroup(fixture.review, undefined, fixture.reviews)!}
     disabled={false} loading={false} onDraftChange={d => { draft = d; }} onClearPreview={vi.fn()} onDecision={vi.fn()} onMerge={vi.fn()}
-    onApplyEditions={apply} renderCover={() => null} renderPage={p => p.page && p.visible ? <button aria-label={p.label + ' page ' + p.page}
+    onApplyEditions={apply} renderCover={() => null} renderPage={p => p.page ? <button aria-label={p.label + ' page ' + p.page}
       data-selected={p.selection?.pages[p.side].includes(p.page)} onClick={e => { if (e.ctrlKey || e.shiftKey) p.onToggle(p.side, p.page!, p.pair, e.shiftKey); }}>{p.page}</button> : null} />));
   await render(); cleanups.push(async () => { await act(async () => root.unmount()); container.remove(); });
   const click = async (el: HTMLElement) => act(async () => el.click());

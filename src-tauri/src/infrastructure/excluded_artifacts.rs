@@ -205,7 +205,7 @@ impl ExcludedArtifactService {
         for entry_id in candidates {
             let result = self
                 .begin(&entry_id)
-                .and_then(|record| self.finish(&record).map(|()| record.gallery_id));
+                .and_then(|record| self.finish_move(&record, true).map(|()| record.gallery_id));
             match result {
                 Ok(gallery_id) => {
                     report.moved += 1;
@@ -393,6 +393,10 @@ impl ExcludedArtifactService {
     }
 
     fn finish(&self, record: &Relocation) -> Result<(), ApplicationError> {
+        self.finish_move(record, false)
+    }
+
+    fn finish_move(&self, record: &Relocation, fresh_exclusion: bool) -> Result<(), ApplicationError> {
         let restoring = record.state == "pending_restore";
         let (from, to, complete_state) = if restoring {
             (&record.excluded, &record.original, "restored")
@@ -449,7 +453,11 @@ impl ExcludedArtifactService {
             self.write_backup(&root, record)?;
             self.reject_nested_artifacts(&record.entry_id, &source)?;
             self.verify_manifest(&root, from, &bundle, backup.manifest.is_some(), None)?;
-            self.verify_page_files(&root, from, &bundle, false)?;
+            // A new exclusion is an atomic directory rename. Recovery and
+            // restoration still validate the content of their source/destination.
+            if restoring || !fresh_exclusion {
+                self.verify_page_files(&root, from, &bundle, false)?;
+            }
             self.store.move_managed_directory(&root, from, to)?;
         }
         if let Some(mut expected) = self.expected_manifest(&bundle, backup.manifest.is_some())? {
@@ -668,13 +676,17 @@ impl ExcludedArtifactService {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(db_error)?;
+        // Each stored relative path was validated when the artifact was
+        // created. Resolve physical aliases once per distinct download root,
+        // never by opening every unrelated album on the disk. The source,
+        // destination and their ancestors still pass checked_path.
         let directory = path_key(directory);
+        let prefix = format!("{directory}/");
+        let mut roots = std::collections::HashMap::new();
         for row in rows {
             let (root, relative) = row.map_err(db_error)?;
-            let other = path_key(&resolve_existing_ancestor(
-                &PathBuf::from(root).join(relative),
-            )?);
-            if other == directory || other.starts_with(&(directory.clone() + "/")) {
+            let other = managed_directory_key(&mut roots, root, relative, resolve_existing_ancestor)?;
+            if other == directory || other.starts_with(&prefix) {
                 return Err(conflict(
                     "The album folder also contains another managed album",
                 ));
@@ -929,9 +941,25 @@ fn path_key(path: &Path) -> String {
         .to_lowercase()
 }
 
-// Resolve aliases before comparing other managed locations. A quarantined
-// artifact's original directory may be absent, so resolve its nearest existing
-// ancestor and append the missing tail without losing `..` semantics.
+fn managed_directory_key(
+    roots: &mut std::collections::HashMap<String, String>,
+    root: String,
+    relative: String,
+    resolve: impl FnOnce(&Path) -> Result<PathBuf, ApplicationError>,
+) -> Result<String, ApplicationError> {
+    use std::collections::hash_map::Entry;
+    let root_key = match roots.entry(root) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => {
+            let key = path_key(&resolve(Path::new(entry.key()))?);
+            entry.insert(key)
+        }
+    };
+    let relative = ArtifactRelativePath::new(relative)?;
+    Ok(format!("{root_key}/{}", relative.as_str().to_lowercase()))
+}
+
+// Resolve recorded root aliases, including a missing tail and '..' components.
 fn resolve_existing_ancestor(path: &Path) -> Result<PathBuf, ApplicationError> {
     if !path.is_absolute() {
         return Err(conflict(
@@ -1286,6 +1314,24 @@ mod tests {
         assert!(report.issues.is_empty());
         assert_eq!(fixture.artifact(&entry).2, "album-106");
         assert_eq!(fixture.artifact(&manual_entry).2, "album-109");
+    }
+
+    #[test]
+    fn directory_checks_resolve_only_distinct_roots_and_reject_escaping_paths() {
+        let temporary = tempfile::tempdir().unwrap();
+        let mut roots = std::collections::HashMap::new();
+        let mut physical_reads = 0;
+        let root = temporary.path().to_string_lossy().into_owned();
+        for id in 0..22_000 {
+            let base = if id % 2 == 0 { root.clone() } else { format!("{root}/sub") };
+            let key = managed_directory_key(&mut roots, base, format!("folder/album-{id}"), |p| {
+                physical_reads += 1;
+                resolve_existing_ancestor(p)
+            }).unwrap();
+            assert!(key.ends_with(&format!("/folder/album-{id}")));
+        }
+        assert_eq!(physical_reads, 2);
+        assert!(managed_directory_key(&mut roots, root, "../wrong".into(), resolve_existing_ancestor).is_err());
     }
 
     #[test]

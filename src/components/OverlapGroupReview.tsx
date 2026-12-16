@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { DownloadOverlapDecisionRequest, DownloadOverlapMergeRequest, DownloadOverlapPagePair } from "../api/contracts";
-import { buildGroupAlignment, groupEditionStatus, relationDisplayPairs, visibleGroupRelations, type GroupEdition, type OverlapReviewGroup } from "../downloadOverlap/groupReview";
+import type { AiRow } from "../downloadOverlap/ai";
+import { withScenePairs, buildGroupAlignment, groupEditionStatus, relationDisplayPairs, visibleGroupRelations, type GroupEdition, type OverlapReviewGroup } from "../downloadOverlap/groupReview";
 import { emptyMergeSelection, mergeOutputPages, selectMergePages, type MergeSelection } from "../downloadOverlap/mergeSelection";
 import { keepEditions, planEditionDisposition, type EditionDisposition, type EditionDispositions } from "../downloadOverlap/editionDisposition";
 import { type EditionBatchHandler, type EditionBatchProgress } from '../downloadOverlap/editionBatch';
@@ -17,7 +18,7 @@ export type GroupPageSelection = {
 };
 export type GroupPageRender = {
   edition: GroupEdition; side: Side; page?: number; pair?: DownloadOverlapPagePair; index: number;
-  label: string; visible: boolean; displayMatch: { matched: boolean; reordered?: boolean; counterparts?: string[]; pending?: boolean; unverified?: boolean }; selection?: GroupPageSelection; canSelect: boolean;
+  label: string; displayMatch: { matched: boolean; ai?: boolean; scene?: boolean; extra?: boolean; partial?: boolean; reordered?: boolean; counterparts?: string[]; pending?: boolean; unverified?: boolean }; selection?: GroupPageSelection; canSelect: boolean;
   onToggle: (side: Side, page: number, pair?: DownloadOverlapPagePair, range?: boolean) => void;
 };
 type KeeperDraft = { evidence: string; mode: EditionDisposition; pages: number[]; anchor?: number };
@@ -27,9 +28,11 @@ export type GroupReviewDraft = {
   selections: Record<string, GroupPageSelection>;
   dispositions: Record<string, { evidence: string; modes: EditionDispositions }>;
   excludeOverrides: Record<string, boolean>;
-  visibility: { matched: boolean; unique: boolean; gap: boolean };
+  visibility: { matched: boolean; unique: boolean };
 };
 type Props = {
+  focusCandidate?: string;
+  aiFocus?: AiRow;
   initialDraft?: GroupReviewDraft;
   onDraftChange?: (draft: GroupReviewDraft) => void;
   loadPageEvidence?: PageEvidenceLoader;
@@ -48,10 +51,16 @@ const count = (selection?: GroupPageSelection) => selection
   ? selection.pages.incoming.length + selection.pages.existing.length : 0;
 const isDone = (item: GroupEdition) => ["excluded", "kept", "different"].includes(item.status);
 
-export function OverlapGroupReview({ initialDraft, onDraftChange, group, disabled, loading, progress, renderPage, renderCover,
+export function OverlapGroupReview({ aiFocus, focusCandidate, initialDraft, onDraftChange, group, disabled, loading, progress, renderPage, renderCover,
   onClearPreview, onApply, onApplyEditions, onDecision, onMerge, loadPageEvidence, suspended = false }: Props) {
   const [shown, setShown] = useState<Set<string>>(() => new Set(initialDraft?.shown ?? (group.editions.length === 1 ? group.editions : group.editions.filter((item) => item.status === "uncertain").slice(0, 2)).map((item) => item.key)));
   const [activeKey, setActiveKey] = useState<string | null>(initialDraft?.activeKey ?? null);
+  const focusKey = group.editions.find(item => item.keeperCompatible && item.candidate.candidateId === focusCandidate)?.key;
+  useEffect(() => {
+    if (!focusKey) return;
+    setShown(current => new Set([...current, focusKey]));
+    setActiveKey(focusKey);
+  }, [focusKey]);
   const [selections, setSelections] = useState<Record<string, GroupPageSelection>>(initialDraft?.selections ?? {});
   const [dispositions, setDispositions] = useState<Record<string, { evidence: string; modes: EditionDispositions }>>(initialDraft?.dispositions ?? {});
   const keeperProof = group.editions.find(item => item.keeperCompatible);
@@ -71,7 +80,7 @@ export function OverlapGroupReview({ initialDraft, onDraftChange, group, disable
   const validKeeper = keeperDraft?.evidence === keeperEvidence ? keeperDraft : undefined;
   const [excludeOverrides, setExcludeOverrides] = useState<Record<string, boolean>>(initialDraft?.excludeOverrides ?? {});
   const [submitted, setSubmitted] = useState<string[]>([]);
-  const [visibility, setVisibility] = useState(initialDraft?.visibility ?? { matched: true, unique: true, gap: false });
+  const [visibility, setVisibility] = useState(initialDraft?.visibility ?? { matched: true, unique: true });
   const draftSink = useRef(onDraftChange); draftSink.current = onDraftChange;
   useEffect(() => { draftSink.current?.({ shown:[...shown], activeKey, selections, dispositions, keeper:keeperDraft, excludeOverrides, visibility }); },
     [shown, activeKey, selections, dispositions, keeperDraft, excludeOverrides, visibility]);
@@ -119,16 +128,37 @@ export function OverlapGroupReview({ initialDraft, onDraftChange, group, disable
   const done = group.editions.filter((item) => isDone(item) || processed.has(item.key));
   const selectionCount = group.editions.reduce((sum, item) => sum + (validSelection(item)?.pages[item.keeperIsIncoming ? 'existing' : 'incoming'].length ?? 0), validKeeper?.pages.length ?? 0);
   const invalidSelections = group.editions.filter((item) => selections[item.key] && !validSelection(item));
-  const rows = useMemo(() => suspended ? [] : buildGroupAlignment(group.keeper, compared, relations, evidence.supplements), [suspended, group.keeper, compared, relations, evidence.supplements]);
-  const kind = (page: number | undefined, matched: boolean | undefined) => page ? matched ? "matched" : "unique" : "gap";
+  const rows = useMemo(() => suspended ? [] : withScenePairs(
+    buildGroupAlignment(group.keeper, compared, relations, evidence.supplements), compared, aiFocus,
+  ), [suspended, group.keeper, compared, relations, evidence.supplements, aiFocus]);
   const keeperPairs = useMemo(() => new Map(active?.candidate.pagePairs.map((pair) =>
     [active.keeperIsIncoming ? pair.incomingSourcePage : pair.existingSourcePage, pair]) ?? []), [active]);
   const activePair = (page?: number) => page ? keeperPairs.get(page) : undefined;
-  const visibleRows = useMemo(() => rows.filter((row) => visibility[kind(row.keeperPage, row.keeperMatched)]
-    || compared.some((item) => visibility[kind(row.pages[item.key]?.page, row.pages[item.key]?.matched)])), [rows, visibility, compared]);
+  // Filter entire alignment columns. A direct match between two editions must
+  // stay visible next to a gap in a third edition, whichever row is the keeper.
+  const gaps = useMemo(() => new Set(rows.filter(row =>
+    !row.keeperPage || compared.some(item => !row.pages[item.key]?.page))), [rows, compared]);
+  const visibleRows = useMemo(() => rows.filter(row => gaps.has(row) ? visibility.unique : visibility.matched),
+    [rows, gaps, visibility]);
+  const showGapGuide = visibility.unique && gaps.size > 0;
+  const showSelectionGuide = Boolean(onMerge) && compared.some(item => item.canDecide);
   // Alignment slots run left to right; editions remain independent rows.
   // Only viewport columns mount thumbnails. Selection outlives virtualization.
   const pageWidth = 128, labelWidth = Math.min(276, Math.max(220, viewportWidth * .28)), rowHeight = 184;
+  const located = useRef<string | null>(null);
+  useEffect(() => {
+    const element = scroller.current;
+    if (!element || !aiFocus?.pages.length || !active || active.candidate.candidateId !== aiFocus.candidateId
+      || compared.length !== 1 || evidence.pending || suspended) return;
+    const target = aiFocus.evidence ?? aiFocus.candidateId;
+    if (located.current === target) return;
+    const index = visibleRows.findIndex(row => aiFocus.pages.some(p =>
+      p.number === ((p.side === "B") === active.keeperIsIncoming ? row.keeperPage : row.pages[active.key]?.page)));
+    if (index < 0) return;
+    element.scrollLeft = Math.max(0, (index - 1) * pageWidth);
+    setScrollLeft(element.scrollLeft);
+    located.current = target;
+  }, [aiFocus, active, compared.length, evidence.pending, suspended, visibleRows]);
   const windowSize = Math.ceil(Math.max(pageWidth, viewportWidth - labelWidth) / pageWidth) + 4;
   const start = Math.min(Math.max(0, visibleRows.length - windowSize), Math.max(0, Math.floor(scrollLeft / pageWidth) - 2));
   const end = Math.min(visibleRows.length, start + windowSize);
@@ -249,7 +279,7 @@ export function OverlapGroupReview({ initialDraft, onDraftChange, group, disable
     </div>
     <div className="overlap-group-edition-actions"><span className={"overlap-group-badge is-" + (progress?.failedKey === item.key ? "failed" : item.status)}>{progress?.failedKey === item.key ? "처리 실패" : completed && item.status === "contained" ? "제외 완료" : groupEditionStatus[item.status]}</span>
     {count(validSelection(item)) > 0 ? <span className="overlap-group-selection-count" title="이 판본과 기준 판본의 선택">선택 {count(validSelection(item))}</span> : null}
-    <button type="button" className="text-button" aria-label={"#" + item.excluded.galleryId + " 비교"} aria-pressed={shown.has(item.key)} disabled={disabled || !item.keeperCompatible}
+    <button type="button" className="text-button" aria-label={"#" + item.excluded.galleryId + " 비교"} aria-pressed={shown.has(item.key)} disabled={!item.keeperCompatible}
       onClick={() => toggleShown(item.key)}>{shown.has(item.key) ? "비교 닫기" : "비교"}</button></div>
   </article>;
 
@@ -260,7 +290,7 @@ export function OverlapGroupReview({ initialDraft, onDraftChange, group, disable
       {(group.editions.find((item) => item.keeperIsIncoming && item.keeperCompatible) ?? group.editions.find((item) => item.keeperCompatible)) && renderCover((group.editions.find((item) => item.keeperIsIncoming && item.keeperCompatible) ?? group.editions.find((item) => item.keeperCompatible))!, true)}
       <div><span><FluentIcon glyph="\uE73E" /> {group.confirmed ? group.editions.length > 1 ? "보존 합본" : "포함 판본" : "기준 판본"}</span>
         <strong>{group.keeper.title}</strong><small>#{group.keeper.galleryId} · {group.keeper.pageCount}p</small></div>
-      <span className="overlap-group-total">판본 {group.editions.length}</span>
+      {group.editions.length > 1 && <span className="overlap-group-total">비교 대상 {group.editions.length}</span>}
     </article>
     {pending.map((item) => editionRow(item))}
     </div>
@@ -275,16 +305,22 @@ export function OverlapGroupReview({ initialDraft, onDraftChange, group, disable
     </div> : null}
     {progress?.failure ? <div className="inline-error" role="alert">{progress.failure}</div> : null}
     {compared.length ? <section className="overlap-group-comparison" aria-label="여러 판본 페이지 비교">
-      <header><strong>페이지 비교 <small>{compared.length + 1}개 판본</small></strong>
+      <header><strong>페이지 비교</strong>
+        {showGapGuide || showSelectionGuide ? <span className="overlap-group-selection-guide">
+          {showGapGuide && <span title="이 열에서 대응 페이지를 찾지 못했습니다. 옆 열도 함께 확인하세요.">빈칸 · 대응 없음</span>}
+          {showSelectionGuide && <span><kbd>Ctrl</kbd> 선택　<kbd>Shift</kbd> 범위</span>}
+        </span> : null}
         <span role="status" className="overlap-group-selection-count">{selectionCount ? selectionCount + "장 선택" : ""}</span>
         {evidence.pending ? <small role="status">대응 확인 중</small> : evidence.failed ? <button type="button" className="text-button" onClick={evidence.retry}>대응 다시 확인</button> : null}
         <div role="group" aria-label="페이지 표시 필터">
-          {([["matched", "일치 보기"], ["unique", "추가 보기"]] as const).map(([key, label]) =>
+          {([["matched", "일치 보기"], ["unique", "누락·추가 보기"]] as const).map(([key, label]) =>
             <button type="button" key={key} className="download-overlap-page-filter" aria-pressed={visibility[key]}
+              data-columns={key === "matched" ? rows.length - gaps.size : gaps.size}
+              aria-label={label + " " + (key === "matched" ? rows.length - gaps.size : gaps.size) + "열"}
+              title={key === "matched" ? "비교 중인 모든 판본에 대응 페이지가 있는 열" : "빈칸이 있는 열 전체와 일부 판본끼리 일치한 페이지"}
               onClick={() => { setVisibility((current) => ({ ...current, [key]: !current[key] })); resetScroll(); }}>{label}</button>)}
         </div>
       </header>
-      {onMerge && compared.some((item) => item.canDecide) ? <p className="overlap-group-selection-guide"><kbd>Ctrl</kbd>과 <kbd>Shift</kbd>를 이용해 원하는 페이지를 선택할 수 있습니다.</p> : null}
       {invalidSelections.length ? <div className="inline-error" role="alert">페이지 변경 · {invalidSelections.map((item) => "#" + item.excluded.galleryId).join(", ")} 재선택 필요</div> : null}
       {hint ? <div className="inline-error" role="alert">{hint}</div> : null}
       <div className="overlap-group-grid-scroll" ref={scroller} data-thumbnail-scroll-root tabIndex={0}
@@ -311,13 +347,16 @@ export function OverlapGroupReview({ initialDraft, onDraftChange, group, disable
               const cell = row.pages[edition.key], page = keeper ? row.keeperPage : cell?.page;
               const pair = keeper ? activePair(page) : cell?.pair;
               const matched = keeper ? row.keeperMatched : cell?.matched;
-              const displayMatch = {matched:Boolean(matched),reordered:keeper?row.keeperReordered:cell?.reordered,
+              const extra = !matched && compared.length === 1 && aiFocus?.category === "extra"
+                && aiFocus.candidateId === edition.candidate.candidateId && aiFocus.pages.some(p =>
+                  p.number === page && (p.side === "B") === (keeper === edition.keeperIsIncoming));
+              const displayMatch = {matched:Boolean(matched),ai:keeper?row.keeperAi:cell?.ai,scene:row.scene,extra,partial:gaps.has(row),reordered:keeper?row.keeperReordered:cell?.reordered,
                 counterparts:keeper?row.keeperCounterparts:cell?.counterparts, pending:!matched&&evidence.pending,
                 unverified:!matched&&Boolean(loadPageEvidence)&&(evidence.failed||!allPairsKnown)};
               return <div className="overlap-group-grid-cell" key={row.key} data-page-slot={row.key}>
                 {renderPage({ edition, side: keeper === edition.keeperIsIncoming ? "incoming" : "existing",
                   page, pair, index: start + offset, label: "#" + (keeper ? group.keeper.galleryId : edition.excluded.galleryId),
-                  visible: visibility[kind(page, matched)], displayMatch, selection: selected, canSelect: edition.canDecide && Boolean(onMerge),
+                  displayMatch, selection: selected, canSelect: edition.canDecide && Boolean(onMerge),
                   onToggle: (...args) => togglePage(edition, ...args) })}
               </div>;
             })}

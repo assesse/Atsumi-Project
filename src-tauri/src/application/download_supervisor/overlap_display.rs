@@ -87,7 +87,7 @@ fn cached_pages(repository: &dyn DownloadOverlapRepository, gallery: &DownloadOv
     Ok(hashes)
 }
 
-fn recover_unordered_pairs(incoming: &[DuplicatePageHash], existing: &[DuplicatePageHash],
+pub(crate) fn recover_unordered_pairs(incoming: &[DuplicatePageHash], existing: &[DuplicatePageHash],
     anchors: &[DownloadOverlapPagePair]) -> Result<Vec<DownloadOverlapPagePair>, ApplicationError> {
     let mut used_incoming = HashSet::new(); let mut used_existing = HashSet::new();
     for p in anchors {

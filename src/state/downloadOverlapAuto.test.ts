@@ -52,6 +52,58 @@ const review = (candidates: DownloadOverlapCandidate[]): DownloadOverlapReview =
 });
 
 describe("buildStrictOverlapPlan", () => {
+  it.each([false, true])("uses the native one-to-one proof for all matched pages (AI %s)", ai => {
+    const edge = candidate({ relation: "translation_edition", matchedPages: 19,
+      existingUniquePages: 1, incomingUniquePages: 1, pagePairs: candidate().pagePairs.slice(0,19),
+      exactPages: 19, confidence: .75, aiPairs: ai ? [[20, 20]] : [] });
+    edge.existing.language = "korean";
+    const data = review([edge]);
+    data.incoming.pageCount = 20;
+    data.incoming.language = edge.existing.language;
+    expect(buildStrictOverlapPlan(data)).toBeNull();
+    edge.trustedMatch = true;
+    const plan = buildStrictOverlapPlan(data)!;
+    expect(plan.winner).toBe("existing");
+    expect(JSON.parse(plan.steps[0]!.featureSnapshotJson)).toMatchObject({
+      decisionPath: "full_match", metrics: { matchedPages: 20, aiMatches: ai ? 1 : 0 },
+    });
+    data.incoming.title = "Uncensored";
+    expect(buildStrictOverlapPlan(data)?.winner).toBe("incoming");
+    data.incoming.language = null;
+    expect(buildStrictOverlapPlan(data)).toBeNull();
+  });
+  it.each([
+    { small: 7, extra: [1] }, { small: 24, extra: [1, 26] },
+    { small: 6, extra: [1, 7] }, { small: 7, extra: [8, 9] },
+  ])("checks the smaller edition in either direction for visual matches ($small pages, $extra)", ({ small, extra }) => {
+    const large = small + extra.length;
+    const pages = Array.from({ length: large }, (_, i) => i + 1).filter(page => !extra.includes(page));
+    for (const incoming of [true, false]) {
+      const c = candidate({
+        relation: "translation_edition", matchedPages: small, exactPages: 0, visualPages: small,
+        longestAlignedRun: small - 1, confidence: .88,
+        existingCoverage: incoming ? 1 : small / large, incomingCoverage: incoming ? small / large : 1,
+        existingUniquePages: incoming ? 0 : extra.length, incomingUniquePages: incoming ? extra.length : 0,
+        existing: { ...candidate().existing, pageCount: incoming ? small : large, language: "korean", artists: ["Some_Artist"] },
+        pagePairs: pages.map((page, index) => ({
+          ...candidate().pagePairs[0]!, exactSha256: false,
+          existingSourcePage: incoming ? index + 1 : page, incomingSourcePage: incoming ? page : index + 1,
+        })),
+      });
+      const r = review([c]);
+      r.incoming = { ...r.incoming, pageCount: incoming ? large : small, language: "korean", artists: ["some artist"] };
+      expect(buildStrictOverlapPlan(r)?.winner).toBe(incoming ? "incoming" : "existing");
+      for (const change of [{ language: null }, { language: "japanese" as const }, { artists: [] }, { artists: ["other"] }]) {
+        expect(buildStrictOverlapPlan({ ...r, incoming: { ...r.incoming, ...change } })).toBeNull();
+      }
+      for (const change of [{ existingUniquePages: 1, incomingUniquePages: 1 }, { confidence: .84 },
+        { pagePairs: c.pagePairs.slice(1) }, { pagePairs: c.pagePairs.slice().reverse() },
+        { pagePairs: c.pagePairs.map((pair, i) => i ? pair : { ...pair, incomingSourcePage: 0 }) }]) {
+        expect(buildStrictOverlapPlan({ ...r, candidates: [{ ...c, ...change }] })).toBeNull();
+      }
+    }
+  });
+
   it("never automates when both editions have unique pages even above 95% coverage", () => {
     const c=candidate({relation:"near_equivalent",existingCoverage:.96,incomingCoverage:.96,existingUniquePages:1,incomingUniquePages:1});
     const r=review([c]);
@@ -105,6 +157,43 @@ describe("buildStrictOverlapPlan", () => {
     expect(buildStrictOverlapPlan(review([candidate({
       existing: { ...candidate().existing, pageCount: 19 },
     })]))).toBeNull();
+  });
+
+  it.each([true, false])("recognizes split 48/49 containment in a near pair (larger A: %s)", (largerA) => {
+    const pairs = Array.from({ length: 48 }, (_, i) => {
+      const page = i + 1;
+      const shifted = page > 21 ? page + 1 : page;
+      return {
+        ...candidate().pagePairs[0]!, exactSha256: page <= 4,
+        existingSourcePage: largerA ? shifted : page,
+        incomingSourcePage: largerA ? page : shifted,
+      };
+    });
+    const c = candidate({
+      relation: "near_equivalent", confidence: .9551, matchedPages: 48, exactPages: 4, visualPages: 44,
+      longestAlignedRun: 27, pagePairs: pairs,
+      existing: { ...candidate().existing, pageCount: largerA ? 49 : 48 },
+      existingCoverage: largerA ? 48 / 49 : 1, incomingCoverage: largerA ? 1 : 48 / 49,
+      existingUniquePages: largerA ? 1 : 0, incomingUniquePages: largerA ? 0 : 1,
+    });
+    const r = review([c]);
+    r.incoming = { ...r.incoming, pageCount: largerA ? 48 : 49 };
+    const plan = buildStrictOverlapPlan(r)!;
+    expect(plan.winner).toBe(largerA ? "existing" : "incoming");
+    expect(JSON.parse(plan.steps[0]!.featureSnapshotJson)).toMatchObject({
+      relation: "near_equivalent", decisionPath: "complete_containment",
+    });
+    for (const invalid of [
+      { relation: "translation_edition" as const }, { relation: "partial_overlap" as const },
+      { confidence: .84 }, { pagePairs: pairs.slice(1) },
+      { existingCoverage: .949 }, { incomingCoverage: .949 },
+      { existingUniquePages: 1, incomingUniquePages: 1 },
+      { pagePairs: pairs.map((p, i) => ({ ...p, lowInformation: i < 13 })) },
+      { pagePairs: pairs.map((p, i) => i === 21 ? pairs[20]! : p), longestAlignedRun: 47 },
+      { pagePairs: pairs.map((p, i) => i === 47 ? { ...p, existingSourcePage: 50 } : p) },
+    ]) {
+      expect(buildStrictOverlapPlan({ ...r, candidates: [{ ...c, ...invalid }] })).toBeNull();
+    }
   });
 
   it("automates near-equivalent editions and prefers an uncensored title marker", () => {

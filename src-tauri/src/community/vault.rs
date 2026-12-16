@@ -49,7 +49,7 @@ impl IdentityStore for FileVault {
         if encrypted.is_empty() || encrypted.len() as u64 > LIMIT {
             return Err(READ_ERROR.into());
         }
-        let bytes = platform::crypt(&encrypted, false).map_err(|_| READ_ERROR)?;
+        let bytes = crate::user_secret::crypt(&encrypted, false).map_err(|_| READ_ERROR)?;
         serde_json::from_slice(&bytes).map_err(|_| READ_ERROR.into())
     }
 
@@ -58,7 +58,7 @@ impl IdentityStore for FileVault {
         if bytes.len() as u64 > LIMIT / 2 {
             return Err(STORAGE_ERROR.into());
         }
-        let encrypted = platform::crypt(&bytes, true).map_err(|_| STORAGE_ERROR)?;
+        let encrypted = crate::user_secret::crypt(&bytes, true).map_err(|_| STORAGE_ERROR)?;
         let temporary = self.path.with_extension("pending");
         // Only ciphertext ever reaches disk. A same-directory durable rename
         // means reset/crash cannot leave a half-written credential JSON file.
@@ -75,54 +75,10 @@ impl IdentityStore for FileVault {
 mod platform {
     use std::{os::windows::ffi::OsStrExt, path::Path};
     use windows::{
-        core::{w, PCWSTR},
-        Win32::{
-            Foundation::{LocalFree, HLOCAL},
-            Security::Cryptography::{
-                CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
-            },
-            Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH},
-        },
+        core::PCWSTR,
+        Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH},
     };
 
-    pub(super) fn crypt(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>, ()> {
-        let input = CRYPT_INTEGER_BLOB {
-            cbData: bytes.len().try_into().map_err(|_| ())?,
-            pbData: bytes.as_ptr() as *mut u8,
-        };
-        let mut output = CRYPT_INTEGER_BLOB::default();
-        // No CRYPTPROTECT_LOCAL_MACHINE: only the current Windows user can decrypt.
-        unsafe {
-            if encrypt {
-                CryptProtectData(
-                    &input,
-                    w!("Atsumi Community identity v1"),
-                    None,
-                    None,
-                    None,
-                    CRYPTPROTECT_UI_FORBIDDEN,
-                    &mut output,
-                )
-            } else {
-                CryptUnprotectData(
-                    &input,
-                    None,
-                    None,
-                    None,
-                    None,
-                    CRYPTPROTECT_UI_FORBIDDEN,
-                    &mut output,
-                )
-            }
-            .map_err(|_| ())?;
-            if output.pbData.is_null() {
-                return Err(());
-            }
-            let result = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
-            let _ = LocalFree(Some(HLOCAL(output.pbData as *mut _)));
-            Ok(result)
-        }
-    }
     pub(super) fn replace(from: &Path, to: &Path) -> Result<(), ()> {
         let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
         let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -139,9 +95,6 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
-    pub(super) fn crypt(_: &[u8], _: bool) -> Result<Vec<u8>, ()> {
-        Err(())
-    }
     pub(super) fn replace(_: &std::path::Path, _: &std::path::Path) -> Result<(), ()> {
         Err(())
     }

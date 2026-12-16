@@ -87,6 +87,7 @@ pub(crate) fn overlap_gallery_ref(bundle: &ArtifactBundle) -> DownloadOverlapGal
         entry_id: bundle.artifact.entry_id.to_string(),
         gallery_id: bundle.gallery.id,
         title: bundle.gallery.metadata.title.clone(),
+        language: bundle.gallery.metadata.language,
         artists: bundle.gallery.metadata.artists.clone(),
         page_count: bundle.artifact.expected_page_count,
     }
@@ -224,11 +225,15 @@ fn blocking_candidate_from_record(
     }
 
     Some(DownloadOverlapCandidate {
+        trusted_match: false,
+        ai_pairs: Vec::new(),
         candidate_id: overlap_candidate_id(review_id, &existing.gallery.entry_id),
         existing: DownloadOverlapGalleryRef {
             entry_id: existing.gallery.entry_id.clone(),
             gallery_id: existing.gallery.gallery_id,
             title: existing.gallery.title.clone(),
+            // The persisted review loads current language metadata for both sides.
+            language: None,
             artists: existing.gallery.artist.iter().cloned().collect(),
             page_count: existing_pages,
         },

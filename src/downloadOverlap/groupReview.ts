@@ -1,5 +1,6 @@
 import type { DownloadOverlapCandidate, DownloadOverlapGalleryRef, DownloadOverlapPagePair, DownloadOverlapReview, DownloadOverlapDisplayMatches } from "../api/contracts";
 import type { DownloadOverlapContainmentGroup, DownloadOverlapContainmentItem } from "../state/downloadOverlapContainment";
+import { scenePairs, type AiRow } from "./ai";
 import { strictCandidateEvaluation } from "../state/downloadOverlapAuto";
 
 export type GroupEdition = DownloadOverlapContainmentItem & {
@@ -83,8 +84,8 @@ export function buildOverlapReviewGroup(
 }
 
 
-export type GroupPage = { page: number; pair?: DownloadOverlapPagePair; matched?: boolean; reordered?: boolean; counterparts?: string[] };
-export type GroupAlignmentRow = { key: string; keeperPage?: number; keeperMatched?: boolean; keeperReordered?: boolean; keeperCounterparts?: string[]; pages: Record<string, GroupPage | undefined> };
+export type GroupPage = { ai?: boolean; page: number; pair?: DownloadOverlapPagePair; matched?: boolean; reordered?: boolean; counterparts?: string[] };
+export type GroupAlignmentRow = { key: string; scene?: boolean; keeperAi?: boolean; keeperPage?: number; keeperMatched?: boolean; keeperReordered?: boolean; keeperCounterparts?: string[]; pages: Record<string, GroupPage | undefined> };
 export type GroupDirectRelation = { key: string; review: DownloadOverlapReview; candidate: DownloadOverlapCandidate; evidence: string };
 export type GroupSupplement = Record<string, DownloadOverlapDisplayMatches | undefined>;
 
@@ -121,7 +122,7 @@ export function relationDisplayPairs(relation: GroupDirectRelation, supplemental
 export function buildGroupAlignment(keeper: DownloadOverlapGalleryRef, editions: readonly GroupEdition[],
   relations: readonly GroupDirectRelation[] = [], supplements: GroupSupplement = {}): GroupAlignmentRow[] {
   type Node = { id: string; entry: string; page: number; gallery: number; edition?: GroupEdition };
-  type Edge = { left: Node; right: Node; pair: DownloadOverlapPagePair; moved: boolean; primary: boolean };
+  type Edge = { left: Node; right: Node; pair?: DownloadOverlapPagePair; ai?: boolean; moved: boolean; primary: boolean };
   const nodes = new Map<string,Node>();
   const sourceEntries = new Map<string,DownloadOverlapGalleryRef>([[keeper.entryId,keeper]]);
   const byEntry = new Map<string,Node[]>();
@@ -151,13 +152,22 @@ export function buildGroupAlignment(keeper: DownloadOverlapGalleryRef, editions:
       const key=edgeKey(a.id,b.id),known=direct.get(key);
       if(!known||(!known.primary&&edge.primary))direct.set(key,edge);
     }
+    for (const [existing, incoming] of candidate.aiPairs ?? []) {
+      const a = nodes.get(review.incoming.entryId+":"+incoming);
+      const b = nodes.get(candidate.existing.entryId+":"+existing);
+      if (!a || !b || a.entry === b.entry || seenLeft.has(incoming) || seenRight.has(existing)) continue;
+      const key = edgeKey(a.id, b.id);
+      if (!direct.has(key)) direct.set(key, {left:a, right:b, primary:false, moved:false, ai:true});
+      seenLeft.add(incoming);
+      seenRight.add(existing);
+    }
   }
   const parent=new Map([...nodes.keys()].map(id=>[id,id]));
   const members=new Map([...nodes.values()].map(n=>[n.id,[n]]));
   const root=(id:string):string=>{let r=id;while(parent.get(r)!==r)r=parent.get(r)!;return r;};
   const edges=[...direct.values()].sort((a,b)=>Number(b.primary)-Number(a.primary)
     || Number(b.left.entry===keeper.entryId||b.right.entry===keeper.entryId)-Number(a.left.entry===keeper.entryId||a.right.entry===keeper.entryId)
-    || Number(b.pair.exactSha256)-Number(a.pair.exactSha256)||b.pair.visualSimilarity-a.pair.visualSimilarity||edgeKey(a.left.id,a.right.id).localeCompare(edgeKey(b.left.id,b.right.id)));
+    || Number(Boolean(b.pair?.exactSha256))-Number(Boolean(a.pair?.exactSha256))||(b.pair?.visualSimilarity??0)-(a.pair?.visualSimilarity??0)||edgeKey(a.left.id,a.right.id).localeCompare(edgeKey(b.left.id,b.right.id)));
   for(const edge of edges) {
     const a=root(edge.left.id),b=root(edge.right.id);if(a===b)continue;
     const left=members.get(a)!,right=members.get(b)!;
@@ -168,9 +178,10 @@ export function buildGroupAlignment(keeper: DownloadOverlapGalleryRef, editions:
     if(!proven)continue;
     parent.set(b,a);members.set(a,[...left,...right]);members.delete(b);
   }
-  const support=new Map<string,{reordered:boolean;counterparts:Set<string>}>();
+  const support=new Map<string,{reordered:boolean;ai:boolean;counterparts:Set<string>}>();
   for(const edge of direct.values())for(const [a,b] of [[edge.left,edge.right],[edge.right,edge.left]] as const) {
-    const value=support.get(a.id)??{reordered:false,counterparts:new Set<string>()};
+    const value=support.get(a.id)??{reordered:false,ai:false,counterparts:new Set<string>()};
+    value.ai ||= Boolean(edge.ai);
     value.reordered ||= edge.moved;value.counterparts.add("#"+b.gallery+" "+b.page+"p");support.set(a.id,value);
   }
   const originalPairsByEdition = new Map(editions.map(e => [e.key, new Map(e.candidate.pagePairs.map(p => [e.keeperIsIncoming ? p.existingSourcePage : p.incomingSourcePage, p]))]));
@@ -180,11 +191,11 @@ export function buildGroupAlignment(keeper: DownloadOverlapGalleryRef, editions:
     const row:GroupAlignmentRow={key:base?"keeper:"+base.page:"extra:"+group.map(n=>n.id).sort()[0],keeperPage:base?.page,pages:{}};
     for(const n of group) {
       const s=support.get(n.id);
-      if(n.entry===keeper.entryId){row.keeperMatched=Boolean(s);row.keeperReordered=s?.reordered;row.keeperCounterparts=s?[...s.counterparts].sort():[];}
+      if(n.entry===keeper.entryId){row.keeperMatched=Boolean(s);row.keeperAi=s?.ai;row.keeperReordered=s?.reordered;row.keeperCounterparts=s?[...s.counterparts].sort():[];}
       else {
         const e=n.edition!;
         const pair=originalPairsByEdition.get(e.key)?.get(n.page);
-        row.pages[e.key]={page:n.page,pair,matched:Boolean(s),reordered:s?.reordered,counterparts:s?[...s.counterparts].sort():[]};
+        row.pages[e.key]={page:n.page,pair,matched:Boolean(s),ai:s?.ai,reordered:s?.reordered,counterparts:s?[...s.counterparts].sort():[]};
       }
     }
     result.set(id,row);
@@ -199,6 +210,33 @@ export function buildGroupAlignment(keeper: DownloadOverlapGalleryRef, editions:
     const px=x.keeperPage??before.get(a)??keeper.pageCount+1,py=y.keeperPage??before.get(b)??keeper.pageCount+1;
     return px-py||Number(Boolean(x.keeperPage))-Number(Boolean(y.keeperPage))||x.key.localeCompare(y.key,undefined,{numeric:true});
   }).map(([,row])=>row);
+}
+
+// Pair only empty slots in a two-edition view. Keep native matches, selection
+// evidence and merge inputs unchanged, even when the display has no gaps left.
+export function withScenePairs(rows: GroupAlignmentRow[], editions: readonly GroupEdition[], focus?: AiRow) {
+  const edition = editions[0];
+  if (!edition || editions.length !== 1 || !focus || focus.candidateId !== edition.candidate.candidateId
+    || focus.reviewId !== edition.review.reviewId || focus.revision !== edition.review.revision
+    || focus.a !== edition.candidate.existing.galleryId || focus.b !== edition.review.incoming.galleryId) return rows;
+  const { key, keeperIsIncoming } = edition;
+  let result = rows;
+  const ai = !focus.originalCategory;
+  for (const { a, b } of scenePairs(focus)) {
+    const base = result.find(row => row.keeperPage === (keeperIsIncoming ? b : a));
+    const peer = result.find(row => row.pages[key]?.page === (keeperIsIncoming ? a : b));
+    if (!base || !peer) continue;
+    if (base === peer) {
+      // Already connected by native evidence. Preserve the original source.
+      continue;
+    } else if (!base.pages[key] && !peer.keeperPage && !base.keeperMatched && !peer.pages[key]?.matched) {
+      const cell = peer.pages[key]!;
+      result = result.filter(row => row !== peer).map(row => row !== base ? row : {
+        ...base, keeperMatched: true, scene: true, keeperAi: ai, pages: { [key]: { ...cell, matched: true, ai } },
+      });
+    }
+  }
+  return result;
 }
 
 export const groupEditionStatus: Record<GroupEdition["status"], string> = {

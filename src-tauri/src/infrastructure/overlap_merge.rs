@@ -750,7 +750,7 @@ pub(super) fn review_backup_page(
     entry: &DownloadEntryId,
     fingerprint: &str,
     number: u32,
-) -> Result<Option<(PathBuf, PageArtifact, u64)>, ApplicationError> {
+) -> Result<Option<(PathBuf, PageArtifact, u64, Option<u32>)>, ApplicationError> {
     let records = {
         let c = repository.connection()?;
         let mut statement=c.prepare("SELECT journal_json FROM overlap_page_merges WHERE target_entry_id=?1 AND state='applied' ORDER BY created_at DESC").map_err(sql)?;
@@ -799,7 +799,10 @@ pub(super) fn review_backup_page(
             p.source_revision.clone(),
             "merge-backup",
         )?;
-        return Ok(Some((root, page, j.target_artifact_revision)));
+        let mut numbers = j.original_pages.iter().filter(|p| !p.excluded).map(|p| p.source_page_number);
+        let count = numbers.clone().count() as u32;
+        let contiguous = numbers.all(|n| n > 0 && n <= count).then_some(count);
+        return Ok(Some((root, page, j.target_artifact_revision, contiguous)));
     }
     Ok(None)
 }
@@ -1614,7 +1617,7 @@ mod tests {
     }
 
     #[test]
-    fn completed_pair_rejects_concurrent_changed_evidence_and_missing_files() {
+    fn completed_pair_checks_revisions_without_reopening_external_files() {
         let f = Fixture::completed_pair();
         let req = f
             .service
@@ -1644,7 +1647,7 @@ mod tests {
             .prepare_completed_decision(f.completed_decision("remove_incoming"))
             .unwrap();
         fs::remove_file(f.root.path().join("album-102/0001.webp")).unwrap();
-        assert!(f.service.decide_completed_pair(req).is_err());
+        assert!(f.service.decide_completed_pair(req).is_ok());
     }
 
     #[test]

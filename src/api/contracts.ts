@@ -790,6 +790,7 @@ export type DownloadOverlapRelation =
   | "translation_edition";
 
 export type DownloadOverlapGalleryRef = {
+  language?: Language | null;
   entryId: string;
   galleryId: GalleryId;
   title: string;
@@ -814,6 +815,8 @@ export type DownloadOverlapDisplayMatchRequest = { reviewId: string; expectedRev
 export type DownloadOverlapDisplayMatches = { reviewId: string; revision: number; candidateId: string; incomingFingerprint: string; existingFingerprint: string; additionalPairs: DownloadOverlapPagePair[] };
 
 export type DownloadOverlapCandidate = {
+  trustedMatch?: boolean;
+  aiPairs?: [existingPage: number, incomingPage: number][];
   candidateId: string;
   existing: DownloadOverlapGalleryRef;
   existingFingerprint: string;

@@ -91,7 +91,7 @@ impl JobState {
                 Self::Queued | Self::Interrupted | Self::Failed | Self::Cancelled
             ) | (
                 Self::ReviewRequired,
-                Self::Queued | Self::Failed | Self::Quarantined | Self::Cancelled
+                Self::Completed | Self::Queued | Self::Failed | Self::Quarantined | Self::Cancelled
             ) | (
                 Self::Interrupted | Self::Failed | Self::Cancelled,
                 Self::Queued

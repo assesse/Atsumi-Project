@@ -17,6 +17,7 @@ mod workers;
 use workers::{FinalizationTask, PageTask, WorkQueue};
 #[path = "download_supervisor/overlap_display.rs"]
 mod overlap_display;
+pub(crate) use overlap_display::recover_unordered_pairs;
 
 use crate::{
     domain::{
@@ -308,6 +309,15 @@ impl DownloadSupervisor {
         entry_ids: Vec<String>,
         reason: String,
     ) -> Result<Vec<DownloadEntry>, ApplicationError> {
+        let _guard = unpoison(self.inner.overlap_decisions.lock());
+        self.quarantine_locked(entry_ids, reason)
+    }
+
+    fn quarantine_locked(
+        &self,
+        entry_ids: Vec<String>,
+        reason: String,
+    ) -> Result<Vec<DownloadEntry>, ApplicationError> {
         let reason = reason.trim();
         if reason.is_empty() || reason.len() > 500 {
             return Err(DownloadPipelineError::new(
@@ -418,6 +428,14 @@ impl DownloadSupervisor {
     }
 
     pub fn restore_entries(
+        &self,
+        entry_ids: Vec<String>,
+    ) -> Result<Vec<DownloadEntry>, ApplicationError> {
+        let _guard = unpoison(self.inner.overlap_decisions.lock());
+        self.restore_locked(entry_ids)
+    }
+
+    fn restore_locked(
         &self,
         entry_ids: Vec<String>,
     ) -> Result<Vec<DownloadEntry>, ApplicationError> {
@@ -726,16 +744,28 @@ impl DownloadSupervisor {
                 .iter()
                 .all(|candidate| candidate.decision.is_some())
         {
+            let locks = self.overlap_artist_locks(&review);
+            let _guards = locks.iter().map(|lock| unpoison(lock.lock())).collect::<Vec<_>>();
+            let bundle = self.inner.repository.pipeline_artifact_bundle(
+                &DownloadEntryId::new(review.entry_id.clone())?,
+            )?.ok_or_else(|| ApplicationError::DownloadOverlapDecisionInvalid(
+                "The review target is no longer available".into(),
+            ))?;
+            let same_generation = overlap_artifact_fingerprint(&bundle, HashProfile::current().profile_version)
+                .as_ref() == Some(&review.incoming_fingerprint);
+            let completion = same_generation.then(|| self.reviewed_artifact(bundle)).transpose()?;
             if let DownloadOverlapDecisionApplyOutcome::Applied(applied) = self
                 .inner
                 .repository
-                .overlap_review_requeue_stale(&review.review_id, review.revision)?
+                .overlap_review_finish(&review.review_id, review.revision, completion)?
             {
                 if let Some(projection) = applied.projection {
                     emit(&self.inner, projection);
                 }
                 if let Some(descriptor) = applied.resume {
                     self.enqueue(descriptor)?;
+                } else if applied.result.resumed {
+                    self.on_review_completed(review.incoming.gallery_id);
                 }
                 return Ok(applied.result);
             }
@@ -809,6 +839,17 @@ impl DownloadSupervisor {
             .repository
             .overlap_review_get(review_id)?
             .ok_or_else(|| ApplicationError::DownloadOverlapReviewNotFound(review_id.into()))?;
+        let locks = self.overlap_artist_locks(&review);
+        let guards = locks
+            .iter()
+            .map(|lock| unpoison(lock.lock()))
+            .collect::<Vec<_>>();
+        let result = action()?;
+        drop(guards);
+        Ok(result)
+    }
+
+    fn overlap_artist_locks(&self, review: &DownloadOverlapReview) -> Vec<Arc<Mutex<()>>> {
         let artists = review
             .incoming
             .artists
@@ -822,19 +863,24 @@ impl DownloadSupervisor {
             .cloned()
             .collect::<Vec<_>>();
         let keys = normalized_artist_keys(&artists);
-        let locks = {
-            let mut locks = unpoison(self.inner.finalization_locks.lock());
-            keys.into_iter()
-                .map(|key| Arc::clone(locks.entry(key).or_insert_with(|| Arc::new(Mutex::new(())))))
-                .collect::<Vec<_>>()
-        };
-        let guards = locks
-            .iter()
-            .map(|lock| unpoison(lock.lock()))
-            .collect::<Vec<_>>();
-        let result = action()?;
-        drop(guards);
-        Ok(result)
+        let mut locks = unpoison(self.inner.finalization_locks.lock());
+        keys.into_iter()
+            .map(|key| Arc::clone(locks.entry(key).or_insert_with(|| Arc::new(Mutex::new(())))))
+            .collect()
+    }
+
+    fn reviewed_artifact(
+        &self, mut bundle: crate::domain::ArtifactBundle,
+    ) -> Result<super::ReviewedArtifact<'_>, ApplicationError> {
+        let root = self.inner.repository.pipeline_artifact_root(&bundle.artifact.entry_id)?;
+        let layout = layout_for_bundle(root, &bundle)?;
+        let manifest = completion_manifest(&mut bundle, &layout)?;
+        Ok(super::ReviewedArtifact { store: self.inner.store.as_ref(), layout, manifest })
+    }
+
+    fn on_review_completed(&self, gallery_id: crate::domain::GalleryId) {
+        let handler = unpoison(self.inner.completion_handler.lock()).clone();
+        if let Some(handler) = handler { handler(gallery_id); }
     }
 
     pub fn overlap_decision_apply(
@@ -900,7 +946,11 @@ impl DownloadSupervisor {
                 request.candidate_id = Some(candidate.candidate_id.clone());
             }
         }
-        let (incoming_fingerprint, existing_fingerprints) =
+        // Merges and decisions share the global guard. Wait for any download
+        // currently publishing a related artist before changing either album.
+        let locks = self.overlap_artist_locks(&review);
+        let _guards = locks.iter().map(|lock| unpoison(lock.lock())).collect::<Vec<_>>();
+        let (incoming_fingerprint, existing_fingerprints, incoming) =
             self.verify_overlap_review_fingerprints(&review, &request)?;
         let fingerprints_changed = incoming_fingerprint != review.incoming_fingerprint
             || existing_fingerprints
@@ -916,8 +966,12 @@ impl DownloadSupervisor {
         let outcome_result = if fingerprints_changed {
             self.inner
                 .repository
-                .overlap_review_requeue_stale(&review.review_id, review.revision)
+                .overlap_review_finish(&review.review_id, review.revision, None)
         } else {
+            // A sibling may already have been removed by another review. The
+            // transaction knows whether this decision is actually the last.
+            let completion = (request.action != DownloadOverlapDecisionAction::RemoveIncoming)
+                .then(|| self.reviewed_artifact(incoming)).transpose()?;
             if request.action == DownloadOverlapDecisionAction::RemoveExistingContinue {
                 let unresolved = review
                     .candidates
@@ -960,7 +1014,7 @@ impl DownloadSupervisor {
                         // reopen its original directory or move it a second time.
                     }
                     DownloadArtifactState::Complete => {
-                        self.quarantine_entries(
+                        self.quarantine_locked(
                             vec![entry_id.clone()],
                             format!(
                                 "Removed existing album A during overlap review {}",
@@ -991,13 +1045,14 @@ impl DownloadSupervisor {
                 &request,
                 &incoming_fingerprint,
                 &existing_fingerprints,
+                completion,
             )
         };
         let outcome = match outcome_result {
             Ok(outcome) => outcome,
             Err(error) => {
                 if let Some(entry_id) = quarantined_existing.take() {
-                    if let Err(restore_error) = self.restore_entries(vec![entry_id.clone()]) {
+                    if let Err(restore_error) = self.restore_locked(vec![entry_id.clone()]) {
                         tracing::error!(
                             entry_id,
                             error = %restore_error,
@@ -1012,7 +1067,7 @@ impl DownloadSupervisor {
         if quarantined_existing.is_some()
             && !matches!(&outcome, DownloadOverlapDecisionApplyOutcome::Applied(_))
         {
-            self.restore_entries(vec![quarantined_existing
+            self.restore_locked(vec![quarantined_existing
                 .take()
                 .expect("checked existing quarantine")])?;
         }
@@ -1036,6 +1091,8 @@ impl DownloadSupervisor {
                 }
                 if let Some(descriptor) = applied.resume {
                     self.enqueue(descriptor)?;
+                } else if applied.result.resumed {
+                    self.on_review_completed(review.incoming.gallery_id);
                 }
                 Ok(applied.result)
             }
@@ -1057,11 +1114,13 @@ impl DownloadSupervisor {
         }
     }
 
+    // Compare the database generation with the recorded review only. Never
+    // reopen or hash page files here. New/merged downloads verify on ingest.
     fn verify_overlap_review_fingerprints(
         &self,
         review: &DownloadOverlapReview,
         request: &DownloadOverlapDecisionRequest,
-    ) -> Result<(String, Vec<(String, String)>), ApplicationError> {
+    ) -> Result<(String, Vec<(String, String)>, crate::domain::ArtifactBundle), ApplicationError> {
         let profile = HashProfile::current();
         let incoming_entry = DownloadEntryId::new(review.entry_id.clone())?;
         let incoming = self
@@ -1082,10 +1141,7 @@ impl DownloadSupervisor {
                 "The incoming artifact has already been removed; refresh the review".into(),
             ));
         }
-        let incoming_layout = overlap_existing_layout_inner(&self.inner, &incoming)
-            .map_err(|_| ApplicationError::DownloadPipeline(overlap_check_failed()))?;
-        verify_bundle_files(&self.inner, &incoming_layout, &incoming, None)
-            .map_err(|_| ApplicationError::DownloadPipeline(overlap_check_failed()))?;
+
         let incoming_fingerprint = overlap_artifact_fingerprint(&incoming, profile.profile_version)
             .ok_or_else(|| {
                 ApplicationError::DownloadOverlapDecisionInvalid(
@@ -1136,10 +1192,7 @@ impl DownloadSupervisor {
                         "An existing comparison artifact is no longer available".into(),
                     )
                 })?;
-            let layout = overlap_existing_layout_inner(&self.inner, &bundle)
-                .map_err(|_| ApplicationError::DownloadPipeline(overlap_check_failed()))?;
-            verify_bundle_files(&self.inner, &layout, &bundle, None)
-                .map_err(|_| ApplicationError::DownloadPipeline(overlap_check_failed()))?;
+
             let fingerprint = overlap_artifact_fingerprint(&bundle, profile.profile_version)
                 .ok_or_else(|| {
                     ApplicationError::DownloadOverlapDecisionInvalid(
@@ -1148,7 +1201,7 @@ impl DownloadSupervisor {
                 })?;
             existing.push((candidate.candidate_id.clone(), fingerprint));
         }
-        Ok((incoming_fingerprint, existing))
+        Ok((incoming_fingerprint, existing, incoming))
     }
 
     pub fn shutdown_and_wait(&self) {
@@ -1749,20 +1802,7 @@ fn finalize_download(
     );
     check_cancelled(cancellation)?;
     postprocessing_phase(inner, descriptor, "finalizing");
-    let completed_at = now_unix_ms();
-    bundle.artifact.state = DownloadArtifactState::Complete;
-    bundle.artifact = bundle
-        .artifact
-        .with_manifest(
-            layout.manifest_relative_path.clone(),
-            ARTIFACT_MANIFEST_SCHEMA_VERSION,
-            env!("CARGO_PKG_VERSION"),
-            HASH_PROFILE_VERSION,
-            completed_at,
-        )
-        .map_err(|error| RepositoryError::Other(error.to_string()))?;
-    let manifest = ArtifactManifest::from_bundle(&bundle)
-        .map_err(|error| RepositoryError::Other(error.to_string()))?;
+    let manifest = completion_manifest(&mut bundle, layout)?;
     tracing::info!(diag_stage = "write_manifest");
     inner.store.write_manifest(layout, &manifest)?;
     let persisted = inner.store.read_manifest(layout)?.ok_or_else(|| {
@@ -1794,6 +1834,25 @@ fn finalize_download(
     }
     tracing::info!(diag_stage = "completed", success = true);
     Ok(())
+}
+
+fn completion_manifest(
+    bundle: &mut crate::domain::ArtifactBundle, layout: &ArtifactLayout,
+) -> Result<ArtifactManifest, RepositoryError> {
+    let completed_at = now_unix_ms();
+    bundle.artifact.state = DownloadArtifactState::Complete;
+    bundle.artifact = bundle
+        .artifact.clone()
+        .with_manifest(
+            layout.manifest_relative_path.clone(),
+            ARTIFACT_MANIFEST_SCHEMA_VERSION,
+            env!("CARGO_PKG_VERSION"),
+            HASH_PROFILE_VERSION,
+            completed_at,
+        )
+        .map_err(|error| RepositoryError::Other(error.to_string()))?;
+    ArtifactManifest::from_bundle(bundle)
+        .map_err(|error| RepositoryError::Other(error.to_string()))
 }
 
 fn run_overlap_review_gate(
@@ -2385,11 +2444,9 @@ fn strict_overlap_winner(
     incoming: &crate::domain::DownloadOverlapGalleryRef,
     candidate: &crate::domain::DownloadOverlapCandidate,
 ) -> Option<StrictOverlapWinner> {
-    // Never discard an uncensored donor before its pixels have been merged.
-    // Unique content on both sides always requires an explicit page choice.
-    if (candidate.existing_unique_pages > 0 && candidate.incoming_unique_pages > 0)
-        || crate::infrastructure::automatic_uncensored_merge_source(incoming, candidate).is_some()
-    {
+    // Both the UI and this guard use the same native proof. Preserve a
+    // pending merge donor even when every scene has a counterpart.
+    if crate::infrastructure::automatic_uncensored_merge_source(incoming, candidate).is_some() {
         return None;
     }
     if incoming.gallery_id == candidate.existing.gallery_id
@@ -2399,6 +2456,20 @@ fn strict_overlap_winner(
     }
     let incoming_page_count = incoming.page_count;
     let existing_page_count = candidate.existing.page_count;
+    if candidate.trusted_match && incoming_page_count == existing_page_count
+        && incoming.language.is_some() && incoming.language == candidate.existing.language
+        && overlap_artists_intersect(&incoming.artists, &candidate.existing.artists)
+    {
+        return Some(if overlap_edition_preference(&incoming.title)
+            > overlap_edition_preference(&candidate.existing.title) {
+            StrictOverlapWinner::Incoming
+        } else {
+            StrictOverlapWinner::Existing
+        });
+    }
+    if candidate.existing_unique_pages > 0 && candidate.incoming_unique_pages > 0 {
+        return None;
+    }
     if candidate.matched_pages == 0 {
         return None;
     }
@@ -2414,8 +2485,25 @@ fn strict_overlap_winner(
     // Complete directional containment is stronger evidence than an edition
     // title marker. Every page on the contained side must be accounted for by
     // a monotonic mapping, while match/run minima scale down for short works.
+    // The detector labels high coverage on *both* sides NearEquivalent first.
+    // An insertion in the middle can split a perfect smaller-side sequence.
+    use crate::domain::DownloadOverlapRelation::{
+        ExistingContainsIncoming, IncomingContainsExisting, NearEquivalent, TranslationEdition,
+    };
+    if candidate.relation == TranslationEdition
+        && (incoming.language.is_none()
+            || incoming.language != candidate.existing.language
+            || !overlap_artists_intersect(&incoming.artists, &candidate.existing.artists))
+    {
+        return None;
+    }
+    if candidate.relation == NearEquivalent
+        && candidate.existing_coverage.min(candidate.incoming_coverage) < 0.95
+    {
+        return None;
+    }
     let complete_containment_direction = match candidate.relation {
-        crate::domain::DownloadOverlapRelation::IncomingContainsExisting
+        IncomingContainsExisting | NearEquivalent | TranslationEdition
             if incoming_page_count > existing_page_count =>
         {
             Some((
@@ -2426,7 +2514,7 @@ fn strict_overlap_winner(
                 existing_page_count,
             ))
         }
-        crate::domain::DownloadOverlapRelation::ExistingContainsIncoming
+        ExistingContainsIncoming | NearEquivalent | TranslationEdition
             if existing_page_count > incoming_page_count =>
         {
             Some((
@@ -2439,16 +2527,34 @@ fn strict_overlap_winner(
         }
         _ => None,
     };
-    if let Some((winner, loser_coverage, contained_unique_pages, _larger, smaller)) =
+    if let Some((winner, loser_coverage, contained_unique_pages, larger, smaller)) =
         complete_containment_direction
     {
+        let in_bounds = candidate.page_pairs.iter().all(|pair| {
+            (1..=incoming_page_count).contains(&pair.incoming_source_page)
+                && (1..=existing_page_count).contains(&pair.existing_source_page)
+        });
         let page_pairs_are_strictly_increasing = candidate.page_pairs.windows(2).all(|pair| {
             pair[0].incoming_source_page < pair[1].incoming_source_page
                 && pair[0].existing_source_page < pair[1].existing_source_page
         });
         let required_matched_pages = 4_u32.min(smaller);
         let required_aligned_run = 2_u32.min(candidate.matched_pages);
+        let claimed_full_match =
+            candidate.matched_pages == smaller && contained_unique_pages == 0;
+        if matches!(candidate.relation, NearEquivalent | TranslationEdition)
+            && claimed_full_match
+            && (!in_bounds
+                || !page_pairs_are_strictly_increasing
+                || candidate.page_pairs.len() != smaller as usize
+                || candidate.existing_unique_pages.max(candidate.incoming_unique_pages)
+                    != larger - smaller)
+        {
+            // Do not fall through to the balanced rule on inconsistent evidence.
+            return None;
+        }
         if loser_coverage >= 1.0
+            && in_bounds
             && contained_unique_pages == 0
             && candidate.matched_pages == smaller
             && candidate.page_pairs.len() == candidate.matched_pages as usize
@@ -2505,6 +2611,26 @@ fn strict_overlap_winner(
         && informative_match_ratio >= 0.75
         && (smaller_page_count > 3 || candidate.exact_pages == candidate.matched_pages))
         .then_some(winner)
+}
+
+/// Paid review must not race the local sweep. An existing winner removes
+/// the incoming album and settles all its edges. If the incoming album wins,
+/// only the directly proven edges are removed. A merge changes the evidence.
+pub(crate) fn manual_overlap_candidate_ids(review: &DownloadOverlapReview) -> Vec<&str> {
+    let mut manual = Vec::new();
+    for candidate in review.candidates.iter().filter(|c| c.decision.is_none()) {
+        if crate::infrastructure::automatic_uncensored_merge_source(&review.incoming, candidate)
+            .is_some()
+        {
+            return Vec::new();
+        }
+        match strict_overlap_winner(&review.incoming, candidate) {
+            Some(StrictOverlapWinner::Existing) => return Vec::new(),
+            Some(StrictOverlapWinner::Incoming) => {}
+            None => manual.push(candidate.candidate_id.as_str()),
+        }
+    }
+    manual
 }
 
 fn validate_strict_overlap_automatic_decision(
@@ -2567,10 +2693,15 @@ fn validate_manual_containment_batch(
                 && request.candidate_id.as_deref() == Some(candidate.candidate_id.as_str())
         })
         .ok_or_else(invalid)?;
+    use crate::domain::DownloadOverlapRelation::{
+        ExistingContainsIncoming, IncomingContainsExisting, NearEquivalent, TranslationEdition,
+    };
     let (winner, keeper, excluded, coverage, unique) = match request.action {
         DownloadOverlapDecisionAction::RemoveExistingContinue
-            if selected.relation
-                == crate::domain::DownloadOverlapRelation::IncomingContainsExisting
+            if matches!(
+                selected.relation,
+                IncomingContainsExisting | NearEquivalent | TranslationEdition
+            )
                 && review.incoming.page_count > selected.existing.page_count =>
         {
             (
@@ -2582,8 +2713,10 @@ fn validate_manual_containment_batch(
             )
         }
         DownloadOverlapDecisionAction::RemoveIncoming
-            if selected.relation
-                == crate::domain::DownloadOverlapRelation::ExistingContainsIncoming
+            if matches!(
+                selected.relation,
+                ExistingContainsIncoming | NearEquivalent | TranslationEdition
+            )
                 && selected.existing.page_count > review.incoming.page_count =>
         {
             (
@@ -3074,6 +3207,7 @@ mod tests {
                 entry_id: "incoming-entry".to_owned(),
                 gallery_id: GalleryId::new(200).unwrap(),
                 title: "Incoming B".to_owned(),
+                language: None,
                 artists: vec!["artist".to_owned()],
                 page_count: 25,
             },
@@ -3083,11 +3217,14 @@ mod tests {
             policy_version: 1,
             incoming_fingerprint: "b".repeat(64),
             candidates: vec![crate::domain::DownloadOverlapCandidate {
+                trusted_match: false,
+                ai_pairs: Vec::new(),
                 candidate_id: "strict-candidate".to_owned(),
                 existing: crate::domain::DownloadOverlapGalleryRef {
                     entry_id: "existing-entry".to_owned(),
                     gallery_id: GalleryId::new(100).unwrap(),
                     title: "Existing A".to_owned(),
+                    language: None,
                     artists: vec!["artist".to_owned()],
                     page_count: 20,
                 },
@@ -3156,6 +3293,65 @@ mod tests {
             pair.exact_sha256 = index < 4;
         }
         review
+    }
+
+    #[test]
+    fn near_equivalent_with_one_middle_insertion_is_complete_in_both_directions() {
+        let mut review = strict_automatic_review();
+        review.incoming.page_count = 48;
+        let c = &mut review.candidates[0];
+        c.existing.page_count = 49;
+        c.relation = DownloadOverlapRelation::NearEquivalent;
+        c.confidence = 0.9551;
+        c.matched_pages = 48;
+        c.exact_pages = 4;
+        c.visual_pages = 44;
+        c.existing_coverage = 48.0 / 49.0;
+        c.incoming_coverage = 1.0;
+        c.existing_unique_pages = 1;
+        c.incoming_unique_pages = 0;
+        c.longest_aligned_run = 27;
+        c.page_pairs = (1..=48)
+            .map(|page| crate::domain::DownloadOverlapPagePair {
+                incoming_source_page: page,
+                existing_source_page: if page <= 21 { page } else { page + 1 },
+                exact_sha256: page <= 4,
+                ..c.page_pairs[0].clone()
+            })
+            .collect();
+        let mut request = strict_automatic_request();
+        request.action = DownloadOverlapDecisionAction::RemoveIncoming;
+        validate_strict_overlap_automatic_decision(&review, &request).unwrap();
+        assert!(manual_overlap_candidate_ids(&review).is_empty());
+        let mut invalid = review.clone();
+        invalid.candidates[0].page_pairs[21].existing_source_page = 21;
+        assert!(validate_strict_overlap_automatic_decision(&invalid, &request).is_err());
+        invalid.candidates[0].page_pairs[21].existing_source_page = 50;
+        assert!(validate_strict_overlap_automatic_decision(&invalid, &request).is_err());
+        invalid = review.clone();
+        invalid.candidates[0].existing_coverage = 0.949;
+        assert!(validate_strict_overlap_automatic_decision(&invalid, &request).is_err());
+        invalid = review.clone();
+        invalid.candidates[0].relation = DownloadOverlapRelation::TranslationEdition;
+        assert!(validate_strict_overlap_automatic_decision(&invalid, &request).is_err());
+        assert_eq!(manual_overlap_candidate_ids(&invalid), vec!["strict-candidate"]);
+        invalid.incoming.language = Some(crate::domain::Language::Korean);
+        invalid.candidates[0].existing.language = Some(crate::domain::Language::Japanese);
+        assert!(validate_strict_overlap_automatic_decision(&invalid, &request).is_err());
+        invalid.candidates[0].existing.language = invalid.incoming.language;
+        validate_strict_overlap_automatic_decision(&invalid, &request).unwrap();
+        assert!(manual_overlap_candidate_ids(&invalid).is_empty());
+        invalid.candidates[0].existing.artists.clear();
+        assert!(validate_strict_overlap_automatic_decision(&invalid, &request).is_err());
+        let c = &mut review.candidates[0];
+        std::mem::swap(&mut c.existing.page_count, &mut review.incoming.page_count);
+        std::mem::swap(&mut c.existing_coverage, &mut c.incoming_coverage);
+        std::mem::swap(&mut c.existing_unique_pages, &mut c.incoming_unique_pages);
+        for p in &mut c.page_pairs {
+            std::mem::swap(&mut p.existing_source_page, &mut p.incoming_source_page);
+        }
+        validate_strict_overlap_automatic_decision(&review, &strict_automatic_request()).unwrap();
+        assert!(manual_overlap_candidate_ids(&review).is_empty());
     }
 
     #[test]
@@ -4368,6 +4564,11 @@ mod tests {
             .join("downloads")
             .join(reserved_manifest.as_str())
             .exists());
+        // Simulate an external change. A normal approval must never reopen
+        // the pages or restart comparison with other albums.
+        let page_path = root.join("downloads").join(paused_bundle.pages[0].relative_path.as_str());
+        let held_page = page_path.with_extension("offline");
+        std::fs::rename(&page_path, &held_page).unwrap();
         let calls_before_decision = source.calls();
 
         let candidate_id = review.candidates[0].candidate_id.clone();
@@ -4385,7 +4586,10 @@ mod tests {
             .unwrap();
         assert!(decided.resumed);
         assert!(!decided.cancelled);
-        wait_for_state(&service, &incoming_id, JobState::Completed, 100.0);
+        assert_eq!(decided.review.state, DownloadOverlapReviewState::Resolved);
+        let state = wait_for_state(&service, &incoming_id, JobState::Completed, 100.0);
+        assert_eq!(state.attempt, paused.attempt);
+        std::fs::rename(&held_page, &page_path).unwrap();
         assert_eq!(source.calls(), calls_before_decision);
         let completed_bundle = repository
             .pipeline_artifact_bundle(&DownloadEntryId::new(incoming_id).unwrap())
@@ -4865,7 +5069,8 @@ mod tests {
                     &[(
                         candidate.candidate_id.clone(),
                         candidate.existing_fingerprint.clone()
-                    )]
+                    )],
+                    None,
                 )
                 .is_err(),
             "the transaction must recheck witness availability after filesystem verification"
@@ -4959,7 +5164,8 @@ mod tests {
                 &[(
                     candidate.candidate_id.clone(),
                     candidate.existing_fingerprint.clone()
-                )]
+                )],
+                None,
             )
             .is_err());
         wait_for_state(&service, &second_id, JobState::ReviewRequired, 100.0);
@@ -4997,7 +5203,7 @@ mod tests {
             .quarantine_entries(vec![first_id], "removed by another review".into())
             .unwrap();
         let reconciled = supervisor.overlap_review_get(&review_id).unwrap().unwrap();
-        assert_eq!(reconciled.state, DownloadOverlapReviewState::Stale);
+        assert_eq!(reconciled.state, DownloadOverlapReviewState::Resolved);
         assert!(reconciled.revision > before.revision);
         assert!(reconciled
             .candidates

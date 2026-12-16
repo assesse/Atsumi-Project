@@ -814,7 +814,7 @@ describe("App Phase 3A backend flow", () => {
       ]);
       expect(fixture.appliedIds).toEqual(fixture.refs.slice(1).map((ref) => Number(ref.galleryId)));
       expect(fixture.appliedIds).not.toContain(Number(fixture.keeper.galleryId));
-      expect(container).toHaveTextContent("포함 앨범 3개 제외 완료");
+      await vi.waitFor(() => expect(container).toHaveTextContent("포함 앨범 3개 제외 완료"));
     } finally {
       await act(async () => root.unmount());
       container.remove();
@@ -4033,10 +4033,7 @@ describe("App Phase 3A backend flow", () => {
       });
       expect(document.querySelector(".download-overlap-dialog")).toBeNull();
       expect(container.querySelector('[aria-label="활동 기록"] .activity-count')).toBeNull();
-      await act(async () => {
-        container.querySelector<HTMLButtonElement>('button[aria-label="활동 기록"]')!.click();
-        await settle();
-      });
+      expect(container.querySelector("#activity-panel")).not.toBeNull();
       const panel = container.querySelector<HTMLElement>("#activity-automation-panel")!;
       expect(panel?.querySelector('[aria-label="승인 완료"]')).not.toBeNull();
       expect([...panel.querySelectorAll("button")].some((button) => button.textContent === "복원")).toBe(false);
@@ -4154,10 +4151,7 @@ describe("App Phase 3A backend flow", () => {
         clickButtonContaining(firstDialog, "승인");
         await settle();
       });
-      await act(async () => {
-        container.querySelector<HTMLButtonElement>('button[aria-label="활동 기록"]')!.click();
-        await settle();
-      });
+      expect(container.querySelector("#activity-panel")).not.toBeNull();
       const nextRow = [...container.querySelectorAll<HTMLElement>("#activity-automation-panel article")]
         .find((row) => row.textContent?.includes(nextHistoryItem.title))!;
       await act(async () => {
@@ -4256,7 +4250,17 @@ describe("App Phase 3A backend flow", () => {
       await act(async () => { root.render(<TestApp />); await settle(); });
       await openManualSequence(container);
       const dialog = () => document.querySelector<HTMLDialogElement>(".download-overlap-dialog")!;
-      const apply = async () => act(async () => { clickButtonContaining(dialog(), "1개 적용"); await settle(); });
+      const apply = async () => {
+        // The next comparison can already be visible while a shared album
+        // is still locked by the previous decision. Wait for the actual action.
+        const button = await vi.waitFor(() => {
+          const current = dialog().querySelector<HTMLButtonElement>(".overlap-group-actions .primary-button");
+          expect(current).toHaveTextContent("1개 적용");
+          expect(current).toBeEnabled();
+          return current!;
+        });
+        await act(async () => { button.click(); await settle(); });
+      };
       await apply();
       await vi.waitFor(() => expect(dialog()).toHaveTextContent("수동 판단 7000002"));
       expect(dialog()).toHaveTextContent("재검토 1개");
