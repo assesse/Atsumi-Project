@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import script from '../../../src-tauri/src/x_surface.js?raw';
+import rawScript from '../../../src-tauri/src/x_surface.js?raw';
+import frame from '../../../src-tauri/src/x_web_dom.js?raw';
+const script = rawScript.replace('__ATSUMI_X_WEB_FRAME__', () => frame.trim());
 import adScript from '../../../src-tauri/src/x_surface_ads.js?raw';
 const identity='<a data-testid="AppTabBar_Profile_Link" href="/alice"></a><button data-testid="SideNav_AccountSwitcher_Button"></button>';
 const post='<article data-testid="tweet"><div data-testid="User-Name"><a href="/creator/status/123456"><time>today</time></a></div><div data-testid="socialContext">Alex reposted</div><p data-testid="tweetText">Landscape</p><div data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/Fixture"></div><video></video><button data-testid="like">Like</button><button data-testid="reply">Reply</button><button data-testid="retweet">Repost</button></article>';
@@ -39,6 +41,99 @@ function adapter(html=identity+'<main role="main"><div data-testid="primaryColum
   return {doc,win,location,flush,update,status,handlers,windowHandlers,message,observations,timers,sourcePush,sourceReplace};
 }
 afterEach(()=>vi.restoreAllMocks());
+const webNav = `<a href="/home"></a>
+  <a href="/Alice"><span><svg data-icon="icon-person"></svg></span></a>
+  <button aria-haspopup="menu" data-slot="xds-menu-trigger"><img><span>Display</span><span>@alice</span></button>`;
+const webRow = `<div role="article" data-href="/artist/status/123456">
+  <a aria-hidden="true" href="/artist/status/123456"></a><article role="none">
+    <div><div><div data-anchor-to-hovered-child><a href="/artist">Author</a></div></div></div>
+    <div dir="auto"><span>Message</span></div>
+    <a href="/artist/status/123456/photo/1"><img src="https://pbs.twimg.com/media/fixture"></a>
+  </article></div>`;
+const webHtml = (nav=webNav, content=webRow) => `<div data-app-frame><div><div data-app-frame-nav>${nav}</div><div><main>${content}</main><aside></aside></div></div></div>`;
+it('binds x-web to the signed-in nav and main, independently of the post author and translated labels',()=>{
+  const a=adapter(webHtml());
+  a.win.__atsumiXSurface!.visibility(true);a.flush();
+  expect(a.status()).toMatchObject({state:'ready',owner:'alice',proof:{profile:true,account:true,primary:true}});
+  expect(a.doc.querySelector('article')?.hasAttribute('data-atsumi-x-web-post')).toBe(true);
+  expect(a.doc.querySelector('[data-atsumi-x-web-text]')?.textContent).toBe('Message');
+  expect(a.doc.querySelector('[data-atsumi-x-web-photo] img')).toBeTruthy();
+  a.message.mockClear();
+  clickTarget(a,a.doc.querySelector('[dir="auto"] span')!);
+  expect(decodeURIComponent(a.message.mock.calls.at(-1)![0])).toContain('kind=preview&value=/artist/status/123456');
+  a.doc.querySelector('[role="article"]')!.setAttribute('data-href','/other/status/456789');
+  a.update();
+  expect(a.doc.querySelector('[data-atsumi-x-web-post]')).toBeNull();
+  a.message.mockClear();clickTarget(a,a.doc.querySelector('[dir="auto"] span')!);
+  expect(a.message.mock.calls.some(([x])=>x.includes('kind=preview'))).toBe(false);
+});
+it('sends the two fullscreen destinations to the preview bridge without replacing the feed',()=>{
+  const a=adapter(webHtml());
+  a.win.__atsumiXSurface!.visibility(true);a.flush();
+  Object.defineProperty(a.doc,'hidden',{value:false,configurable:true});
+  const button=a.doc.createElement('button');a.doc.querySelector('article')!.append(button);
+  let path='/artist';
+  Object.assign(a.win,{__atsumiXWebVideo:{previewPath:(node:Element)=>node===button?path:null}});
+  for(const value of ['/artist','/artist/status/123456']){
+    path=value;
+    expect(clickTarget(a,button).preventDefault).toHaveBeenCalledOnce();
+    expect(bridgeEntries(a).at(-1)).toEqual(['videoSourcePreview',value]);
+    clickTarget(a,button,{ctrlKey:true});
+    expect(bridgeEntries(a).at(-1)).toEqual(['previewBackground',value]);
+  }
+  a.message.mockClear();path='/settings';clickTarget(a,button);
+  expect(bridgeEntries(a)).toEqual([]);
+  expect(a.location.pathname).toBe('/home');
+});
+
+it('preserves verified x-web ownership only for the same compact navigation and rechecks restored controls',()=>{
+  const a=adapter(webHtml());a.flush();
+  const nav=a.doc.querySelector('[data-app-frame-nav]')!;
+  nav.replaceChildren();a.update();
+  expect(a.status()).toMatchObject({state:'ready',owner:'alice',proof:{profile:false,account:false,primary:true}});
+  nav.innerHTML=webNav.replaceAll(/alice/ig,'bob');a.update();
+  expect(a.status().state).toBe('ownerChanged');
+  nav.replaceChildren();a.update();expect(a.status().state).toBe('loading');
+  const b=adapter(webHtml());b.flush();
+  const old=b.doc.querySelector('[data-app-frame-nav]')!;
+  old.replaceWith(old.cloneNode(false));b.update();
+  expect(b.status().state).toBe('loading');
+});
+it('drops x-web proof on login, ambiguous menus, a conflicting handle or a replacement shell',()=>{
+  const a=adapter(webHtml());a.flush();
+  a.doc.querySelector('main')!.insertAdjacentHTML('beforeend','<input type="password">');a.update();
+  expect(a.status().state).toBe('loginRequired');
+  a.doc.querySelector('input')!.remove();a.doc.querySelector('[data-app-frame-nav]')!.replaceChildren();a.update();
+  expect(a.status().state).toBe('loading');
+  const b=adapter(webHtml(webNav.replace('@alice','@other')));b.flush();
+  expect(b.status().state).toBe('ownerChanged');
+  for(const html of [webHtml(''),webHtml(webNav+webNav),webHtml('',webNav),webHtml(webNav.replace('/Alice','https://evil.test/Alice')),webHtml()+webHtml(),webHtml().replace('<aside></aside>','<main></main>')]) {
+    const x=adapter(html);x.flush();expect(x.status().state).toBe('loading');
+  }
+});
+it('keeps authenticated x-web history panes and removes only the redundant history switcher',()=>{
+  for (const feed of ['likes','bookmarks']) {
+    const a=adapter(webHtml(webNav,`<header data-page-header><div role="tablist"><button role="tab" aria-haspopup="menu">Filters</button><a href="/i/history/likes" role="tab">Liked</a></div></header>`+webRow),feed);
+    a.location.pathname=feed==='likes'?'/i/history/likes':'/i/history';a.flush();
+    expect(a.status().state).toBe('ready');
+    expect(a.doc.querySelector('[role="tablist"]')?.hasAttribute('data-atsumi-x-collection-tabs')).toBe(true);
+  }
+});
+it('matches an expanded x-web post by its personal author link and one current permalink outside quotes',()=>{
+  const detail=`<div data-navigation-stop><article>
+    <div data-anchor-to-hovered-child><a href="/artist">Author</a></div>
+    <div dir="auto"><span>First line</span></div>
+    <a data-base-ui-tooltip-trigger aria-current="page" href="/artist/status/123456">date</a>
+  </article></div>`;
+  const a=adapter(webHtml(webNav,detail),'preview');a.location.pathname='/artist/status/123456';a.flush();
+  expect(a.doc.querySelector('[data-atsumi-x-web-text]')?.textContent).toBe('First line');
+  for(const invalid of [detail.replace('/artist"','/other"'),detail.replace('123456','654321'),
+    detail.replace('<a data-base','<div role="link"><a data-base').replace('date</a>','date</a></div>'),
+    detail.replace('date</a>','date</a><a data-base-ui-tooltip-trigger aria-current="page" href="/artist/status/123456">date2</a>')]){
+    const b=adapter(webHtml(webNav,invalid),'preview');b.location.pathname='/artist/status/123456';b.flush();
+    expect(b.doc.querySelector('[data-atsumi-x-web-post]')).toBeNull();
+  }
+});
 function initialGapAdapter() {
   const a=wheelPlaybackAdapter();a.win.__atsumiXSurface!.playback(true);
   const media={time:0,start:1.227814,end:9.009341,ready:1,paused:false,seeking:false,error:null as null|{code:number},ranges:1};

@@ -117,7 +117,22 @@ it.skipIf(!browser)('keeps all official popup controls inside narrow panes witho
     };<\/script>`);
   try{
     const input=path.join(directory,'fixture.html');
-    fs.writeFileSync(input,`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';frame-src 'self' about:"><pre id="metrics" hidden></pre><script>const documents=${JSON.stringify(documents).replaceAll('<','\\u003c')};const scenes=${JSON.stringify(scenes)};for(let i=0;i<documents.length;i++){const frame=document.createElement('iframe');frame.style.cssText='border:0;width:'+scenes[i].width+'px;height:'+scenes[i].height+'px';frame.srcdoc=documents[i];document.body.appendChild(frame)}setTimeout(()=>document.getElementById('metrics').textContent=JSON.stringify([...document.querySelectorAll('iframe')].map(frame=>frame.contentWindow.measure())),500);<\/script>`);
+    fs.writeFileSync(input,`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';frame-src 'self' about:"><pre id="metrics" hidden></pre><script>
+      const documents=${JSON.stringify(documents).replaceAll('<','\\u003c')};
+      const scenes=${JSON.stringify(scenes)};
+      for(let i=0;i<documents.length;i++){
+        const frame=document.createElement('iframe');
+        frame.style.cssText='border:0;width:'+scenes[i].width+'px;height:'+scenes[i].height+'px';
+        frame.srcdoc=documents[i];
+        document.body.appendChild(frame);
+      }
+      // The parent load event waits for every srcdoc. Allow chat layout to settle
+      // only after all 96 panes have installed their measurement functions.
+      window.addEventListener('load',()=>setTimeout(()=>{
+        const metrics=[...document.querySelectorAll('iframe')].map(frame=>frame.contentWindow.measure());
+        document.getElementById('metrics').textContent=JSON.stringify(metrics);
+      },500),{once:true});
+    <\/script>`);
     const stdout=await new Promise<string>((resolve,reject)=>execFile(browser!,['--headless','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--host-resolver-rules=MAP * ~NOTFOUND',`--user-data-dir=${path.join(directory,'profile')}`,'--window-size=1000,800','--virtual-time-budget=1500','--dump-dom',pathToFileURL(input).href],{timeout:45000,maxBuffer:20*1024**2,encoding:'utf8',windowsHide:true},(error,out,stderr)=>error?reject(new Error(stderr||error.message)):resolve(out)));
     const json=/<pre id="metrics" hidden="">([^<]+)<\/pre>/.exec(stdout)?.[1];
     expect(json,'Offline Chromium must return all narrow-pane measurements').toBeTruthy();

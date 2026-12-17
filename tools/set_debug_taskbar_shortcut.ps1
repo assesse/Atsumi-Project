@@ -1,7 +1,8 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
   [Parameter(Mandatory = $true)][string]$ShortcutPath,
-  [Parameter(Mandatory = $true)][string]$BackupDirectory
+  [Parameter(Mandatory = $true)][string]$BackupDirectory,
+  [switch]$RefreshLauncher
 )
 
 # Update only an existing shortcut to this checkout's hidden debug launcher.
@@ -10,7 +11,10 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $launcher = Join-Path $PSScriptRoot 'start_debug_app_hidden.ps1'
 $expectedTarget = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$expectedArguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $launcher + '"'
+$argumentPrefix = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "'
+$expectedArguments = $argumentPrefix + $launcher + '"'
+$icon = Join-Path $projectRoot 'src-tauri\icons\icon.ico'
+$expectedIcon = $icon + ',0'
 $appId = 'local.atsumi.next.debug'
 $shortcutFullPath = (Resolve-Path -LiteralPath $ShortcutPath).Path
 if ([IO.Path]::GetExtension($shortcutFullPath) -ine '.lnk' -or
@@ -18,11 +22,20 @@ if ([IO.Path]::GetExtension($shortcutFullPath) -ine '.lnk' -or
   throw 'Expected an existing, non-redirected .lnk file.'
 }
 $shortcutShell = New-Object -ComObject WScript.Shell
+$beforeHash = (Get-FileHash -LiteralPath $shortcutFullPath -Algorithm SHA256).Hash
 $link = $shortcutShell.CreateShortcut($shortcutFullPath)
-if ($link.TargetPath -ine $expectedTarget -or
-    $link.Arguments -cne $expectedArguments -or
-    $link.WorkingDirectory -ine $projectRoot) {
+$needsLauncher = $link.Arguments -cne $expectedArguments -or $link.WorkingDirectory -ine $projectRoot
+if ($link.TargetPath -ine $expectedTarget -or ($needsLauncher -and -not $RefreshLauncher)) {
   throw 'Not this checkout''s debug launcher shortcut; nothing was written.'
+}
+if ($RefreshLauncher) {
+  # Recognize only the existing Atsumi dev command, never execute the old path.
+  $pattern = '^' + [regex]::Escape($argumentPrefix) + '[A-Za-z]:\\[^"\r\n]+\\tools\\start_debug_app_hidden\.ps1"$'
+  if ($link.Arguments -notmatch $pattern) { throw 'Not an Atsumi debug launcher.' }
+  foreach ($file in @($launcher, $icon, (Join-Path $PSScriptRoot 'run_tauri_dev.ps1'), (Join-Path $PSScriptRoot 'run_frontend.ps1'))) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing debug dependency: $file" }
+  }
+  $needsLauncher = $needsLauncher -or $link.IconLocation -ine $expectedIcon
 }
 
 if (-not ('AtsumiDebugShortcutIdentity' -as [type])) {
@@ -107,11 +120,11 @@ public static class AtsumiDebugShortcutIdentity {
 }
 
 $previousId = [AtsumiDebugShortcutIdentity]::Read($shortcutFullPath)
-if ($previousId -ceq $appId) {
+if ($previousId -ceq $appId -and -not $needsLauncher) {
   [pscustomobject]@{ Changed = $false; Shortcut = $shortcutFullPath; AppId = $appId }
   return
 }
-if (-not $PSCmdlet.ShouldProcess($shortcutFullPath, 'Back up and separate the debug taskbar identity')) {
+if (-not $PSCmdlet.ShouldProcess($shortcutFullPath, 'Back up and verify the Atsumi debug shortcut')) {
   return
 }
 New-Item -ItemType Directory -Path $BackupDirectory -Force | Out-Null
@@ -119,27 +132,42 @@ $backupRoot = (Resolve-Path -LiteralPath $BackupDirectory).Path
 $suffix = [guid]::NewGuid().ToString('N')
 $backup = Join-Path $backupRoot (([IO.Path]::GetFileName($shortcutFullPath)) + '.' + $suffix + '.backup')
 $temporary = Join-Path ([IO.Path]::GetDirectoryName($shortcutFullPath)) ('.atsumi-debug-' + $suffix + '.lnk')
-$beforeHash = (Get-FileHash -LiteralPath $shortcutFullPath -Algorithm SHA256).Hash
 Copy-Item -LiteralPath $shortcutFullPath -Destination $backup
 if ((Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash -cne $beforeHash) {
   throw 'Shortcut backup verification failed.'
 }
 try {
   Copy-Item -LiteralPath $shortcutFullPath -Destination $temporary
-  [AtsumiDebugShortcutIdentity]::Write($temporary, $appId)
-  $verified = $shortcutShell.CreateShortcut($temporary)
+  $expected = @{}
   foreach ($field in @('TargetPath', 'Arguments', 'WorkingDirectory', 'Description', 'IconLocation', 'Hotkey', 'WindowStyle')) {
-    if ($verified.$field -cne $link.$field) { throw "Unexpected shortcut change: $field" }
+    $expected[$field] = $link.$field
   }
-  if ([AtsumiDebugShortcutIdentity]::Read($temporary) -cne $appId) { throw 'Debug AppID did not persist.' }
+  if ($needsLauncher) {
+    $candidate = $shortcutShell.CreateShortcut($temporary)
+    $candidate.Arguments = $expectedArguments
+    $candidate.WorkingDirectory = $projectRoot
+    $candidate.IconLocation = $expectedIcon
+    $candidate.Save()
+    $expected.Arguments = $expectedArguments
+    $expected.WorkingDirectory = $projectRoot
+    $expected.IconLocation = $expectedIcon
+  }
+  [AtsumiDebugShortcutIdentity]::Write($temporary, $appId)
+  $verify = {
+    param([string]$Path)
+    $verified = $shortcutShell.CreateShortcut($Path)
+    foreach ($field in $expected.Keys) {
+      if ($verified.$field -cne $expected[$field]) { throw "Unexpected shortcut change: $field" }
+    }
+    if ([AtsumiDebugShortcutIdentity]::Read($Path) -cne $appId) { throw 'Debug AppID did not persist.' }
+  }
+  & $verify $temporary
   if ((Get-FileHash -LiteralPath $shortcutFullPath -Algorithm SHA256).Hash -cne $beforeHash) {
     throw 'Shortcut was edited concurrently; refusing replacement.'
   }
   [IO.File]::Replace($temporary, $shortcutFullPath, [NullString]::Value)
   [AtsumiDebugShortcutIdentity]::NotifyChanged($shortcutFullPath)
-  if ([AtsumiDebugShortcutIdentity]::Read($shortcutFullPath) -cne $appId) {
-    throw 'Final shortcut verification failed; backup is preserved.'
-  }
+  & $verify $shortcutFullPath
   [pscustomobject]@{ Changed = $true; Shortcut = $shortcutFullPath; AppId = $appId; PreviousAppId = $previousId; Backup = $backup }
 } finally {
   if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }

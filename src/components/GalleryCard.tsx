@@ -9,6 +9,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
+  type PointerEvent,
 } from "react";
 import type { Gallery, GalleryDisplayMode, GalleryId, ViewId } from "../core/types";
 import type { ExplorationExclusionContext, InternalArtifactScanProgress } from "../api/contracts";
@@ -173,6 +174,28 @@ function GalleryCardComponent({
   const cardRef = useRef<HTMLElement>(null);
   const wasSelected = useRef(selected);
   const pointerFocus = useRef(false);
+  const revealRef = useRef<HTMLDivElement>(null);
+  const lastPoint = useRef<{ x: number; y: number } | null>(null);
+  const resetTagPointer = useCallback(() => {
+    lastPoint.current = null;
+    revealRef.current?.removeAttribute("data-pointer-ready");
+  }, []);
+  useLayoutEffect(resetTagPointer, [resetTagPointer, gallery.id, displayMode, compactFavoriteTagCount]);
+
+  // The reveal moves over the thumbnail. Wait for a new pointer movement
+  // after it settles, even if the user has paused in the middle of a click.
+  const trackTagPointer = (event: PointerEvent<HTMLElement>) => {
+    const panel = revealRef.current;
+    if (!panel || panel.hasAttribute("data-pointer-ready") || event.pointerType === "touch") return;
+    const last = lastPoint.current;
+    const { clientX: x, clientY: y } = event;
+    if (!last || event.buttons || panel.getAnimations?.().some(a => a.pending || a.playState === "running")) {
+      lastPoint.current = { x, y };
+      return;
+    }
+    if (Math.hypot(x - last.x, y - last.y) >= 3) panel.dataset.pointerReady = "true";
+  };
+
   const contentRef = useRef<HTMLDivElement>(null);
   const tagListRef = useRef<HTMLDivElement>(null);
   const tagChipRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -399,6 +422,10 @@ function GalleryCardComponent({
       ].filter(Boolean).join(", ")}
       onKeyDown={(event) => { if (!menu.onKeyDown(event)) selectFromKeyboard(event); }}
       onKeyDownCapture={() => { pointerFocus.current = false; }}
+      onPointerEnter={compactFavoriteTagCount ? trackTagPointer : undefined}
+      onPointerMove={compactFavoriteTagCount ? trackTagPointer : undefined}
+      onPointerLeave={compactFavoriteTagCount ? resetTagPointer : undefined}
+      onPointerCancel={compactFavoriteTagCount ? resetTagPointer : undefined}
       onPointerDownCapture={() => { pointerFocus.current = true; }}
       onFocus={() => onKeyboardFocus?.(gallery.id)}
       onClick={(event) => {
@@ -484,7 +511,17 @@ function GalleryCardComponent({
               <b>{compactFavoriteTagCount}</b>
             </span>
             <div
+              ref={revealRef}
               className="compact-favorite-reveal"
+              onClickCapture={event => {
+                // Keyboard activation has no click count and remains available.
+                if (!event.detail || event.currentTarget.dataset.pointerReady) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (!isExplorationBlind && event.detail === 1) {
+                  onSelect(gallery.id, { ctrlKey: event.ctrlKey || event.metaKey, shiftKey: event.shiftKey });
+                }
+              }}
               aria-label={`즐겨찾기 태그 ${compactFavoriteTagCount}개: ${compactFavoriteTags.join(", ")}`}
             >
               <div className="compact-favorite-reveal-heading" aria-hidden="true">

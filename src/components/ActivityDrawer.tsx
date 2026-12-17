@@ -1,3 +1,4 @@
+import { LoadMoreButton } from "./ListNavigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { DownloadOverlapAutomationHistoryItem } from "../api/contracts";
 import type { QueueSnapshot } from "../api/workConsole";
@@ -11,11 +12,14 @@ import { GalleryProcessingBadge } from "./GalleryProcessingBadge";
 import { splitGalleryTitle } from "./galleryCardLayout";
 import type { DownloadOverlapContainmentGroup } from "../state/downloadOverlapContainment";
 import { requiresManualOverlapApproval } from "../state/manualOverlapSequence";
-import { initialAiView, type AiRow } from "../downloadOverlap/ai";
+import { loadAiView, type AiRow } from "../downloadOverlap/ai";
 import { OverlapAiPanel } from "./OverlapAiPanel";
+import { galleryCoverThumbnailKey, type ThumbnailClient } from "../thumbnail";
 import "./ActivityDrawer.css";
 
 type ActivityDrawerProps = {
+  coverCache?: ThumbnailClient;
+  readability?: { count: number; open: () => void };
   queueEstimate?: QueueSnapshot | null;
   queueError?: string | null;
   queuePanel?: ReactNode;
@@ -39,7 +43,8 @@ type ActivityDrawerProps = {
   danbooruActivities?: DanbooruSessionActivity[];
   duplicateExcludedGalleryIds?: ReadonlySet<GalleryId>;
   onClose: () => void;
-  onReview: (id: GalleryId) => void;
+  onReview: (id: GalleryId, next?: { reviewId: string; incomingGalleryId: GalleryId }) => void;
+  onAiRows?: (rows?: readonly AiRow[]) => void;
   onOpenLinkedGallery?: (id: number) => void;
   onReviewOverlap?: (reviewId: string, galleryId: GalleryId) => void;
   onAcknowledgeAutomationHistory?: (reviewId: string) => void;
@@ -140,7 +145,21 @@ const formatOccurredAt = (occurredAt: string): string => {
   }).format(timestamp);
 };
 
+// Snapshot only. Opening the history must never queue thumbnail requests or
+// resurrect excluded media. The status icon remains if the blob is evicted.
+function ActivityCover({ gallery, cache, children }: { gallery: Gallery; cache?: ThumbnailClient; children: ReactNode }) {
+  const snapshot = cache?.getSnapshot(galleryCoverThumbnailKey(gallery));
+  const asset = snapshot?.status === "resolved" ? snapshot.asset : null;
+  if (asset?.kind !== "image" || !asset.url.startsWith("blob:")) return children;
+  return <span className="activity-cover">
+    <img key={asset.url} src={asset.url} alt="" decoding="async" onError={event => { event.currentTarget.hidden = true; }} />
+    {children}
+  </span>;
+}
+
 export function ActivityDrawer({
+  coverCache,
+  readability,
   queueEstimate,
   queueError,
   queuePanel,
@@ -172,12 +191,13 @@ export function ActivityDrawer({
   onLoadMoreAutomationHistory,
   onStartAutomationSequence,
   onReviewAi,
+  onAiRows,
   onRetry,
   onCancel,
   pendingEntryIds = new Set(),
 }: ActivityDrawerProps) {
   const [showAi, setShowAi] = useState(false);
-  const [aiView, setAiView] = useState(initialAiView);
+  const [aiView, setAiView] = useState(loadAiView);
   const [omitted, setOmitted] = useState<Set<string>>(new Set());
   const closeButton = useRef<HTMLButtonElement>(null);
   const [activeSection, setActiveSection] = useState<"session" | "automation" | "queue">("session");
@@ -227,6 +247,7 @@ export function ActivityDrawer({
     priority,
     items: feed.filter((item) => item.priority === priority),
   })).filter((group) => group.items.length > 0);
+  const needsReview = feedGroups.find(group => group.priority === 0)?.items.length ?? 0;
   const liveAutomaticByReviewId = new Map(latestAutomaticActivities.map((activity) => [activity.reviewId, activity]));
   const persistedReviewIds = new Set(automationHistory.map((item) => item.reviewId));
   const automationReviewRows = [
@@ -304,7 +325,7 @@ export function ActivityDrawer({
           aria-controls="activity-session-panel"
           className={`mini-command${activeSection === "session" ? " is-active" : ""}`}
           onClick={() => setActiveSection("session")}
-        >작업 중</button>
+        >이번 실행</button>
         <button
           type="button"
           role="tab"
@@ -320,14 +341,17 @@ export function ActivityDrawer({
       {activeSection === "queue" ? queuePanel : null}
       {activeSection === "session" && containment}
       {activeSection === "session" ? <div id="activity-session-panel" role="tabpanel" className="activity-list">
-        <p className="activity-history-note">이번 앱 실행에서 관찰한 작업입니다. 대기·실행뿐 아니라 완료·중단도 포함합니다.</p>
+        <div className="activity-session-summary">
+          <span>이번 실행 · 최근 {feed.length}건</span>
+          {needsReview > 0 && <strong title="이 목록에서 직접 판단이 필요한 작업">검토 필요 {needsReview}건</strong>}
+        </div>
         {allSessionActivities.length > RECENT_ACTIVITY_LIMIT ? (
           <p className="activity-history-note" title="이전 작업은 대기 큐 또는 앨범 상세에서 확인·취소할 수 있습니다.">최근 {RECENT_ACTIVITY_LIMIT}개만 표시합니다.</p>
         ) : null}
         {feedGroups.map((group) => (
           <section key={group.priority} className="activity-state-group" aria-labelledby={`activity-state-${group.priority}`}>
             <h3 id={`activity-state-${group.priority}`} className="activity-state-heading">{group.label}</h3>
-            {group.items.map((item) => {
+            {group.items.map((item, position) => {
               if (item.kind === "danbooru") {
                 const { activity } = item;
                 return (
@@ -382,7 +406,9 @@ export function ActivityDrawer({
                   className={`activity-item${warning ? " warning" : ""}${complete ? " complete" : ""}${duplicateProcessed ? " duplicate-resolved" : ""}`}
                 >
                   {duplicateProcessed ? <span className="activity-icon" role="img" title={duplicateProcessedDetail} aria-label={duplicateProcessedDetail}><FluentIcon glyph="\uE73E" /></span>
-                    : <GalleryProcessingBadge gallery={gallery} />}
+                    : <ActivityCover gallery={gallery} cache={download.state === "quarantined" || duplicateExcludedGalleryIds.has(gallery.id) ? undefined : coverCache}>
+                        <GalleryProcessingBadge gallery={gallery} />
+                      </ActivityCover>}
                   <div>
                     <strong title={gallery.title}>{splitGalleryTitle(gallery.title, gallery.subtitle).primary}</strong>
                     <span>{gallery.artist} · #{gallery.id}</span>
@@ -400,7 +426,15 @@ export function ActivityDrawer({
                       <button type="button" className="mini-command" onClick={() => onOpenLinkedGallery(linkedTarget)}>새 번호 #{linkedTarget}</button>
                     ) : null}
                     {!duplicateProcessed && download.state === "review_required" ? (
-                      <button type="button" className="mini-command" disabled={pending} onClick={() => onReview(gallery.id)}>검토</button>
+                      <button type="button" className="mini-command" disabled={pending} onClick={() => {
+                        const next = group.items.slice(position + 1).find(entry => entry.kind === "download"
+                          && entry.gallery.download?.state === "review_required" && entry.gallery.download.reviewKind === "gallery_duplicate"
+                          && entry.gallery.download.reviewId && !applyingReviews?.has(entry.gallery.download.reviewId)
+                          && !duplicateExcludedGalleryIds.has(entry.gallery.id));
+                        if (next?.kind === "download" && next.gallery.download?.reviewId)
+                          onReview(gallery.id, { reviewId: next.gallery.download.reviewId, incomingGalleryId: next.gallery.id });
+                        else onReview(gallery.id);
+                      }}>검토</button>
                     ) : null}
                     {retryable ? (
                       <button type="button" className="mini-command" disabled={pending} onClick={() => onRetry(gallery.id)}>재시도</button>
@@ -433,10 +467,19 @@ export function ActivityDrawer({
                 {automationSequenceLoading ? <><span className="spinner" /> 검토 목록 준비 중…</> : <><FluentIcon glyph="\uE8FD" /> 검토 필요 목록</>}
               </button>
               {onReviewAi && <button className="mini-command" type="button" aria-pressed={showAi}
-                onClick={() => setShowAi(value => !value)}>{showAi ? "AI 분류 닫기" : "AI 분류"}</button>}
+                onClick={() => setShowAi(value => !value)}>
+                <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"
+                  strokeWidth="1.4" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+                  <path d="M6.5 3.5C7.3 7.4 8.1 8.2 12 9c-3.9.8-4.7 1.6-5.5 5.5C5.7 10.6 4.9 9.8 1 9c3.9-.8 4.7-1.6 5.5-5.5Z M12.5 1.5v4m-2-2h4" />
+                </svg>
+                {showAi ? "AI 분류 닫기" : "AI 분류"}
+              </button>}
+              {readability && <button className="mini-command" type="button" onClick={readability.open}>
+                가독성 비교 {readability.count}쌍
+              </button>}
             </div>
           ) : null}
-          {showAi && onReviewAi ? <OverlapAiPanel view={aiView} setView={setAiView} onReview={onReviewAi}
+          {showAi && onReviewAi ? <OverlapAiPanel view={aiView} setView={setAiView} onReview={onReviewAi} onRows={onAiRows}
             applyingReviews={applyingReviews} failedReviews={failedReviews}
             omitted={omitted} setOmitted={setOmitted} onSequence={onStartAutomationSequence}
             sequenceBusy={automationSequenceLoading || automationHistoryPendingReviewIds.size > 0} /> : <>
@@ -510,10 +553,8 @@ export function ActivityDrawer({
               <span>자동 판본 분류 결과가 생기면 여기에 영구 보관됩니다.</span>
             </div>
           ) : null}
-          {automationHistory.length < automationHistoryTotalItems ? (
-            <button type="button" className="mini-command activity-history-more" disabled={automationHistoryLoading} onClick={onLoadMoreAutomationHistory}>
-              {automationHistoryLoading ? "불러오는 중" : "더 보기"}
-            </button>
+          {onLoadMoreAutomationHistory && automationHistory.length < automationHistoryTotalItems ? (
+            <LoadMoreButton busy={automationHistoryLoading} onClick={onLoadMoreAutomationHistory} />
           ) : null}
           </>}
         </div>

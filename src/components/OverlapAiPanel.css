@@ -1,90 +1,211 @@
-.activity-history-toolbar .mini-command[aria-pressed="true"],
-.overlap-ai .mini-command[aria-pressed="true"] {
-  background: var(--primary-soft);
-  border-color: var(--primary);
-  color: var(--primary-strong);
-}
 .overlap-ai {
+  container: ai-panel / inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 9px;
+  gap: 12px;
   min-width: 0;
-  padding: 5px 1px;
+  padding: 8px 0 0;
   font-size: var(--font-size-min);
   font-variant-numeric: tabular-nums;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.overlap-ai :is(.mini-command, .text-button, .primary-button) { min-height: 30px; padding: 4px 8px; font-size: inherit; }
-.overlap-ai .ai-filters, .overlap-ai .ai-limits { display: grid; gap: 6px; }
-.overlap-ai .ai-filters { display: flex; flex-wrap: wrap; gap: 4px; }
-.overlap-ai .ai-filters button { padding: 3px 7px; white-space: normal; }
-.overlap-ai .ai-settings, .overlap-ai .ai-progress {
-  display: grid;
+
+.overlap-ai :is(.mini-command, .text-button, .ai-start) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  height: auto;
   min-width: 0;
-  gap: 8px;
-  padding: 10px;
+  padding: 0 10px;
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: 8px;
+  color: var(--text-soft);
+  background: var(--surface);
+  font-size: var(--font-size-min);
+  font-weight: 600;
+  line-height: 18px;
+  transition: background-color 120ms, border-color 120ms, color 120ms;
+}
+.overlap-ai :is(.mini-command, .text-button):hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+.overlap-ai button:disabled { cursor: default; opacity: .55; }
+.overlap-ai .fluent { flex: none; font-size: 16px; }
+.overlap-ai .ai-results-heading, .overlap-ai .ai-key, .overlap-ai .ai-pair,
+.overlap-ai .ai-check, .overlap-ai .ai-pages { display: flex; align-items: center; gap: 6px; }
+.overlap-ai .ai-results-heading { flex-wrap: wrap; }
+.overlap-ai .ai-results-heading strong { font-size: 16px; margin-right: auto; }
+.overlap-ai .ai-results-heading b { margin-left: 3px; color: var(--primary-strong); }
+.overlap-ai .ai-results-heading .text-button { padding-inline: 8px; border-color: transparent; background: transparent; }
+
+/* Model, estimate and transfer notice share one surface. */
+.overlap-ai .ai-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 6px 12px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
   background: var(--surface-soft);
 }
-.overlap-ai .ai-progress { gap: 3px; background: var(--surface); }
+.overlap-ai details { min-width: 0; }
+.overlap-ai summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  border-radius: 6px;
+  color: var(--text-soft);
+  cursor: pointer;
+  list-style: none;
+  word-break: keep-all;
+}
+.overlap-ai summary::-webkit-details-marker { display: none; }
+.overlap-ai summary::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: -3px 3px 0 auto;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.overlap-ai details[open] > summary::after { transform: rotate(225deg); margin-top: 3px; }
+.overlap-ai summary:focus-visible { outline: 2px solid var(--primary-strong); outline-offset: 2px; }
+.overlap-ai .ai-options > summary, .overlap-ai .ai-plan summary { padding-inline: 4px; }
+.overlap-ai .ai-options > summary strong { flex: 1; color: var(--text); font-size: 14px; }
+.overlap-ai .ai-options > summary::after { margin-left: 2px; }
+.overlap-ai .ai-options > summary span:not(.fluent) { color: var(--muted); }
+.overlap-ai .ai-plan { display: flex; flex-wrap: wrap; gap: 6px 8px; padding-top: 6px; border-top: 1px solid var(--line); }
+.overlap-ai .ai-plan details { flex: auto; }
+.overlap-ai .ai-plan details[open] { flex-basis: 100%; }
+.overlap-ai .ai-plan b { color: var(--text); }
+.overlap-ai .ai-cost {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  margin-left: auto;
+  padding-inline: 4px;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+.overlap-ai .ai-cost b { color: var(--primary-strong); }
+.overlap-ai p { margin: 0; color: var(--muted); }
+.overlap-ai .ai-transfer strong { color: var(--text-soft); }
+.overlap-ai .ai-start { margin-top: 4px; width: 100%; appearance: none; }
+.overlap-ai .ai-start:not(:disabled) { background: var(--primary); color: var(--canvas); border-color: transparent; }
+.overlap-ai .ai-start:hover:not(:disabled) { background: var(--primary-strong); }
+.overlap-ai .ai-progress {
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  background: var(--surface);
+  border-radius: 8px;
+}
 .overlap-ai progress { width: 100%; accent-color: var(--primary); }
-.overlap-ai .ai-limits { grid-template-columns: 1.15fr 1fr 1fr; }
-.overlap-ai .ai-cost > div { margin: 6px 0; padding: 6px 8px; border-radius: 5px; background: var(--surface); }
-.overlap-ai .ai-model, .overlap-ai .ai-limits label { display: grid; gap: 3px; min-width: 0; }
+
+.overlap-ai .ai-controls { display: grid; gap: 10px; padding-block: 8px; }
+.overlap-ai .ai-limits { display: grid; grid-template-columns: 1.15fr 1fr 1fr; gap: 8px; }
+.overlap-ai .ai-limits label > span { display: flex; align-items: center; gap: 4px; }
+.overlap-ai .ai-limits small { color: var(--text-soft); white-space: nowrap; }
+.overlap-ai .ai-model, .overlap-ai .ai-limits label, .overlap-ai .ai-evidence label { display: grid; gap: 4px; min-width: 0; }
 .overlap-ai :is(input:not([type="checkbox"]), select) {
-  box-sizing: border-box;
   min-width: 0;
   width: 100%;
   height: 32px;
-  padding: 4px 6px;
+  padding: 0 8px;
   font: inherit;
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 5px;
+  border-radius: 8px;
 }
-.overlap-ai .ai-key, .overlap-ai .ai-check, .overlap-ai .ai-pair, .overlap-ai .ai-results-heading, .overlap-ai .ai-pages {
-  display: flex; align-items: center; gap: 7px;
-}
-.overlap-ai .ai-start:not(:disabled) { background: var(--primary); color: var(--on-primary, #19171b); border-color: var(--primary); }
 .overlap-ai .ai-key { margin: 6px 0; }
 .overlap-ai .ai-key button { flex: none; }
+.overlap-ai .ai-check { min-height: 32px; cursor: pointer; }
+.overlap-ai .ai-check input { flex: none; margin: 0; accent-color: var(--primary); }
+.overlap-ai .ai-check span { margin-left: auto; }
+.overlap-ai .ai-choices { max-height: 162px; overflow: auto; padding: 4px 8px; background: var(--surface); border-radius: 8px; }
 
-.overlap-ai .ai-check { padding: 4px 0; cursor: pointer; }
-.overlap-ai .ai-check input { accent-color: var(--primary); }
-.overlap-ai .ai-pair button, .overlap-ai .ai-check span, .overlap-ai .ai-results-heading button { margin-left: auto; }
-.overlap-ai .ai-choices { max-height: 162px; overflow: auto; padding: 4px 8px; background: var(--surface); }
-.overlap-ai summary { color: var(--primary-strong); cursor: pointer; }
-.overlap-ai p { margin: 0; color: var(--muted); }
+/* Reserve enough space for both the longest category and its count. */
+.overlap-ai .ai-filters {
+  --filter-min: 89px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--filter-min)), 1fr));
+  gap: 6px;
+}
+.overlap-ai .ai-filters[data-wide="true"] { --filter-min: 113px; }
+.overlap-ai .ai-filters button {
+  gap: 4px;
+  flex-wrap: wrap;
+  padding-inline: 2px;
+  background: var(--surface-soft);
+  border-color: transparent;
+  font-weight: 500;
+  word-break: keep-all;
+}
+.overlap-ai .ai-filters b { color: var(--muted); font-weight: 600; }
+.overlap-ai .ai-filters button[aria-pressed="true"] {
+  color: var(--primary-strong);
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  font-weight: 600;
+}
+.overlap-ai .ai-filters button[aria-pressed="true"] b { color: inherit; }
+.overlap-ai .ai-filters button[aria-pressed="true"]:hover:not(:disabled) {
+  color: var(--text);
+  background: color-mix(in srgb, var(--primary) 25%, var(--surface));
+  border-color: var(--primary-strong);
+}
+
+.overlap-ai article { display: grid; gap: 4px; padding: 10px 0 6px; border-top: 1px solid var(--line); }
+.overlap-ai .ai-pair { flex-wrap: wrap; gap: 6px 10px; }
+.overlap-ai .ai-pair button { margin-left: auto; min-width: 56px; }
+.overlap-ai .ai-pair strong[data-category] { display: inline-flex; align-items: center; gap: 6px; }
+.overlap-ai .ai-pair strong[data-category]::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .overlap-ai p[role="alert"], .overlap-ai [data-category="review"] { color: var(--warning); }
 .overlap-ai [data-category="exclusive"] { color: var(--primary-strong); }
-.overlap-ai [data-category="same"] { color: var(--success); }
-.overlap-ai article { display: grid; gap: 4px; padding: 8px 2px; border-top: 1px solid var(--line); }
-.overlap-ai .ai-pages { justify-content: center; gap: 16px; padding: 9px 0; }
-.overlap-ai-focus { display: block; font-size: var(--font-size-min); color: var(--primary-strong); overflow-wrap: anywhere; }
-
-.overlap-ai .ai-results-heading b { color: var(--primary-strong); margin-left: 4px; }
-.overlap-ai .ai-controls { display: grid; gap: 8px; padding-top: 8px; }
-.overlap-ai .ai-plan { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
-.overlap-ai .ai-plan details[open] { flex-basis: 100%; }
-.overlap-ai .ai-plan summary { font-weight: 600; }
-.overlap-ai .ai-pair { flex-wrap: wrap; gap: 4px 7px; }
-.overlap-ai .ai-pair strong[data-category] {
-  padding: 2px 6px; background: var(--surface-soft); border-radius: 4px;
-}
+.overlap-ai [data-category="same"], .overlap-ai [data-category="aligned"] { color: var(--success); }
+.overlap-ai [data-category="variant"] { color: var(--source-teal); }
 .overlap-ai .ai-suggestion { font-weight: 600; color: var(--text); }
 .overlap-ai .ai-alignment {
-  display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr);
-  align-items: center; gap: 4px; color: var(--text); text-align: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  padding-block: 6px;
+  border-radius: 8px;
+  background: var(--surface-soft);
+  text-align: center;
+  color: var(--text-soft);
 }
-.overlap-ai .ai-alignment > span:is(:first-child, :last-child) {
-  background: var(--surface-soft); border-radius: 5px; padding: 5px 2px;
+.overlap-ai .ai-alignment > span:nth-child(2) {
+  padding-inline: 10px;
+  border-inline: 1px solid var(--line);
+  color: var(--muted);
 }
-.overlap-ai .ai-alignment > span:nth-child(2),
-.overlap-ai .ai-alignment b, .overlap-ai .ai-evidence summary { color: var(--muted); }
+.overlap-ai .ai-alignment b { color: var(--muted); white-space: nowrap; }
 .overlap-ai .ai-alignment b[data-gap="true"] { color: var(--primary-strong); }
-.overlap-ai .ai-evidence[open] { padding: 4px 6px; background: var(--surface-soft); }
-.overlap-ai .ai-evidence p { margin-top: 5px; color: var(--text); }
+.overlap-ai .ai-evidence summary { padding-inline: 6px; color: var(--muted); }
+.overlap-ai summary:hover, .overlap-ai details[open] > summary { color: var(--text); background: var(--surface-hover); }
+.overlap-ai .ai-evidence p { margin-top: 6px; color: var(--text-soft); }
+.overlap-ai .ai-evidence label { margin-block: 8px; }
+.overlap-ai .ai-pages { justify-content: center; gap: 16px; padding: 10px 0; }
+.overlap-ai-focus { display: block; font-size: var(--font-size-min); color: var(--primary-strong); overflow-wrap: anywhere; }
 .overlap-ai-focus b { margin-left: 8px; color: var(--text); }
+
+@container ai-panel (width < 340px) {
+  .overlap-ai .ai-results-heading strong { flex-basis: 100%; }
+  .overlap-ai .ai-results-heading .text-button { flex: 1; background: var(--surface-soft); }
+  .overlap-ai .ai-settings { padding-inline: 8px; }
+  .overlap-ai .ai-limits { grid-template-columns: 1fr; }
+  .overlap-ai .ai-alignment > span:nth-child(2) { padding-inline: 5px; }
+  .overlap-ai .ai-options > summary { flex-wrap: wrap; }
+  .overlap-ai .ai-options > summary span:not(.fluent) { max-width: 45%; }
+}

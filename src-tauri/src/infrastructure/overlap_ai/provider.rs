@@ -51,12 +51,29 @@ fn text(value: String) -> Value {
 
 pub(super) fn body(model: &Preset, pair: &Pair, images: &[Image]) -> Value {
     let lite = model.id == "gemini-3.5-flash-lite";
-    let mut content = vec![text(format!(
-        "A {}쪽, B {}쪽. 다음 {}장은 미대응 페이지다.",
-        pair.matches + pair.a_unique,
-        pair.matches + pair.b_unique,
-        images.len()
-    ))];
+    let reading = !pair.samples.is_empty();
+    let (instructions, response_schema, intro) = if pair.samples.is_empty() {
+        (
+            INSTRUCTIONS,
+            schema(),
+            format!(
+                "A {}쪽, B {}쪽. 다음 {}장은 미대응 페이지다.",
+                pair.matches + pair.a_unique,
+                pair.matches + pair.b_unique,
+                images.len()
+            ),
+        )
+    } else {
+        (
+            super::readability::INSTRUCTIONS,
+            super::readability::schema(),
+            format!(
+                "같은 장면 {}곳의 가독성 비교. 각 장면은 A와 B 순서로 제시한다.",
+                pair.samples.len()
+            ),
+        )
+    };
+    let mut content = vec![text(intro)];
     for (index, image) in images.iter().enumerate() {
         content.push(text(format!(
             "id {} / {} {}쪽",
@@ -67,9 +84,9 @@ pub(super) fn body(model: &Preset, pair: &Pair, images: &[Image]) -> Value {
         let data = STANDARD.encode(&image.jpeg);
         content.push(match model.provider {
             Provider::OpenAI => json!({"type":"image_url","image_url":{
-                "url":format!("data:image/jpeg;base64,{data}"),"detail":"low"}}),
+                "url":format!("data:image/jpeg;base64,{data}"),"detail": if reading {"original"} else {"high"}}}),
             Provider::Google => json!({"type":"image","mime_type":"image/jpeg",
-                "data":data,"resolution":if lite {"low"} else {"medium"}}),
+                "data":data,"resolution":if reading {"ultra_high"} else {"high"}}),
             Provider::Anthropic => json!({"type":"image","source":{
                 "type":"base64","media_type":"image/jpeg","data":data}}),
         });
@@ -79,25 +96,25 @@ pub(super) fn body(model: &Preset, pair: &Pair, images: &[Image]) -> Value {
         Provider::OpenAI => json!({
             "model":model.id, "store":false, "reasoning_effort":"none",
             "max_completion_tokens":max,
-            "messages":[{"role":"system","content":INSTRUCTIONS},{"role":"user","content":content}],
+            "messages":[{"role":"system","content":instructions},{"role":"user","content":content}],
             "response_format":{"type":"json_schema","json_schema":{
-                "name":"edition_delta","strict":true,"schema":schema()}}
+                "name":"edition_delta","strict":true,"schema":response_schema}}
         }),
         Provider::Google => {
             json!({
-                "model":model.id, "store":false, "system_instruction":INSTRUCTIONS, "input":content,
+                "model":model.id, "store":false, "system_instruction":instructions, "input":content,
                 "generation_config":{
                     "thinking_level": if lite {"minimal"} else {"low"},
                     "max_output_tokens":max
                 },
-                "response_format":{"type":"text","mime_type":"application/json","schema":schema()}
+                "response_format":{"type":"text","mime_type":"application/json","schema":response_schema}
             })
         }
         Provider::Anthropic => {
             let mut request = json!({
                 "model":model.id, "max_tokens":max,
-                "system":INSTRUCTIONS, "messages":[{"role":"user","content":content}],
-                "output_config":{"effort":"low","format":{"type":"json_schema","schema":schema()}}
+                "system":instructions, "messages":[{"role":"user","content":content}],
+                "output_config":{"effort":"low","format":{"type":"json_schema","schema":response_schema}}
             });
             if model.id == "claude-haiku-5-5" {
                 request["thinking"] = json!({"type":"disabled"});
@@ -107,7 +124,7 @@ pub(super) fn body(model: &Preset, pair: &Pair, images: &[Image]) -> Value {
     }
 }
 
-// No arbitrary URL, redirects, retries, provider fallback, or credentials
+// No arbitrary URL, redirects, implicit HTTP retries, provider fallback, or credentials
 // in the request body. A failed request may already have been billed.
 pub(super) fn request(
     client: &Client,
@@ -142,29 +159,49 @@ pub(super) fn send(
     provider: Provider,
     key: &str,
     body: Value,
-) -> Result<Value, Error> {
+    log: &mut super::audit::Exchange,
+) -> Result<Value, super::throttle::Failure> {
+    // Budget for each requested observation, including escaped Korean text.
+    let input = body["input"]
+        .as_array()
+        .or_else(|| body["messages"].as_array()?.last()?["content"].as_array());
+    let response_limit = 64 * 1024 + input.map_or(0, |parts| parts.len().saturating_mul(1024));
     let response = client
         .execute(request(client, provider, key, body)?)
         .map_err(|_| TRANSPORT)?;
-    match response.status() {
-        StatusCode::OK => {}
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-            return Err("선택한 회사의 API 키와 모델 접근 권한을 확인하세요.")
+    let status = response.status();
+    log.status(status.as_u16());
+    if status != StatusCode::OK {
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+            return Err("선택한 회사의 API 키와 모델 접근 권한을 확인하세요.".into());
         }
-        StatusCode::TOO_MANY_REQUESTS => {
-            return Err("요청 또는 사용량 한도에 도달했습니다. 자동 재시도하지 않습니다.")
+        let headers = response.headers().clone();
+        let mut data = Vec::new();
+        let error = if response.take(16 * 1024).read_to_end(&mut data).is_ok() {
+            serde_json::from_slice::<Value>(&data).unwrap_or_default()
+        } else {
+            Value::Null
+        };
+        log.http_error(&error, key);
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return Err(super::throttle::rate_limit(provider, &headers, &error));
         }
-        _ => return Err("AI 서비스가 요청을 처리하지 못했습니다. 모델과 사용 조건을 확인하세요."),
+        if status == StatusCode::PAYMENT_REQUIRED {
+            return Err("잔액 또는 결제 한도를 확인하세요.".into());
+        }
+        return Err(
+            "AI 서비스가 요청을 처리하지 못했습니다. 모델과 사용 조건을 확인하세요.".into(),
+        );
     }
     let mut bytes = vec![];
     response
-        .take(64 * 1024 + 1)
+        .take(response_limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| TRANSPORT)?;
-    if bytes.len() > 64 * 1024 {
-        return Err(BAD_RESPONSE);
+    if bytes.len() > response_limit {
+        return Err(BAD_RESPONSE.into());
     }
-    serde_json::from_slice(&bytes).map_err(|_| BAD_RESPONSE)
+    serde_json::from_slice(&bytes).map_err(|_| BAD_RESPONSE.into())
 }
 
 #[derive(Deserialize)]
@@ -182,7 +219,7 @@ struct Verdict {
     reason: String,
 }
 
-fn usage(provider: Provider, response: &Value) -> Option<u64> {
+pub(super) fn usage(provider: Provider, response: &Value) -> Option<u64> {
     let usage = &response["usage"];
     match provider {
         Provider::OpenAI | Provider::Google => usage["total_tokens"].as_u64(),
@@ -202,7 +239,7 @@ const REFUSAL: &str = "AI가 판정을 거절했습니다. 직접 확인하세�
 const INCOMPLETE: &str = "판정이 불완전합니다. 직접 확인하세요.";
 
 // Extract just the completed schema response, never reasoning blocks.
-fn output(provider: Provider, response: &Value) -> Result<String, Error> {
+pub(super) fn output(provider: Provider, response: &Value) -> Result<String, Error> {
     let blocks = match provider {
         Provider::OpenAI => {
             let choice = &response["choices"][0];
@@ -252,7 +289,16 @@ fn output(provider: Provider, response: &Value) -> Result<String, Error> {
     Ok(out)
 }
 
+#[cfg(test)]
 pub(super) fn parse(model: &Preset, response: &Value, images: &[Image]) -> Finding {
+    parse_checked(model, response, images).0
+}
+
+pub(super) fn parse_checked(
+    model: &Preset,
+    response: &Value,
+    images: &[Image],
+) -> (Finding, Option<Value>) {
     let tokens = usage(model.provider, response);
     let fallback = |reason: &str| Finding {
         category: Category::Review,
@@ -261,50 +307,69 @@ pub(super) fn parse(model: &Preset, response: &Value, images: &[Image]) -> Findi
         model: Some(model.id.into()),
         tokens,
         pages: vec![],
+        readability: None,
     };
     let text = match output(model.provider, response) {
         Ok(text) => text,
-        Err(reason) => return fallback(reason),
+        Err(reason) => {
+            return (
+                fallback(reason),
+                Some(json!({"stage":"output","reason":reason})),
+            )
+        }
     };
-    let invalid = || fallback(INCOMPLETE);
-    let Ok(mut answer) = serde_json::from_str::<Answer>(&text) else {
-        return invalid();
+    let invalid = |issue| (fallback(INCOMPLETE), Some(issue));
+    let mut answer = match serde_json::from_str::<Answer>(&text) {
+        Ok(answer) => answer,
+        Err(e) => return invalid(json!({"stage":"schema","line":e.line(),"column":e.column()})),
     };
     answer.pages.sort_by_key(|p| p.id);
     if images.is_empty() || answer.pages.len() != images.len() {
-        return invalid();
+        return invalid(
+            json!({"stage":"count","expected":images.len(),"actual":answer.pages.len()}),
+        );
     }
     let mut pages = Vec::new();
     for (index, (page, image)) in answer.pages.iter().zip(images).enumerate() {
-        if page.id != index + 1
-            || page.confidence > 100
-            || page.reason.trim().is_empty()
+        let issue = |stage: &str| {
+            invalid(json!({"stage":stage,"expected_id":index+1,
+            "id":page.id,"side":image.side,"page":image.number,"peer":page.peer}))
+        };
+        if page.id != index + 1 {
+            return issue("page_id");
+        }
+        if page.confidence > 100 {
+            return issue("confidence");
+        }
+        if page.reason.trim().is_empty()
             || page.reason.chars().count() > 120
             || page.reason.chars().any(char::is_control)
-            || !matches!(
-                page.label,
-                Category::Same
-                    | Category::Variant
-                    | Category::Exclusive
-                    | Category::Extra
-                    | Category::Review
-            )
         {
-            return invalid();
+            return issue("reason");
+        }
+        if !matches!(
+            page.label,
+            Category::Same
+                | Category::Variant
+                | Category::Exclusive
+                | Category::Extra
+                | Category::Review
+        ) {
+            return issue("label");
         }
         let peer = if matches!(page.label, Category::Same | Category::Variant) {
             if page.peer == 0 || page.peer > images.len() {
-                return invalid();
+                return issue("peer_range");
             }
             let other = &answer.pages[page.peer - 1];
             let target = &images[page.peer - 1];
             if target.side == image.side || other.label != page.label || other.peer != page.id {
-                return invalid();
+                return issue("peer_mismatch");
             }
             Some(target.number)
         } else {
             if page.peer != 0 {
-                return invalid();
+                return issue("unexpected_peer");
             }
             None
         };
@@ -346,12 +411,16 @@ pub(super) fn parse(model: &Preset, response: &Value, images: &[Image]) -> Findi
     } else {
         (Category::Same, "차이 페이지도 서로 같은 내용으로 보입니다.")
     };
-    Finding {
-        category,
-        reason: reason.into(),
-        ai: true,
-        model: Some(model.id.into()),
-        tokens,
-        pages,
-    }
+    (
+        Finding {
+            category,
+            reason: reason.into(),
+            ai: true,
+            model: Some(model.id.into()),
+            tokens,
+            pages,
+            readability: None,
+        },
+        None,
+    )
 }

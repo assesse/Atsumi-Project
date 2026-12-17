@@ -1,3 +1,4 @@
+import { LoadMoreButton } from "../../components/ListNavigation";
 import { useEffect, useRef, useState } from "react";
 import { FluentIcon } from "../../components/FluentIcon";
 import type { BrowserApi, BrowserPreferences, BrowserSnapshot } from "./BrowserApp";
@@ -58,9 +59,9 @@ export function BrowserLibrary({ kind, api, state, onKind, onOpen, onClose, onCh
       <div className="browser-library-tools"><label className="browser-library-search"><FluentIcon glyph="\uE721"/><input aria-label={labels[kind] + " 검색"} placeholder={labels[kind] + " 검색"} value={query} onChange={e => setQuery(e.target.value)}/></label>{kind === "history" && <button type="button" className="browser-button" onClick={() => setConfirmClear(true)} disabled={saving}>기록 삭제</button>}</div>
       {confirmClear && <div className="browser-clear-confirm" role="alertdialog" aria-label="방문 기록 삭제 확인"><div><strong>방문 기록을 모두 지울까요?</strong><p>북마크와 로그인 정보는 남습니다.</p></div><button type="button" className="browser-button" onClick={() => setConfirmClear(false)} disabled={saving}>취소</button><button type="button" className="browser-button danger" onClick={() => void remove()} disabled={saving}>모두 삭제</button></div>}
       <div className="browser-library-list" aria-busy={loading}>{page.items.map(item => <article className="browser-library-row" key={item.id}><button type="button" className="browser-library-open" onClick={() => onOpen(item.url)} title={item.url}><span className="browser-history-icon"><FluentIcon glyph={kind === "history" ? "\uE774" : "\uE735"}/></span><span><strong>{item.title || item.url}</strong><span>{item.url}</span></span></button><time dateTime={new Date(item.visitedAt).toISOString()}>{dateLabel(item.visitedAt)}</time><button type="button" className="browser-icon-button" aria-label={(item.title || item.url) + " 새 탭에서 열기"} title="새 탭에서 열기" onClick={() => onOpen(item.url, true)}><FluentIcon glyph="\uE8A7"/></button><button type="button" className="browser-icon-button" aria-label={(item.title || item.url) + " 삭제"} title="삭제" disabled={saving || loading} onClick={() => void remove(item.id)}><FluentIcon glyph="\uE74D"/></button></article>)}</div>
-      {loading && <p role="status" className="browser-library-empty"><span className="browser-spinner"/>불러오는 중</p>}
+      {loading && !page.hasMore && <p role="status" className="browser-library-empty"><span className="browser-spinner"/>불러오는 중</p>}
       {!loading && !error && !page.items.length && <div className="browser-library-empty"><FluentIcon glyph={kind === "history" ? "\uE81C" : "\uE734"}/><strong>{query ? "검색 결과가 없습니다." : kind === "history" ? "방문한 페이지가 여기에 쌓입니다." : "주소창의 별을 눌러 북마크를 추가하세요."}</strong></div>}
-      {page.hasMore && <button type="button" className="browser-button browser-library-more" disabled={loading || saving} onClick={() => void more()}>더 보기</button>}
+      {page.hasMore && <LoadMoreButton busy={loading} disabled={saving} onClick={() => void more()} />}
     </>}
   </section>;
 }

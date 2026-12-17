@@ -239,6 +239,96 @@ it('uses Space for playback when native immersive back button receives initial f
  expect(a.fire('keydown','#nativeBack',{key:'Enter'}).preventDefault).not.toHaveBeenCalled();
 });
 
+it('seeks the x-web timeline in pane fullscreen and keeps arrow and physical A/D keys on the active video',()=>{
+ const a=setup(),root=a.doc.querySelector('#one')!,slider=a.doc.querySelector('#slider')!;
+ slider.setAttribute('aria-label','탐색 슬라이더');
+ vi.spyOn(slider,'getBoundingClientRect').mockReturnValue({x:50,y:341,left:50,top:341,right:450,bottom:365,width:400,height:24,toJSON:()=>({})});
+ Object.defineProperty(window,'__atsumiXWebVideo',{configurable:true,value:{active:()=>({video:a.video,root})}});
+ try{
+  a.media.paused=true;
+  a.fire('pointerdown','#slider',{clientX:250,clientY:355});
+  a.fire('click','#slider',{clientX:250,clientY:355});
+  expect(a.media.time).toBe(30);
+  a.fire('keydown','#slider',{code:'ArrowLeft',key:'ArrowLeft'});
+  expect(a.media.time).toBe(25);
+  a.fire('keydown','#slider',{code:'KeyD',key:'ㅇ'});
+  expect(a.media.time).toBe(30);
+  a.fire('keydown','#v1',{code:'KeyA',key:'ㅁ'});
+  expect(a.media.time).toBe(25);
+  a.fire('keydown','#v1',{code:'ArrowRight',key:'ArrowRight'});
+  expect(a.media.time).toBe(30);
+  slider.setAttribute('aria-label','Volume');
+  expect(a.fire('keydown','#slider',{code:'ArrowLeft',key:'ArrowLeft'}).preventDefault).not.toHaveBeenCalled();
+  expect(a.media.time).toBe(30);expect(a.media.paused).toBe(true);
+ }finally{delete (window as unknown as Record<string,unknown>).__atsumiXWebVideo;}
+});
+it.each([true,false])('handles one native press even when X already changed paused to %s on pointerup',paused=>{
+ vi.useFakeTimers();
+ const a=setup(),root=a.doc.querySelector('#one')!;
+ const cover=a.doc.createElement('button');
+ cover.id='native-control';cover.setAttribute('aria-label','컨트롤 숨기기');root.append(cover);
+ Object.defineProperty(window,'__atsumiXWebVideo',{configurable:true,value:{active:()=>({video:a.video,root})}});
+ try{
+  a.media.paused=!paused;
+  a.fire('pointerdown','#native-control');
+  a.media.paused=paused;
+  a.fire('pointerup','#native-control');
+  expect(a.fire('click','#native-control').preventDefault).toHaveBeenCalledOnce();
+  expect(a.media.paused).toBe(paused);
+  expect(a.play).not.toHaveBeenCalled();expect(a.pause).not.toHaveBeenCalled();
+  a.fire('pointerdown','#native-control');a.fire('click','#native-control');
+  expect(a.media.paused).toBe(!paused);
+ }finally{delete (window as unknown as Record<string,unknown>).__atsumiXWebVideo;}
+});
+it('recognizes only the verified, full-size x-web play surface, and restores hover audio',()=>{
+ const a=setup(),root=a.doc.querySelector<HTMLElement>('#one')!;
+ root.removeAttribute('data-testid');
+ root.setAttribute('data-atsumi-x-web-video','');
+ const cover=a.doc.createElement('button');
+ cover.id='cover';cover.setAttribute('aria-label','미디어 보기');root.append(cover);
+ vi.spyOn(cover,'getBoundingClientRect').mockReturnValue(root.getBoundingClientRect());
+ const row={root,video:a.video,path:'/author/status/123456'};
+ let current=false;
+ Object.defineProperty(window,'__atsumiXWebVideo',{configurable:true,value:{
+   active:()=>current?row:null,inline:(n:Element)=>root.contains(n)?row:null,
+ }});
+ try{
+   a.media.muted=true;
+   a.fire('pointerover','#cover');expect(a.media.muted).toBe(false);
+   a.fire('pointerout','#cover',{relatedTarget:null});expect(a.media.muted).toBe(true);
+   a.fire('click','#cover');expect(a.media.paused).toBe(true);
+   current=true;
+   a.fire('click','#cover');expect(a.media.paused).toBe(false);
+   cover.setAttribute('aria-label','Settings');
+   expect(a.fire('click','#cover').preventDefault).not.toHaveBeenCalled();
+   cover.setAttribute('aria-label','미디어 보기');
+   vi.spyOn(cover,'getBoundingClientRect').mockReturnValue({...root.getBoundingClientRect(),right:40});
+   expect(a.fire('click','#cover').preventDefault).not.toHaveBeenCalled();
+   expect(a.pause).toHaveBeenCalledOnce();
+ }finally{delete (window as unknown as Record<string,unknown>).__atsumiXWebVideo;}
+});
+
+it('fades the x-web controls with the post and wakes on movement without changing playback',()=>{
+ vi.useFakeTimers();
+ const a=setup(),root=a.doc.querySelector('#one')!,slider=a.doc.querySelector('#slider')!;
+ root.setAttribute('data-atsumi-full-video','');
+ slider.setAttribute('aria-label','탐색 슬라이더');
+ const bar=a.doc.createElement('div');
+ bar.append(slider,a.doc.querySelector('#play')!,a.doc.querySelector('#pause')!);
+ root.append(bar);
+ Object.defineProperty(window,'__atsumiXWebVideo',{configurable:true,value:{active:()=>({video:a.video,root})}});
+ try{
+   a.fire('mousemove','#v1');
+   expect(root.hasAttribute('data-atsumi-video-awake')).toBe(true);
+   expect(bar.hasAttribute('data-atsumi-web-transport')).toBe(true);
+   vi.advanceTimersByTime(2650);
+   expect(root.hasAttribute('data-atsumi-video-awake')).toBe(false);
+   a.fire('mousemove','#v1');
+   expect(root.hasAttribute('data-atsumi-video-awake')).toBe(true);
+   expect(a.play).not.toHaveBeenCalled();expect(a.pause).not.toHaveBeenCalled();
+ }finally{delete (window as unknown as Record<string,unknown>).__atsumiXWebVideo;}
+});
+
 function trackFixture(){
  const a=setup(true),track=a.doc.querySelector('#slider')!;
  track.setAttribute('aria-label','Scrubber');track.innerHTML='<span id="trackFill"></span><span id="handle"></span>';

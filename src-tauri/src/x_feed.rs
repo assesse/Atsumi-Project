@@ -1344,6 +1344,9 @@ fn stable_login_owner(previous: &mut Option<String>, observed: Option<String>) -
     *previous = observed;
     confirmed
 }
+fn with_web_frame(script: &str) -> String {
+    script.replace("__ATSUMI_X_WEB_FRAME__", include_str!("x_web_dom.js").trim())
+}
 fn login_identity(app: &AppHandle) -> Option<String> {
     let view = app.get_webview_window(ACCOUNT)?;
     let before = view.url().ok()?;
@@ -1351,7 +1354,7 @@ fn login_identity(app: &AppHandle) -> Option<String> {
         return None;
     }
     let nonce = uuid::Uuid::new_v4().to_string();
-    let script = include_str!("x_identity.js")
+    let script = with_web_frame(include_str!("x_identity.js"))
         .replace("__ATSUMI_X_NONCE__", &serde_json::to_string(&nonce).ok()?);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     view.eval_with_callback(script, move |value| {

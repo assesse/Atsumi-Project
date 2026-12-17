@@ -26,6 +26,8 @@ type GalleryThumbnailProps = Omit<HTMLAttributes<HTMLElement>, "children"> & {
   thumbnailKey: ThumbnailKey;
   consumer: ThumbnailConsumer;
   priority: ThumbnailPriority;
+  /** A bounded page sheet can use its cache before the first viewport callback. */
+  eager?: boolean;
   alt: string;
   /** Use a span when this media is nested in a button. */
   as?: "div" | "span";
@@ -241,6 +243,7 @@ export function GalleryThumbnail({
   thumbnailKey,
   consumer,
   priority,
+  eager = false,
   alt,
   as = "div",
   sizing = "container",
@@ -266,7 +269,7 @@ export function GalleryThumbnail({
   const [activatedIdentity, setActivatedIdentity] = useState<string | null>(() =>
     priority === "critical" || !hasIntersectionObserver ? identity : null,
   );
-  const shouldSubscribe = priority === "critical"
+  const shouldSubscribe = eager || priority === "critical"
     || !hasIntersectionObserver
     || activatedIdentity === identity;
   const effectivePriority: ThumbnailPriority = priority === "critical"
@@ -320,7 +323,7 @@ export function GalleryThumbnail({
     : snapshot.status === "resolved"
       ? snapshot.asset.kind
       : snapshot.status;
-  const loading = loadingForPriority(effectivePriority);
+  const loading = eager ? "eager" : loadingForPriority(effectivePriority);
   const reportDisplayFailure = useCallback(
     () => client.reportDisplayFailure(request, "Resolved thumbnail could not be decoded"),
     [client, request],

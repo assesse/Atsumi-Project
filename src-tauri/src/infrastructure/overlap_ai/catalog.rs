@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path};
 
 use super::models::{preset, Preset, Provider, LEGACY_MODEL, MODELS};
-use super::{Category, Error, Finding, OverlapAi, Plan, Progress, MAX_DIFF};
+use super::{Category, Error, Finding, OverlapAi, Plan, Progress};
 
 const STORAGE: &str = "AI 분류 기록을 읽거나 저장하지 못했습니다.";
 const KEY: &str = "API 키를 열 수 없습니다. 키를 다시 등록해 주세요.";
@@ -14,6 +14,8 @@ const PAGE_SIZE: usize = 20;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Scope {
     Manual,
+    #[serde(skip_deserializing)]
+    Readability,
 }
 
 #[derive(Clone, Deserialize)]
@@ -21,9 +23,9 @@ pub(crate) enum Scope {
 pub(crate) struct Options {
     pub model: String,
     pub scope: Scope,
-    pub difference: u32,
+    pub difference: u64,
     pub requests: usize,
-    pub images: u32,
+    pub images: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +43,7 @@ pub(super) struct Pair {
     pub b_unique: u32,
     pub matches: u32,
     pub exact: u32,
+    pub samples: Vec<(u32, u32)>,
 }
 
 impl Pair {
@@ -107,8 +110,10 @@ pub(super) struct Preview {
     model: &'static str,
     models: &'static [Preset],
     waiting_images: u64,
+    waiting_groups: std::collections::BTreeMap<u64, usize>,
+    usage: Vec<super::usage::Usage>,
     pub requests: usize,
-    pub images: u32,
+    pub images: u64,
     pub counts: std::collections::BTreeMap<Category, usize>,
     batch: Vec<BatchItem>,
     page: usize,
@@ -120,7 +125,7 @@ pub(super) struct Preview {
 
 // Keep this optional feature off the main database's migration path. Never put
 // image data, plaintext keys or the provider's raw responses in either DB.
-pub(super) struct Cache(Connection);
+pub(super) struct Cache(pub(super) Connection);
 
 impl Cache {
     pub fn open(root: &Path) -> Result<Self, Error> {
@@ -130,11 +135,12 @@ impl Cache {
             CREATE TABLE IF NOT EXISTS credential (id INTEGER PRIMARY KEY CHECK(id=1), ciphertext BLOB NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS api_keys (provider TEXT PRIMARY KEY, ciphertext BLOB NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS results (evidence TEXT PRIMARY KEY, finding TEXT NOT NULL) STRICT;
+            CREATE TABLE IF NOT EXISTS usage_by_size(model TEXT NOT NULL, reading INTEGER NOT NULL, edge INTEGER NOT NULL, images INTEGER NOT NULL, calls INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, PRIMARY KEY(model,reading,edge,images)) STRICT;
             CREATE TABLE IF NOT EXISTS review_labels (evidence TEXT PRIMARY KEY, category TEXT NOT NULL) STRICT;").map_err(|_|STORAGE)?;
         Ok(Self(conn))
     }
 
-    fn encrypted(&self, provider: Provider) -> Result<Option<Vec<u8>>, Error> {
+    pub(super) fn encrypted(&self, provider: Provider) -> Result<Option<Vec<u8>>, Error> {
         // v1 reserved the single credential slot for OpenAI. Keep that
         // slot and its original ciphertext isolated from third-party keys.
         match provider {
@@ -233,7 +239,24 @@ impl Cache {
         Ok(result)
     }
 
-    fn all(&self) -> Result<HashMap<String, Finding>, Error> {
+    // Queue discovery is read-only. In particular, don't initialize an empty
+    // credential database on a profile that hasn't enabled the optional panel.
+    fn known_keys(root: &Path) -> Result<std::collections::HashSet<String>, Error> {
+        let path = root.join("results.sqlite3");
+        if !path.is_file() {
+            return Ok(Default::default());
+        }
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|_| STORAGE)?;
+        let mut stmt = connection
+            .prepare("SELECT evidence FROM results")
+            .map_err(|_| STORAGE)?;
+        let keys = stmt.query_map([], |r| r.get(0)).map_err(|_| STORAGE)?;
+        keys.collect::<Result<_, _>>().map_err(|_| STORAGE)
+    }
+
+    pub(super) fn all(&self) -> Result<HashMap<String, Finding>, Error> {
         let mut stmt = self
             .0
             .prepare("SELECT evidence, finding FROM results")
@@ -268,7 +291,7 @@ impl OverlapAi {
         candidate: &str,
         evidence: &str,
         category: Option<Category>,
-    ) -> Result<(), Error> {
+    ) -> Result<String, Error> {
         const INVALID: &str = "검토 정보가 바뀌었습니다. 새로 고침 후 다시 확인하세요.";
         let mut state = self.lock()?;
         if state.progress.running {
@@ -313,16 +336,13 @@ impl OverlapAi {
                 .map_err(|_| STORAGE)?;
         }
         state.plan = None;
-        Ok(())
+        state.reading_plan = None;
+        Ok(pair.review)
     }
 
     // Use one snapshot for queue membership and the local safety rules.
     // This is also called on the worker immediately before each upload and save.
-    pub(super) fn pairs(
-        &self,
-        Scope::Manual: Scope,
-        one: Option<&str>,
-    ) -> Result<Vec<Pair>, Error> {
+    pub(super) fn pairs(&self, scope: Scope, one: Option<&str>) -> Result<Vec<Pair>, Error> {
         // read_connection already opens a read-only WAL transaction on disk.
         let snapshot = self.repository.read_connection().map_err(|_| STORAGE)?;
         let automatic: bool = snapshot
@@ -369,19 +389,38 @@ impl OverlapAi {
                     b_unique: r.get(10)?,
                     matches: r.get(11)?,
                     exact: r.get(12)?,
+                    samples: Vec::new(),
                 };
                 Ok((pair, r.get::<_, bool>(13)?))
             })
             .map_err(|_| STORAGE)?;
+        let rows = rows.collect::<Result<Vec<_>, _>>().map_err(|_| STORAGE)?;
         let mut pairs = Vec::new();
         let mut manual_by_review = HashMap::new();
-        for row in rows {
-            let (pair, may_resolve_locally) = row.map_err(|_| STORAGE)?;
-            // Reordered or AI-matched pages can now supply full local coverage.
-            // Only load page mappings if at least one edge could resolve locally.
-            // With automation disabled, fully aligned pairs still need a
-            // human decision. They get a local label only, never a request.
-            if may_resolve_locally && (automatic || pair.count() > 0) {
+        // Unequal counts can now be resolved by a prior afterword classification.
+        // Include the siblings of cached comparisons, even if the requested edge
+        // itself has no finding. A single-item final check always loads the review.
+        let saved = if one.is_none() {
+            Some(Cache::known_keys(&self.root)?)
+        } else {
+            None
+        };
+        let affected: std::collections::HashSet<String> = rows
+            .iter()
+            .filter(|(p, _)| saved.as_ref().is_some_and(|s| s.contains(&p.key())))
+            .map(|(p, _)| p.review.clone())
+            .collect();
+        for (mut pair, may_resolve_locally) in rows {
+            if scope == Scope::Readability
+                && one.is_none()
+                && !saved.as_ref().is_some_and(|s| s.contains(&pair.key()))
+            {
+                continue;
+            }
+            if one.is_some()
+                || affected.contains(&pair.review)
+                || (may_resolve_locally && (automatic || pair.count() > 0))
+            {
                 let eligible = match manual_by_review.entry(pair.review.clone()) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(entry) => {
@@ -392,11 +431,24 @@ impl OverlapAi {
                         .map_err(|_| STORAGE)?
                         .ok_or(STORAGE)?;
                         let ids = crate::application::manual_overlap_candidate_ids(&review);
-                        entry.insert(ids.into_iter().map(str::to_owned).collect::<Vec<_>>())
+                        entry.insert(
+                            review
+                                .candidates
+                                .iter()
+                                .filter(|c| ids.contains(&c.candidate_id.as_str()))
+                                .map(|c| (c.candidate_id.clone(), c.readability_sample.clone()))
+                                .collect::<HashMap<_, _>>(),
+                        )
                     }
                 };
-                if !eligible.contains(&pair.candidate) {
+                let Some(sample) = eligible.get(&pair.candidate) else {
                     continue;
+                };
+                if scope == Scope::Readability {
+                    if sample.is_empty() {
+                        continue;
+                    }
+                    pair.samples.clone_from(sample);
                 }
             }
             pairs.push(pair);
@@ -411,12 +463,8 @@ impl OverlapAi {
         page: usize,
         retry: bool,
     ) -> Result<Preview, Error> {
-        if !(1..=MAX_DIFF).contains(&options.difference)
-            || !(1..=100).contains(&options.requests)
-            || !(1..=200).contains(&options.images)
-            || page == 0
-        {
-            return Err("분석 한도를 확인해 주세요.");
+        if options.difference == 0 || options.requests == 0 || options.images == 0 || page == 0 {
+            return Err("각 항목에 1 이상의 정수를 입력하세요.");
         }
         let model = preset(&options.model)?;
         let cache = Cache::open(&self.root)?;
@@ -428,8 +476,9 @@ impl OverlapAi {
         let mut counts = std::collections::BTreeMap::new();
         let mut images = 0;
         let mut waiting_images = 0;
+        let mut waiting_groups = std::collections::BTreeMap::new();
         for pair in self.pairs(options.scope, None)? {
-            let count = pair.count();
+            let count = u64::from(pair.count());
             let evidence = pair.key();
             let saved = cached.get(&evidence);
             let mut original_category = None;
@@ -457,14 +506,15 @@ impl OverlapAi {
                 Finding::local(Category::Waiting, "아직 분석하지 않은 비교입니다.")
             };
             if finding.category == Category::Waiting {
-                waiting_images += u64::from(count);
+                waiting_images += count;
+                *waiting_groups.entry(count).or_default() += 1;
             }
             if (finding.category == Category::Waiting
                 || (retry && finding.category == Category::Unavailable))
                 && count > 0
                 && count <= options.difference
                 && plan.pairs.len() < options.requests
-                && images + count <= options.images
+                && count <= options.images.saturating_sub(images)
             {
                 images += count;
                 plan.pairs.push(pair.clone());
@@ -512,6 +562,8 @@ impl OverlapAi {
             model: model.id,
             models: MODELS,
             waiting_images,
+            waiting_groups,
+            usage: cache.usage_for(model, false),
             requests: plan.pairs.len(),
             batch: plan
                 .pairs

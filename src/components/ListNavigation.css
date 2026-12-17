@@ -1,0 +1,109 @@
+/* List navigation stays in document flow, below the final row of results. */
+nav.pager.list-pager {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 12px;
+  margin: 0;
+  padding: 16px 0;
+  min-width: 0;
+  min-height: 64px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+nav.pager.list-pager > button,
+button.list-more[type="button"] {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  min-width: 64px;
+  min-height: 32px;
+  height: 32px;
+  margin: 0;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: none;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+button.list-more[type="button"] {
+  width: max-content;
+  min-width: 112px;
+  max-width: 100%;
+  margin: 16px auto;
+}
+button.list-more .list-more-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+button.list-more > .spinner { width: 14px; height: 14px; margin: 0; }
+nav.pager.list-pager > button:enabled:hover,
+button.list-more[type="button"]:enabled:hover {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+nav.pager.list-pager > button:disabled,
+button.list-more[type="button"]:disabled {
+  cursor: default;
+  opacity: .5;
+}
+nav.pager.list-pager[aria-busy="true"] > button,
+button.list-more[type="button"][aria-busy="true"]:disabled {
+  cursor: progress;
+  opacity: .75;
+}
+nav.pager.list-pager > button:focus-visible,
+button.list-more[type="button"]:focus-visible {
+  outline: 2px solid var(--accent-rose-strong);
+  outline-offset: 2px;
+}
+.pager-page-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pager-page-form input.pager-page-input {
+  width: 60px;
+  min-width: 0;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: center;
+  appearance: textfield;
+}
+.pager-page-input::-webkit-inner-spin-button,
+.pager-page-input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+.pager-page-form input.pager-page-input:hover:enabled { border-color: var(--line-strong); }
+.pager-page-form input.pager-page-input:focus {
+  outline: none;
+  border-color: var(--accent-rose);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-rose) 25%, transparent);
+}
+.pager-page-input:disabled { cursor: progress; opacity: .65; }
+.pager-page-total { white-space: nowrap; }
+.list-pager .pager-busy { position: absolute; bottom: 0; line-height: 15px; }
+@media (max-width: 420px) {
+  nav.pager.list-pager { gap: 6px; }
+  nav.pager.list-pager > button { min-width: 48px; padding-inline: 6px; }
+}

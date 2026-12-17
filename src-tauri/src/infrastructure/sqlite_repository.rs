@@ -309,8 +309,9 @@ impl StateRepository for SqliteRepository {
         next: &SettingsSnapshot,
         expected_revision: u64,
     ) -> Result<bool, RepositoryError> {
-        let connection = self.connection()?;
-        let changed = connection
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction().map_err(map_sqlite_error)?;
+        let changed = transaction
             .execute(
                 r#"
                     UPDATE settings
@@ -350,8 +351,8 @@ impl StateRepository for SqliteRepository {
                     next.download_root,
                     next.folder_name_template,
                     i64::from(next.max_columns),
-                    i64::from(next.preview_width),
-                    i64::from(next.related_preview_width),
+                    i64::from(next.preview_width.min(360)),
+                    i64::from(next.related_preview_width.min(320)),
                     i64::from(next.cache_limit_gb),
                     i64::from(next.concurrent_image_requests),
                     to_sql_integer(next.request_start_interval_ms, "request start interval")?,
@@ -379,6 +380,26 @@ impl StateRepository for SqliteRepository {
                 ],
             )
             .map_err(map_sqlite_error)?;
+        // Schema 55 and earlier constrain these two columns. Keep the library
+        // readable by the installed app. A write by that app changes the revision
+        // and invalidates the extension, including when the user lowers a size.
+        if changed == 1 && (next.preview_width > 360 || next.related_preview_width > 320) {
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS hitomi_preview_sizes (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    revision INTEGER NOT NULL,
+                    card INTEGER NOT NULL CHECK (card BETWEEN 160 AND 480),
+                    related INTEGER NOT NULL CHECK (related BETWEEN 180 AND 480)
+                ) STRICT;"
+            ).map_err(map_sqlite_error)?;
+            transaction.execute(
+                "INSERT INTO hitomi_preview_sizes (singleton, revision, card, related)
+                 VALUES (1, ?1, ?2, ?3) ON CONFLICT(singleton) DO UPDATE SET
+                 revision = excluded.revision, card = excluded.card, related = excluded.related",
+                params![next.revision, next.preview_width, next.related_preview_width],
+            ).map_err(map_sqlite_error)?;
+        }
+        transaction.commit().map_err(map_sqlite_error)?;
         Ok(changed == 1)
     }
 
@@ -8527,7 +8548,11 @@ pub(super) fn read_download_overlap_review(
         }
         candidates.push(DownloadOverlapCandidate {
             ai_pairs: Vec::new(),
+            ai_finding: None,
             trusted_match: false,
+            edition_choice: None,
+            personal_scene: false,
+            readability_sample: vec![],
             candidate_id: candidate.0,
             existing: DownloadOverlapGalleryRef {
                 entry_id: candidate.1,
@@ -9833,6 +9858,24 @@ fn read_settings(connection: &Connection) -> Result<SettingsSnapshot, Repository
         )
         .map_err(map_sqlite_error)?;
 
+    let mut preview_width =
+        crate::domain::normalize_gallery_preview_width(stored_u32(values.4, "preview width")?);
+    let mut related_preview_width = stored_u32(values.5, "related preview width")?;
+    if (preview_width == 360 || related_preview_width == 320)
+        && connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+                           WHERE type = 'table' AND name = 'hitomi_preview_sizes')",
+            [], |row| row.get::<_, bool>(0),
+        ).map_err(map_sqlite_error)?
+    {
+        if let Some(widths) = connection.query_row(
+            "SELECT card, related FROM hitomi_preview_sizes WHERE singleton = 1 AND revision = ?1",
+            [values.0], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?)),
+        ).optional().map_err(map_sqlite_error)? {
+            (preview_width, related_preview_width) = widths;
+        }
+    }
+
     Ok(SettingsSnapshot {
         revision: stored_u64(values.0, "settings revision")?,
         download_root: values.1,
@@ -9845,15 +9888,12 @@ fn read_settings(connection: &Connection) -> Result<SettingsSnapshot, Repository
         explore_page_size: stored_u32(values.16, "Explore page size")?,
         danbooru_page_size: stored_u32(values.21, "Danbooru page size")?,
         max_columns: stored_u32(values.3, "max columns")?,
-        preview_width: crate::domain::normalize_gallery_preview_width(stored_u32(
-            values.4,
-            "preview width",
-        )?),
+        preview_width,
         danbooru_preview_width: crate::domain::normalize_gallery_preview_width(stored_u32(
             values.22,
             "Danbooru preview width",
         )?),
-        related_preview_width: stored_u32(values.5, "related preview width")?,
+        related_preview_width,
         cache_limit_gb: stored_u32(values.6, "cache limit")?,
         concurrent_image_requests: stored_u32(values.7, "concurrent image requests")?,
         download_adaptive_concurrency: values.23,
@@ -13271,6 +13311,33 @@ mod migration_backup_tests {
             )
             .expect("check that migration two did not run");
         assert!(!migration_two_table_exists);
+    }
+
+    #[test]
+    fn hitomi_preview_settings_survive_reopen_and_respect_revision_conflicts() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("preview.sqlite3");
+        let db = SqliteRepository::open(&path).unwrap();
+        let mut next = db.settings_get().unwrap();
+        let previous = next.revision;
+        next.revision += 1;
+        next.preview_width = 480;
+        next.related_preview_width = 480;
+        assert!(db.settings_compare_and_set(&next, previous).unwrap());
+        drop(db);
+        let db = SqliteRepository::open(&path).unwrap();
+        assert_eq!(db.settings_get().unwrap(), next);
+        for (card, related) in [(400, 240), (220, 340), (440, 460), (360, 320), (220, 240)] {
+            let previous = next.revision;
+            next.revision += 1;
+            next.preview_width = card;
+            next.related_preview_width = related;
+            let before = db.settings_get().unwrap();
+            assert!(!db.settings_compare_and_set(&next, previous - 1).unwrap());
+            assert_eq!(db.settings_get().unwrap(), before);
+            assert!(db.settings_compare_and_set(&next, previous).unwrap());
+            assert_eq!(db.settings_get().unwrap(), next);
+        }
     }
 
     #[test]

@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import shellCss from "../../styles.css?raw";
 import { XCollectionControls } from "./XCollectionControls";
 import type { XSurfaceApi } from "./api";
 import { auditLayouts, layoutBrowser } from "../../test/offlineLayoutBrowser";
 import css from "./XWorkspace.css?raw";
+import inkCss from "../../atsumi-ink.css?raw";
 import cardCss from "../../../src-tauri/src/x_surface_collection.css?raw";
 import script from "../../../src-tauri/src/x_surface_collection.js?raw";
 const api={collectionView:async()=>{}} as unknown as XSurfaceApi;
@@ -25,12 +29,22 @@ function cards(){
 describe.skipIf(!layoutBrowser)('X collection card layout in isolated document fixtures',()=>{
  it.each([160,320,600,1000])('keeps controls and cards reachable in a %ipx feed pane',async width=>{
   localStorage.setItem('atsumi.x.collection-view.v1.bookmarks',JSON.stringify({cards:true,basis:"posts"}));
-  const toolbar=renderToStaticMarkup(<XCollectionControls api={api} feed="bookmarks" generation={1} enabled onError={()=>{}}/>);
+  // Measure the same feed width as the host so the estimate also participates
+  // in hitbox and wrap checks. Native content has its own document styles.
+  const feed=document.createElement("div"),host=document.createElement("div"),reactRoot=createRoot(host);
+  Object.defineProperty(feed,"clientWidth",{value:width});
+  await act(async()=>reactRoot.render(<XCollectionControls api={api} feed="bookmarks" generation={1} enabled onError={()=>{}} feedPane={{current:feed}}/>));
+  const toolbar=host.innerHTML;
+  await act(async()=>reactRoot.unmount());
+  expect(toolbar).toContain("약 "+Math.max(1,Math.floor((width-12)/232))+"열");
   const html='<section class="x-workspace x-official-workspace"><div class="x-feed-pane" style="height:100vh">'+toolbar+'<div class="x-native-feed" style="flex:1">'+cards()+'</div></div></section>';
   localStorage.removeItem('atsumi.x.collection-view.v1.bookmarks');
   const originalToolbar=renderToStaticMarkup(<XCollectionControls api={api} feed="bookmarks" generation={1} enabled onError={()=>{}}/>);
-  const scenes=[...[160,220,360].map(size=>({name:'post-cards-'+size,html:html.replace('--atsumi-x-card-width: 220px','--atsumi-x-card-width: '+size+'px')})),{name:'original-collection',html:html.replace(toolbar,originalToolbar).replace(/<section class="atsumi-x-collection"[\s\S]*?<\/section>/,'')}];
-  const results=await auditLayouts(scenes,'html,body{margin:0;font:14px sans-serif}*{box-sizing:border-box}'+css+cardCss+'.x-native-feed>.atsumi-x-collection{position:absolute}',width,800,'x-collection');
+  const scenes=[...[160,220,360].map(size=>({name:'post-cards-'+size,html:html
+    .replace('--atsumi-x-card-width: 220px','--atsumi-x-card-width: '+size+'px')
+    .replace('value="220"', 'value="'+size+'"').replace('220px<small>',size+'px<small>')
+    .replace(/약 \d+열/,'약 '+Math.max(1,Math.floor((width-12)/(size+12)))+'열')})),{name:'original-collection',html:html.replace(toolbar,originalToolbar).replace(/<section class="atsumi-x-collection"[\s\S]*?<\/section>/,'')}];
+  const results=await auditLayouts(scenes,'html,body{margin:0;font:14px sans-serif}*{box-sizing:border-box}'+css+inkCss+cardCss+'.x-native-feed>.atsumi-x-collection{position:absolute}',width,800,'x-collection');
   expect(results.flatMap(r=>r.issues.map(i=>r.name+': '+i))).toEqual([]);
   const probe=(results[0]!.geometry as {probes:Record<string,{width:number;clientWidth:number;scrollWidth:number;height:number}>}).probes.cards!;
   const first=(results[0]!.geometry as {probes:Record<string,{x:number;width:number;height:number}>}).probes.firstCard!;
@@ -45,14 +59,19 @@ describe.skipIf(!layoutBrowser)('X collection card layout in isolated document f
 // Render the surrounding split, not just the cards: native X refuses an
 // occluded pane even when the clipped strip is only a fraction of a CSS pixel.
 describe.skipIf(!layoutBrowser)('X collection native feed bounds',()=>{
- it.each([[1280,720],[1920,1080],[2950,1356]])('keeps native feed geometry visible at %ix%i',async(width,height)=>{
+ it.each([[960,640],[1280,720],[1920,1080],[2950,1356]])('keeps native feed geometry visible at %ix%i',async(width,height)=>{
+  localStorage.setItem("atsumi.x.collection-view.v1.likes",JSON.stringify({cards:true,basis:"media"}));
+  const controls=renderToStaticMarkup(<XCollectionControls api={api} feed="likes" generation={1} enabled onError={()=>{}}/>);
+  localStorage.removeItem("atsumi.x.collection-view.v1.likes");
   const scenes=[.22,.333,.45,.48,.78].flatMap(ratio=>[false,true].map(collection=>({name:ratio+'-'+collection,html:
-    '<div class="test-shell"><section class="x-workspace x-official-workspace"><div class="x-body" style="grid-template-columns:minmax(0,'+ratio+'fr) 8px minmax(0,'+(1-ratio)+'fr)"><div class="x-feed-pane">'+
-    (collection?'<div class="x-collection-view-controls">기본 보기 / 카드 보기</div>':'')+
+    '<div class="test-shell"><section class="x-workspace x-official-workspace">'+(collection?controls:"")+'<div class="x-body" style="grid-template-columns:minmax(0,'+ratio+'fr) 8px minmax(0,'+(1-ratio)+'fr)"><div class="x-feed-pane">'+
     '<div class="x-native-feed" id="player"></div></div><div class="x-pane-divider"></div><aside class="x-preview"><div class="x-native-preview"></div></aside></div></section></div>'})));
-  const results=await auditLayouts(scenes,'*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden}.test-shell{position:absolute;left:214px;right:0;top:0;bottom:0}'+css,width,height,'x-native-collection-bounds',true);
+  scenes.push({name:"expanded",html:'<div class="test-shell"><section class="x-workspace x-official-workspace">'+controls+
+    '<div class="x-body x-resizable-body" data-expanded="true" style="grid-template-columns:minmax(0,1fr)"><div class="x-feed-pane"><div class="x-native-feed" id="player"></div></div><div class="x-pane-divider"></div><aside class="x-preview"><div class="x-native-preview"></div></aside></div></section></div>'});
+  const results=await auditLayouts(scenes,'*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden}.test-shell{position:absolute;left:214px;right:0;top:0;bottom:0}'+shellCss+css+inkCss,width,height,'x-native-collection-bounds',true);
   for(const result of results){
    const g=result.geometry as {visible:boolean;player:{width:number;height:number};occlusions:unknown[]};
+   if(result.name==="expanded")expect(g.player.width).toBeGreaterThanOrEqual(width-215);
    expect(g.visible,result.name).toBe(true);expect(g.player.height,result.name).toBeGreaterThan(500);
    expect(g.occlusions,result.name+': native pane must not be falsely hidden').toEqual([]);
   }

@@ -27,6 +27,14 @@ async function mount() {
 }
 
 describe('group-wide surviving edition', () => {
+  it('keeps the selection guide at the start of the footer and the count on Apply', async () => {
+    const f = await mount();
+    const footer = f.container.querySelector('.overlap-group-actions')!;
+    expect(footer.firstElementChild).toHaveTextContent(/^Ctrl 선택 Shift 범위$/);
+    expect(f.container.querySelectorAll('.overlap-group-selection-guide')).toHaveLength(1);
+    expect(footer).not.toHaveTextContent(/\d+개 판본/);
+    expect(footer.querySelector('.primary-button')).toHaveTextContent(/^\d+개 적용$/);
+  });
   it('applies both removals when only the third edition is kept', async () => {
     const f = await mount(); vi.spyOn(window, 'confirm').mockReturnValue(true);
     await f.mode(2776471, '제거'); await f.mode(2776792, '제거'); await f.mode(3053713, '남기기'); await f.mode(2776471, '제거');

@@ -1,3 +1,6 @@
+import { ListPager, LoadMoreButton } from "../../components/ListNavigation";
+import { FavoritesHeading, FavoriteKinds } from "../../components/FavoritesHeader";
+import { NoSearchMatches, WorkspaceSearchField, WorkspaceSearchAction } from "../../components/WorkspaceSearch";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import type { SupportedLinkRequest } from "../../app/supportedLinkNavigation";
@@ -111,7 +114,6 @@ export function PixivWorkspace({ active, runtime, privacyMode, view: outerView, 
   const [detailTabs, setDetailTabs] = useState<{ id: string; title: string; page: number }[]>([]), [confirmCloseDetails, setConfirmCloseDetails] = useState(false);
   const [detailClosing, setDetailClosing] = useState(false), closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const generation = useRef(0), detailGeneration = useRef(0), initialized = useRef(false), mounted = useRef(true);
-  const storageWarningShown = useRef(false);
   const downloaded = useMemo(() => new Set(downloads.map(row => row.work.id)), [downloads]);
   const incomplete = useMemo(() => new Set(downloads.filter(row => row.issue).map(row => row.work.id)), [downloads]);
   const replaceDownloads = useCallback((rows: PixivDownload[]) => {
@@ -138,7 +140,7 @@ export function PixivWorkspace({ active, runtime, privacyMode, view: outerView, 
   }, []);
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; generation.current++; detailGeneration.current++; clearTimeout(closeTimer.current); }; }, []);
-  useEffect(() => { try { localStorage.setItem(PIXIV_BOOKMARK_KEY, JSON.stringify(bookmarks)); storageWarningShown.current = false; } catch { if (!storageWarningShown.current) { storageWarningShown.current = true; onNotice?.("즐겨찾기를 이 PC에 저장하지 못했습니다. 저장 공간 또는 브라우저 설정을 확인해 주세요."); } } }, [bookmarks, onNotice]);
+
   useEffect(() => { try { localStorage.setItem(PIXIV_HISTORY_KEY, JSON.stringify(history)); } catch { /* Search remains usable when optional history storage is unavailable. */ } }, [history]);
   const refreshDownloads = useCallback(async () => {
     const token = ++generation.current; setBusy(true); setError("");
@@ -332,21 +334,26 @@ export function PixivWorkspace({ active, runtime, privacyMode, view: outerView, 
     return () => { alive = false; stop?.(); };
   }, [api]);
 
-  const entries = useMemo<Entry[]>(() => {
+  const { entries, noMatches } = useMemo(() => {
     const rows: Entry[] = view === "explore" ? works.map(work => ({ work })) : view === "downloads" ? downloads.map(download => ({ work: download.work, download })) : bookmarks.filter(item => category === "albums" ? item.page === undefined : item.page !== undefined);
     const term = view === "explore" ? "" : localQueries[view].trim().normalize("NFKC").toLocaleLowerCase();
-    return term ? rows.filter(({ work }) => [work.id, work.title, work.artist, ...work.tags].some(value => value.normalize("NFKC").toLocaleLowerCase().includes(term))) : rows;
+    const entries = term ? rows.filter(({ work }) => [work.id, work.title, work.artist, ...work.tags].some(value => value.normalize("NFKC").toLocaleLowerCase().includes(term))) : rows;
+    return { entries, noMatches: rows.length > 0 && entries.length === 0 };
   }, [works, downloads, bookmarks, category, view, localQueries]);
   const selectionEntries = readerOpen && related ? discoveryWorks(related).map(work => ({ work } as Entry)) : entries;
   const ids = selectionEntries.map(entry => bookmarkKey(entry.work, entry.page));
   const favorite = (work: PixivWork, atPage?: number) => bookmarks.some(entry => bookmarkKey(entry.work, entry.page) === bookmarkKey(work, atPage));
-  const toggleFavorite = (work: PixivWork, atPage?: number) => setBookmarks(current => {
+  const toggleFavorite = (work: PixivWork, atPage?: number) => {
+    const current = loadBookmarks();
     const key = bookmarkKey(work, atPage);
-    if (current.some(entry => bookmarkKey(entry.work, entry.page) === key)) return current.filter(entry => bookmarkKey(entry.work, entry.page) !== key);
-    if (current.length >= 2000) { onNotice?.("즐겨찾기는 최대 2,000개까지 저장할 수 있습니다."); return current; }
+    const exists = current.some(entry => bookmarkKey(entry.work, entry.page) === key);
+    if (!exists && current.length >= 2000) { onNotice?.("즐겨찾기는 최대 2,000개까지 저장할 수 있습니다."); return current; }
     const pagePreview = atPage !== undefined && detail?.work.id === work.id ? detail.pages[atPage]?.previewUrl : undefined;
-    return [{ work: pagePreview?.startsWith("https:") ? { ...work, thumbnailUrl: pagePreview } : work, page: atPage, savedAt: Date.now() }, ...current];
-  });
+    const next = exists ? current.filter(entry => bookmarkKey(entry.work, entry.page) !== key)
+      : [{ work: pagePreview?.startsWith("https:") ? { ...work, thumbnailUrl: pagePreview } : work, page: atPage, savedAt: Date.now() }, ...current];
+    try { localStorage.setItem(PIXIV_BOOKMARK_KEY, JSON.stringify(next)); setBookmarks(next); }
+    catch { onNotice?.("즐겨찾기를 이 PC에 저장하지 못했습니다. 저장 공간을 확인해 주세요."); }
+  };
   const download = async (work: PixivWork) => {
     if (downloaded.has(work.id)) { if (incomplete.has(work.id)) notice("저장된 파일을 확인해 주세요. 다시 받으려면 보관함에서 기존 항목을 먼저 제거해 주세요."); return !incomplete.has(work.id); }
     if (work.type === "ugoira") { notice("움직이는 작품은 아직 저장을 지원하지 않습니다. 원문에서 확인해 주세요."); return false; }
@@ -507,27 +514,42 @@ export function PixivWorkspace({ active, runtime, privacyMode, view: outerView, 
     <button type="button" onClick={() => openOriginal(detailWork.id)}>웹에서 열기</button>
   </div>;
   const workTabs = detailTabs.length > 1 && <nav className="pixiv-search-tabs pixiv-detail-tabs" aria-label="열린 작품">{detailTabs.map(tab => <div className={tab.id === detailInput ? "is-active" : ""} key={tab.id}><PixivMetadataText as="button" text={tab.title} kind="title" private={privacyMode} onClick={() => void openDetail(tab.id, tab.page)}>{privacyMode ? "작품" : splitGalleryTitle(tab.title).primary}</PixivMetadataText><button type="button" aria-label={`${privacyMode ? "작품" : tab.title} 닫기`} onClick={() => closeDetailTab(tab.id)}><Icon kind="close" /></button></div>)}</nav>;
-  return <section ref={workspace} className="pixiv-workspace" aria-label="Pixiv" style={{ "--pixiv-preview-width": `${normalizeImagePreviewWidth(previewWidth)}px` } as CSSProperties}>
+  return <section ref={workspace} onKeyDown={event => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing ||
+        detailInput || removeEntries.length || context.anchor || !event.currentTarget.contains(event.target as Node)) return;
+    if (historyOpen && history.length && view === "explore") { setHistoryOpen(false); return; }
+    if (selected.length && !(event.target as Element).closest("input, textarea, select")) {
+      setSelected([]); anchor.current = null;
+    }
+  }} className="pixiv-workspace" aria-label="Pixiv" style={{ "--pixiv-preview-width": `${normalizeImagePreviewWidth(previewWidth)}px` } as CSSProperties}>
     <header className="pixiv-toolbar">
-    {view === "explore" ? <form className="pixiv-search" data-tour="pixiv-input" onSubmit={event => { event.preventDefault(); const id = artworkId(query); if (id) void openDetail(id); else if (/^https?:/i.test(query.trim())) setError("Pixiv 작품 링크 또는 작품 번호를 입력해 주세요."); else void search(query, !query.trim() && mode === "latest" ? "home" : mode); }}>
-      <div className="pixiv-search-input" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHistoryOpen(false); }}><input aria-label="Pixiv 검색어 또는 작품 링크" placeholder="태그, 작품 링크 또는 번호" value={query} onFocus={() => setHistoryOpen(true)} onChange={event => { setQuery(event.target.value); if (event.target.value.trim() && !artworkId(event.target.value)) setMode("latest"); }} onKeyDown={event => { if (event.key === "Escape") setHistoryOpen(false); }} />
-        {historyOpen && !privacyMode && <div className="pixiv-search-panel" aria-label="Pixiv 검색 태그 패널">
-          {history.length > 0 && <div className="pixiv-history" aria-label="최근 검색 기록">{history.map(item => <div key={item}><PixivMetadataText as="button" text={item} kind="tag" hints={searchSuggestions?.tagTranslations} onClick={() => { setQuery(item); setMode("latest"); void search(item, "latest"); }} /><button type="button" aria-label={`${item} 기록 삭제`} onClick={() => setHistory(rows => rows.filter(row => row !== item))}><Icon kind="close" /></button></div>)}<button type="button" className="pixiv-history-clear" onClick={() => setHistory([])}>기록 모두 지우기</button></div>}
-          <PixivTagGroups searchPanel suggestions={searchSuggestions} authenticated={accountReady && account?.authenticated === true} onSearch={tag => void search(tag, "latest")} />
-          {!searchSuggestions && !history.length && <p className="pixiv-panel-empty">태그나 작품 번호로 검색해 보세요.</p>}
-        </div>}
-      </div>
-      <select aria-label="Pixiv 검색 정렬" value={mode} onChange={event => { const next = event.target.value as PixivMode; setMode(next); if (next !== "latest") setQuery(""); }}><option value="home">추천 작품</option><option value="illustration">일러스트</option><option value="manga">만화</option><option value="latest">최신 작품</option><option value="daily">일간 랭킹</option><option value="weekly">주간 랭킹</option></select>
-      <button type={busy ? "button" : "submit"} onClick={busy ? () => { const tab = tabRows.current.get(currentTab.current); if (tab) { tab.token++; tab.busy = false; tab.error = "검색을 취소했습니다."; updateTabButtons(); } setBusy(false); } : undefined}>{busy ? <><span className="pixiv-spinner" />취소</> : "검색"}</button>
-    </form> : <form className="pixiv-search pixiv-local-search" onSubmit={event => event.preventDefault()}><div className="pixiv-search-input"><input type="search" aria-label={view === "favorites" ? "Pixiv 즐겨찾기 검색" : "저장한 Pixiv 작품 검색"} placeholder="제목, 작가, 태그 또는 작품 번호" value={localQueries[view]} onChange={event => { const value = event.target.value; setLocalQueries(rows => ({ ...rows, [view]: value })); setSelected([]); }} /></div>{view === "downloads" && <button type="button" aria-label="보관함 새로고침" onClick={() => void refreshDownloads()} disabled={busy}>{busy ? <span className="pixiv-spinner" /> : <Icon kind="refresh" />}</button>}</form>}
+    {view === "explore" ? <form className="pixiv-search workspace-search" data-tour="pixiv-input" onSubmit={event => { event.preventDefault(); const id = artworkId(query); if (id) void openDetail(id); else if (/^https?:/i.test(query.trim())) setError("Pixiv 작품 링크 또는 작품 번호를 입력해 주세요."); else void search(query, !query.trim() && mode === "latest" ? "home" : mode); }}>
+      <WorkspaceSearchField>
+        <div className="pixiv-search-input" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHistoryOpen(false); }}><input aria-label="Pixiv 검색어 또는 작품 링크" placeholder="태그, 작품 링크 또는 번호" value={query} onFocus={() => setHistoryOpen(true)} onChange={event => { setQuery(event.target.value); if (event.target.value.trim() && !artworkId(event.target.value)) setMode("latest"); }} />
+          {historyOpen && !privacyMode && <div className="pixiv-search-panel" aria-label="Pixiv 검색 태그 패널">
+            {history.length > 0 && <div className="pixiv-history" aria-label="최근 검색 기록">{history.map(item => <div key={item}><PixivMetadataText as="button" text={item} kind="tag" hints={searchSuggestions?.tagTranslations} onClick={() => { setQuery(item); setMode("latest"); void search(item, "latest"); }} /><button type="button" aria-label={`${item} 기록 삭제`} onClick={() => setHistory(rows => rows.filter(row => row !== item))}><Icon kind="close" /></button></div>)}<button type="button" className="pixiv-history-clear" onClick={() => setHistory([])}>기록 모두 지우기</button></div>}
+            <PixivTagGroups searchPanel suggestions={searchSuggestions} authenticated={accountReady && account?.authenticated === true} onSearch={tag => void search(tag, "latest")} />
+            {!searchSuggestions && !history.length && <p className="pixiv-panel-empty">태그나 작품 번호로 검색해 보세요.</p>}
+          </div>}
+        </div>
+        <select aria-label="Pixiv 검색 정렬" value={mode} onChange={event => { const next = event.target.value as PixivMode; setMode(next); if (next !== "latest") setQuery(""); }}><option value="home">추천 작품</option><option value="illustration">일러스트</option><option value="manga">만화</option><option value="latest">최신 작품</option><option value="daily">일간 랭킹</option><option value="weekly">주간 랭킹</option></select>
+      </WorkspaceSearchField>
+      <WorkspaceSearchAction action={busy ? "cancel" : "search"} label={busy ? "취소" : "검색"} type={busy ? "button" : "submit"} onClick={busy ? () => { const tab = tabRows.current.get(currentTab.current); if (tab) { tab.token++; tab.busy = false; tab.error = "검색을 취소했습니다."; updateTabButtons(); } setBusy(false); } : undefined} />
+    </form> : <form className="pixiv-search pixiv-local-search workspace-search" onSubmit={event => event.preventDefault()}><WorkspaceSearchField><input type="search" aria-label={view === "favorites" ? "Pixiv 즐겨찾기 검색" : "저장한 Pixiv 작품 검색"} placeholder="제목, 작가, 태그 또는 작품 번호" value={localQueries[view]} onChange={event => { const value = event.target.value; setLocalQueries(rows => ({ ...rows, [view]: value })); setSelected([]); }} /></WorkspaceSearchField>{view === "downloads" && <WorkspaceSearchAction action="refresh" label="보관함 새로고침" pending={busy} onClick={() => void refreshDownloads()} disabled={busy} />}</form>}
+    </header>
+    {view === "favorites" && <FavoritesHeading />}
+    <div className={view === "favorites" ? "context-row favorites-controls" : "workspace-account-row"}>
+      {view === "favorites" && (
+        <FavoriteKinds className="pixiv-segments" value={category === "albums" ? "album" : "page"}
+          onChange={next => setCategory(next === "album" ? "albums" : "pages")} />
+      )}
       {api.account && <div className="pixiv-account-controls" aria-label="Pixiv 계정">
         <span role="status">{accountPending || account?.busy ? "확인 중" : account?.authenticated === true ? "로그인됨" : account?.authenticated === false ? "로그아웃됨" : "로그인 상태 확인 필요"}</span>
         <button type="button" disabled={privacyMode || accountPending || account?.busy || account?.open || account?.authenticated === true} onClick={() => void accountAction("login")}>로그인</button>
         <button type="button" disabled={privacyMode || accountPending || account?.busy || account?.open || account?.authenticated !== true} onClick={() => void accountAction("logout")}>로그아웃</button>
       </div>}
-    </header>
+    </div>
     {api.account && account?.error && <div className="pixiv-account-error" role="alert">{account.error}</div>}
-    {view === "favorites" && <div className="pixiv-segments" role="group" aria-label="즐겨찾기 종류"><button type="button" aria-pressed={category === "albums"} onClick={() => setCategory("albums")}>앨범</button><button type="button" aria-pressed={category === "pages"} onClick={() => setCategory("pages")}>페이지</button></div>}
     {view === "explore" && tabButtons.length > 0 && <nav className="pixiv-search-tabs" aria-label="Pixiv 탐색 탭">{tabButtons.map(tab => <div className={tab.id === currentTab.current ? "is-active" : ""} key={tab.id}><PixivMetadataText as="button" text={tab.label} kind={tabRows.current.get(tab.id)?.mode === "artist" ? "artist" : "tag"} hints={searchSuggestions?.tagTranslations} private={privacyMode} onClick={() => { const current = tabRows.current.get(currentTab.current); if (current && workspace.current) current.scroll = workspace.current.scrollTop; const target = tabRows.current.get(tab.id); if (target) displayTab(target); }}>{tab.busy && <span className="pixiv-spinner" />}{tab.label}</PixivMetadataText><button type="button" aria-label={`${tab.label} 닫기`} onClick={() => closeSearchTab(tab.id)}><Icon kind="close" /></button></div>)}</nav>}
     {view === "explore" && <nav className="pixiv-home-categories" aria-label="Pixiv 작품 분류">
       {(["home", "illustration", "manga"] as const).map(category => <button key={category} type="button" aria-current={committed.mode === category ? "page" : undefined} disabled={privacyMode || !accountReady} onClick={() => void search("", category)}>{category === "home" ? "홈" : category === "illustration" ? "일러스트" : "만화"}</button>)}
@@ -542,12 +564,19 @@ export function PixivWorkspace({ active, runtime, privacyMode, view: outerView, 
     {progress.length > 0 && <div className="pixiv-progress-list" aria-label="Pixiv 다운로드 진행">{progress.map(row => <div key={row.id}><span>#{row.id} · {row.cancelled ? "취소 중" : row.queued ? "대기 중" : row.totalPages > 0 && row.completedPages >= row.totalPages ? "저장 마무리 중" : `다운로드 중 ${row.completedPages}/${row.totalPages}`}</span><progress max={Math.max(row.totalPages, 1)} value={row.completedPages} /><button type="button" disabled={row.cancelled} onClick={() => { void api.cancel(row.id).then(() => setProgress(rows => rows.map(item => item.id === row.id ? { ...item, cancelled: true } : item)), reason => notice(errorText(reason))); }}>취소</button></div>)}</div>}
     {selected.length > 1 && <div className="pixiv-selection-bar"><span>{selected.length}개 선택</span>{view === "downloads" ? <button type="button" onClick={() => setRemoveEntries(entries.filter(entry => selected.includes(bookmarkKey(entry.work, entry.page))))}>보관함에서 제거</button> : <button type="button" onClick={downloadSelection}>다운로드</button>}{entries.some(entry => selected.includes(bookmarkKey(entry.work, entry.page)) && progress.some(row => row.id === entry.work.id)) && <button type="button" onClick={() => { for (const entry of entries.filter(entry => selected.includes(bookmarkKey(entry.work, entry.page)))) void api.cancel(entry.work.id).catch(reason => notice(errorText(reason))); }}>다운로드 취소</button>}<button type="button" onClick={() => setSelected([])}>선택 해제</button></div>}
     <div data-tour="pixiv-content" aria-busy={busy}>{view === "explore" && isPixivHome(committed.mode) && homeDiscovery ? renderDiscovery(homeDiscovery) : <div className="pixiv-grid">{entries.map(renderEntry)}</div>}</div>
-    {!entries.length && <div className="pixiv-empty" role="status">{view === "explore" && privacyMode ? "프라이버시 모드를 해제하면 작품을 불러옵니다." : busy || view === "explore" && api.account && !account ? <><span className="pixiv-spinner" />불러오는 중</> : error || view === "explore" && !accountReady ? "" : view === "favorites" ? "즐겨찾기한 작품이 없습니다." : view === "downloads" ? "저장한 작품이 없습니다." : committed.mode === "home" ? currentTab.current ? "추천 작품이 없습니다." : "추천 작품을 다시 불러오거나 검색어를 입력해 보세요." : "검색 결과가 없습니다."}</div>}
+    {!entries.length && <div className="pixiv-empty" role="status">{view === "explore" && privacyMode ? "프라이버시 모드를 해제하면 작품을 불러옵니다." : busy || view === "explore" && api.account && !account ? <><span className="pixiv-spinner" />불러오는 중</> : error || view === "explore" && !accountReady ? "" : noMatches && view !== "explore" ? <NoSearchMatches label={view === "favorites" ? "일치하는 즐겨찾기가 없습니다." : "일치하는 작품이 없습니다."} clear={() => setLocalQueries(rows => ({ ...rows, [view]: "" }))} /> : view === "favorites" ? "즐겨찾기한 작품이 없습니다." : view === "downloads" ? "저장한 작품이 없습니다." : committed.mode === "home" ? currentTab.current ? "추천 작품이 없습니다." : "추천 작품을 다시 불러오거나 검색어를 입력해 보세요." : "검색 결과가 없습니다."}</div>}
     {view === "explore" && isPixivHome(committed.mode) && !privacyMode && currentTab.current && (hasMore || appendBusy || appendError) && <div className="pixiv-home-more" aria-label="추천 작품 추가 불러오기">
       {appendError && <p role="alert">{appendError}</p>}
-      <button type="button" disabled={busy || !accountReady} aria-label={appendBusy ? "추천 작품 추가 불러오기 취소" : appendError ? "추천 작품 추가 불러오기 다시 시도" : "추천 작품 더 불러오기"} onClick={() => { if (appendBusy) cancelAppend(); else void appendHome(); }}>{appendBusy ? <><span className="pixiv-spinner" />취소</> : appendError ? "다시 시도" : "더 불러오기"}</button>
+      <LoadMoreButton disabled={busy || !accountReady} busy={appendBusy} retry={!!appendError}
+        ariaLabel={appendBusy ? "추천 작품 추가 불러오기 취소" : appendError ? "추천 작품 추가 불러오기 다시 시도" : "추천 작품 더 불러오기"}
+        onCancel={cancelAppend} onClick={() => void appendHome()} />
     </div>}
-    {view === "explore" && !isPixivHome(committed.mode) && entries.length > 0 && <nav className="pixiv-pagination" aria-label="Pixiv 결과 페이지"><button type="button" disabled={busy || page <= 1} onClick={() => void search(committed.query, committed.mode, page - 1)}>이전</button><span>{page}</span><button type="button" disabled={busy || !hasMore} onClick={() => void search(committed.query, committed.mode, page + 1)}>다음</button></nav>}
+    {view === "explore" && entries.length > 0 && !isPixivHome(committed.mode) && (
+      <ListPager className="pixiv-pagination" ariaLabel="Pixiv 결과 페이지" page={page}
+        pageLimit={committed.mode === "daily" || committed.mode === "weekly" ? 10 : 100}
+        hasMore={hasMore} busy={busy || !accountReady || privacyMode}
+        onPageChange={target => void search(committed.query, committed.mode, target)} />
+    )}
     <CardContextMenu anchor={context.anchor} close={context.close} label={contextEntry?.work.title ?? "작품"} items={contextEntry ? [
       { id: "open", label: "상세 보기", shortcut: "Enter", action: () => { void openDetail(contextEntry.work, contextEntry.page); } },
       { id: "favorite", label: favorite(contextEntry.work, contextEntry.page) ? "즐겨찾기 해제" : "즐겨찾기", action: () => toggleFavorite(contextEntry.work, contextEntry.page) },

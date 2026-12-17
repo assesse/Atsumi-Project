@@ -177,7 +177,7 @@ describe("SettingsDialog operational boundaries", () => {
 
       expect(container.querySelector(".settings-nav")).not.toBeNull();
       const settingsScroll = container.querySelector<HTMLElement>('[data-settings-scroll-root="true"]')!;
-      for (const category of ["Hitomi", "Danbooru", "치지직", "YouTube", "SOOP", "Pinterest", "pixiv", "일반"]) {
+      for (const category of ["Hitomi", "Danbooru", "CHZZK", "YouTube", "SOOP", "Pinterest", "pixiv", "일반"]) {
         settingsScroll.scrollTop = 300;
         await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
           .find(tab => tab.textContent === category)!.click());
@@ -199,7 +199,7 @@ describe("SettingsDialog operational boundaries", () => {
       await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent === "일반")!.click());
       const ssdStaging = container.querySelector<HTMLInputElement>('[aria-label="CHZZK 녹화에 SSD 사용"]');
       expect(ssdStaging).not.toBeVisible();
-      await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent === "치지직")!.click());
+      await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent === "CHZZK")!.click());
       expect(ssdStaging).toBeVisible();
       expect(container.querySelector('[aria-label="다운로드 폴더"]')).not.toBeVisible();
       expect(container.querySelector(".settings-scope-intro")).toBeNull();
@@ -213,7 +213,7 @@ describe("SettingsDialog operational boundaries", () => {
       expect(autostart).toHaveAttribute("role", "switch");
       expect(autostart).toBeDisabled(); // A browser preview cannot register a Windows startup entry.
       expect(autostart).not.toBeChecked();
-      expect([...container.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual(["일반", "Hitomi", "Danbooru", "치지직", "YouTube", "SOOP", "Pinterest", "pixiv", "X"]);
+      expect([...container.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual(["일반", "Hitomi", "Danbooru", "CHZZK", "YouTube", "SOOP", "Pinterest", "pixiv", "X"]);
       localStorage.removeItem("atsumi.soop.preview-width.v1");
       localStorage.removeItem("atsumi.youtube.preview-width.v1");
       await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent === "SOOP")!.click());
@@ -382,11 +382,11 @@ describe("SettingsDialog operational boundaries", () => {
       });
       const previewRange = container.querySelector<HTMLInputElement>('[aria-label="Hitomi 카드 미리보기 크기"]');
       expect(previewRange?.min).toBe("0");
-      expect(previewRange?.max).toBe("6");
+      expect(previewRange?.max).toBe("9");
       expect(previewRange?.value).toBe("2");
       const relatedPreviewRange = container.querySelector<HTMLInputElement>('[aria-label="Related galleries 미리보기 크기"]');
       expect(relatedPreviewRange?.min).toBe("180");
-      expect(relatedPreviewRange?.max).toBe("320");
+      expect(relatedPreviewRange?.max).toBe("480");
       expect(relatedPreviewRange?.value).toBe("240");
       await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent === "일반")!.click());
       const privacyMode = container.querySelector<HTMLInputElement>('[aria-label="프라이버시 모드 상태로 시작"]');
@@ -544,7 +544,8 @@ describe("SettingsDialog operational boundaries", () => {
       const danbooruSettings = container.querySelector<HTMLElement>(".danbooru-settings-panel");
       expect(danbooruSettings).toBeVisible();
       expect(container.querySelector(".settings-scope-intro")).toBeNull();
-      expect(danbooruSettings?.querySelectorAll("h3")).toHaveLength(0);
+      expect([...danbooruSettings!.querySelectorAll(".settings-group > h3")].map(title => title.textContent))
+        .toEqual(["카드와 목록", "검색 기본값", "초기화"]);
       expect([...danbooruSettings!.querySelectorAll<HTMLElement>(".setting-row")].map(row => row.querySelector("strong")?.textContent)).toEqual(["카드 미리보기 크기", "카드 이미지 품질", "페이지당 post 수", "기본 정렬", "기본 등급", "기본 파일 형식", "Danbooru 기본값 초기화"]);
       expect(danbooruSettings).toHaveTextContent("4종: General(g), Sensitive(s), Questionable(q), Explicit(e)");
       expect(danbooruSettings).toHaveTextContent("status rating limit is id date age filesize filetype");

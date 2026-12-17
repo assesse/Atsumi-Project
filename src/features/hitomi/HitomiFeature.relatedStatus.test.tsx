@@ -56,27 +56,25 @@ it("passes locally loaded exclusion and duplicate decisions into related cards w
     expect(related(2)).toHaveAccessibleName(summaries[2]!.title + ", 탐색에서 제외");
     expect(related(3)?.querySelector(".gallery-processing-badge")).toHaveAttribute("data-processing-state", "duplicate");
     expect(related(3)).toHaveAttribute("data-processing-muted", "true");
-    const toggle = (scope: string, label: string) => {
-      const group = container.querySelector('[aria-label="' + scope + '"]')!;
-      const input = [...group.querySelectorAll('label')].find(l => l.textContent === label)?.querySelector("input");
-      expect(input).toBeDefined();
-      input!.click();
+    expect(container.querySelector(".related-section .explore-visibility")).toBeNull();
+    const toggle = () => {
+      const group = container.querySelector('[aria-label="탐색 결과 표시"]')!;
+      expect(group.querySelectorAll("input")).toHaveLength(1);
+      expect(group).toHaveTextContent("처리분 포함");
+      group.querySelector("input")!.click();
     };
-    await act(async () => toggle("관련 갤러리 표시", "제외됨"));
+    const cards = [related(1), related(2), related(3)];
+    await act(async () => toggle());
     await flush();
-    expect(related(1)).toBeNull();
-    expect(related(2)).toBeNull();
-    expect(related(3)).not.toBeNull();
+    expect(container.querySelector(".related-section .context-summary")).toHaveTextContent("3개 결과");
+    cards.forEach((card, index) => expect(related(index + 1)).toBe(card));
     expect(container.querySelector('.gallery-card[data-gallery-id="' + fallback.id + '"]')).not.toBeNull();
-    expect(pages.mock.calls.some(call => call[3]?.includes(ids[1]!) && call[3]?.includes(ids[2]!))).toBe(true);
-    await act(async () => toggle("탐색 결과 표시", "중복 후보"));
-    await flush();
-    expect(related(3)).toBeNull();
-    expect(container.querySelector('.related-section .context-summary')).toHaveTextContent("0개 결과");
-    await act(async () => toggle("탐색 결과 표시", "제외됨"));
+    expect(pages.mock.calls.some(call => ids.slice(1).every(id => call[3]?.includes(id)))).toBe(true);
+    await act(async () => toggle());
     await flush();
     expect(related(1)).not.toBeNull();
-    expect(related(3)).toBeNull();
+    expect(related(2)).not.toBeNull();
+    expect(related(3)).not.toBeNull();
     expect(backend.searchSubmit).toHaveBeenCalledTimes(1);
     expect([exclusions.mock.calls.length, snapshot.mock.calls.length]).toEqual(before);
   } finally { await act(async () => root.unmount()); client.dispose(); container.remove(); }

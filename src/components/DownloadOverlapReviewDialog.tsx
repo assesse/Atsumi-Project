@@ -1,3 +1,4 @@
+import { useDifferenceNavigation } from "./DifferenceNavigator";
 import {
   cloneElement,
   useCallback,
@@ -49,12 +50,15 @@ import { buildOverlapReviewGroup, overlapEvidenceKey } from "../downloadOverlap/
 import { useOverlapReviewSize } from "./overlapReviewViewport";
 import type { EditionBatchHandler } from "../downloadOverlap/editionBatch";
 import { OverlapGroupReview, type GroupPageRender, type GroupReviewDraft } from "./OverlapGroupReview";
+import type { ComparisonHandoff } from "../downloadOverlap/useNextComparison";
 import type { PageEvidenceLoader } from "../downloadOverlap/useGroupPageEvidence";
 import { aiDetail, aiSuggestion, categoryLabels, type AiRow } from "../downloadOverlap/ai";
+import { cachedFocus } from "../downloadOverlap/aiProposal";
 import { requiresManualOverlapApproval } from "../state/manualOverlapSequence";
 
 type Props = {
   aiFocus?: AiRow;
+  handoff?: ComparisonHandoff;
   loadPageEvidence?: PageEvidenceLoader;
   completedPair?: boolean;
   processingCount?: number;
@@ -124,6 +128,8 @@ type AutomaticDecisionSnapshot = {
     | "uncensored"
     | "uncensored_merge"
     | "page_count"
+    | "readability"
+    | "latest"
     | "stable_existing";
   metrics?: {
     loserCoverage?: number;
@@ -187,6 +193,8 @@ const automaticDecisionSnapshot = (
         "uncensored",
         "uncensored_merge",
         "page_count",
+        "readability",
+        "latest",
         "stable_existing",
       ].includes(String(preferenceReason))) return null;
     if (typeof parsed.candidateId === "string" && parsed.candidateId !== candidate.candidateId) return null;
@@ -241,6 +249,10 @@ const automaticArtifactReason = (
       return isWinner
         ? `추가 ${pageDifference}장 · 신뢰도 ${percent(candidate.confidence)}`
         : `상대 판본이 ${pageDifference}장 더 많음`;
+    case "readability":
+      return isWinner ? "말풍선 가독성 우선" : "상대 판본의 말풍선이 더 읽기 쉬움";
+    case "latest":
+      return isWinner ? "동일 조건 · 최신본 우선" : "상대 판본이 최신본";
     case "stable_existing":
       return isWinner ? "동일 조건 · 기존 보유본 우선" : "동일 조건 · 기존 보유본 우선";
     case "containment":
@@ -621,8 +633,8 @@ function PageCell({ displayLabel, displayMatch, entryId, review, candidateId, pa
   }
   const matched = displayMatch?.matched ?? Boolean(pair);
   const uncertain = displayMatch?.pending || displayMatch?.unverified;
-  const finding = displayMatch?.ai ? "AI 일치" : displayMatch?.scene ? "같은 장면" : displayMatch?.extra ? "후기·광고" : null;
-  const matchLabel = finding ?? (displayMatch ? (displayMatch.matched ? (displayMatch.counterparts?.join(" · ") ?? "직접 대응 확인") + (displayMatch.reordered ? " · 순서 다름" : "")
+  const finding = displayMatch?.advice?.label ?? (displayMatch?.ai ? "AI 일치" : displayMatch?.scene ? "같은 장면" : displayMatch?.extra ? "후기·광고" : null);
+  const matchLabel = displayMatch?.advice?.detail ?? finding ?? (displayMatch ? (displayMatch.matched ? (displayMatch.counterparts?.join(" · ") ?? "직접 대응 확인") + (displayMatch.reordered ? " · 순서 다름" : "")
     : displayMatch.pending ? "페이지 대응 확인 중" : displayMatch.unverified ? "페이지 대응 미확인" : "현재 비교 판본에서 대응 없음") : pair
     ? pair.exactSha256 ? "SHA-256 일치" : `시각 ${percent(pair.visualSimilarity)}`
     : "이 판본에만 있음");
@@ -639,11 +651,13 @@ function PageCell({ displayLabel, displayMatch, entryId, review, candidateId, pa
       className={`download-overlap-page-cell ${matched ? "is-matched" : uncertain ? "is-unverified" : "is-unique"}${mergeEnabled && !mergeSourceBlocked ? " can-merge" : ""}${mergeEnabled && mergeSourceBlocked ? " is-merge-source-blocked" : ""}${sideLocked ? " is-merge-side-locked" : ""}${mergeState ? ` is-merge-${mergeState}` : ""}`}
       thumbnailKey={thumbnailKey}
       consumer="review"
+      eager={Boolean(displayMatch && thumbnailClient && thumbnailClient.getSnapshot(thumbnailKey).status !== "idle")}
       priority={index < 6 ? "visible" : "prefetch"}
       client={thumbnailClient}
       alt={`${sideLabel} ${page}페이지`}
       aria-label={`${sideLabel} ${page}페이지 · ${matchLabel}${mergeLabel}`}
       data-merge-state={mergeState}
+      data-page-verdict={displayMatch?.advice?.category}
       onClick={(event) => {
         if ((!event.ctrlKey && !event.shiftKey) || event.button !== 0 || !mergeEnabled || mergeDisabled) return;
         event.preventDefault();
@@ -695,6 +709,15 @@ function PageAlignment({ candidate, review, incoming, previewWidth, mergeEnabled
     () => filterDownloadOverlapAlignment(columns, pageVisibility),
     [columns, pageVisibility],
   );
+  const scroller = useRef<HTMLDivElement>(null);
+  const differences = useMemo(() => new Set(columns.filter(column => !column.pair)), [columns]);
+  const visible = useMemo(() => visibleColumns.map(item => item.column), [visibleColumns]);
+  const navigation = useDifferenceNavigation({
+    scope: JSON.stringify([review.reviewId, candidate.candidateId, incoming.entryId]),
+    columns, visible, differences,
+    // 82px cells, 7px gap, 72px sticky label and 10px scroll padding per edge.
+    scroller, stride: 89, fixedWidth: 99, onMove: () => setHoverPreview(null),
+  });
   const hiddenSelectionCount = useMemo(() => {
     if (!mergeSelection) return 0;
     const existing = new Set(visibleColumns.filter((item) => item.existingVisible).map((item) => item.column.existingPage));
@@ -734,7 +757,7 @@ function PageAlignment({ candidate, review, incoming, previewWidth, mergeEnabled
                 title={`${label} ${pageVisibility[kind] ? "숨기기" : "표시하기"}`}
                 onClick={() => {
                   setHoverPreview(null);
-                  setPageVisibility((current) => ({ ...current, [kind]: !current[kind] }));
+                  navigation.changeFilters(() => setPageVisibility({ ...pageVisibility, [kind]: !pageVisibility[kind] }));
                 }}
               >{label}</button>
             ))}
@@ -753,7 +776,10 @@ function PageAlignment({ candidate, review, incoming, previewWidth, mergeEnabled
             선택 {hiddenSelectionCount}장 숨김
           </div>
         ) : null}
-        <div className="download-overlap-alignment-scroll" data-thumbnail-scroll-root tabIndex={0} aria-label="기존 A와 신규 B 페이지 정렬표">
+        {navigation.navigator()}
+        <div className="download-overlap-alignment-scroll" ref={scroller}
+          onScroll={event => { navigation.onScroll(event.currentTarget.scrollLeft); setHoverPreview(null); }}
+          data-thumbnail-scroll-root tabIndex={0} aria-label="기존 A와 신규 B 페이지 정렬표">
           {visibleColumns.length ? <div className="download-overlap-alignment-grid" style={gridStyle}>
             <strong className="download-overlap-row-label">기존 A</strong>
             {visibleColumns.map(({ column, sourceIndex, existingVisible }) => (
@@ -1092,7 +1118,7 @@ function AutoPlanHelp() {
   </>;
 }
 
-export function DownloadOverlapReviewDialog({ aiFocus, open, review, loadPageEvidence, loading = false, error = null, decisionPending: reviewDecisionPending = false, automationHistoryItem, automationHistoryPending = false, automationReviewSequence, containmentGroup, relatedReviews = [], containmentLoading = false, batchProgress, browserFixture = false, autoMode = "off", previewWidth, thumbnailClient, onClose, onRetry, onRescan, onDecision, onApplyContainmentBatch, onApplyEditions, preserveDraftOnHide = false, onMergePages, onAcknowledgeAutomationHistory, onRestoreAutomationExclusions, onPreviousAutomationReview, onNextAutomationReview, completedPair = false, processingCount = 0, failedCount = 0, onFailedReview }: Props) {
+export function DownloadOverlapReviewDialog({ aiFocus, handoff, open, review, loadPageEvidence, loading = false, error = null, decisionPending: reviewDecisionPending = false, automationHistoryItem, automationHistoryPending = false, automationReviewSequence, containmentGroup, relatedReviews = [], containmentLoading = false, batchProgress, browserFixture = false, autoMode = "off", previewWidth, thumbnailClient, onClose, onRetry, onRescan, onDecision, onApplyContainmentBatch, onApplyEditions, preserveDraftOnHide = false, onMergePages, onAcknowledgeAutomationHistory, onRestoreAutomationExclusions, onPreviousAutomationReview, onNextAutomationReview, completedPair = false, processingCount = 0, failedCount = 0, onFailedReview }: Props) {
   const decisionPending = reviewDecisionPending || automationHistoryPending;
   const historyItem = automationHistoryItem?.reviewId === review?.reviewId
     && automationHistoryItem?.incomingGalleryId === review?.incoming.galleryId
@@ -1103,9 +1129,13 @@ export function DownloadOverlapReviewDialog({ aiFocus, open, review, loadPageEvi
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const focus = aiFocus && review?.reviewId === aiFocus.reviewId && review.revision === aiFocus.revision
-    && review.incoming.galleryId === aiFocus.b && review.candidates.some(item =>
-      item.candidateId === aiFocus.candidateId && item.existing.galleryId === aiFocus.a) ? aiFocus : undefined;
+  const focus = useMemo(() => {
+    if (!review || historyItem || completedPair) return;
+    if (aiFocus && review.reviewId === aiFocus.reviewId && review.revision === aiFocus.revision
+      && review.incoming.galleryId === aiFocus.b && review.candidates.some(item => !item.decision
+        && item.candidateId === aiFocus.candidateId && item.existing.galleryId === aiFocus.a)) return aiFocus;
+    return cachedFocus(review);
+  }, [aiFocus, review, historyItem, completedPair]);
   const [candidateId, setCandidateId] = useState<string | null>(null);
   const [containmentSelectionOverrides, setContainmentSelectionOverrides] = useState<Map<string, boolean>>(() => new Map());
   const containmentSelectionScope = useRef<string | null>(null);
@@ -1276,7 +1306,7 @@ export function DownloadOverlapReviewDialog({ aiFocus, open, review, loadPageEvi
             {focus && (groupView || focus.candidateId === candidate?.candidateId) &&
               <span className="overlap-ai-focus" title={[focus.reason, ...aiDetail(focus)].join("\n")}>
                 {focus.originalCategory ? "내 분류" : focus.ai ? "AI" : "로컬"} · {categoryLabels[focus.category]}
-                {focus.ai && <b>추천 · {aiSuggestion(focus)}</b>}
+                {focus.ai && (!groupView || !focus.pages.length) && <b> · {aiSuggestion(focus)}</b>}
                 {" · "}A #{focus.a} / B #{focus.b}
               </span>}
             {groupView && autoMode === "strict_quarantine" ? <small className="overlap-group-auto" title="창을 닫으면 기존 자동 정리 기준으로 다시 검증합니다.">자동 정리</small> : null}
@@ -1316,7 +1346,8 @@ export function DownloadOverlapReviewDialog({ aiFocus, open, review, loadPageEvi
         ) : review && candidate ? (
           <div className="review-scroll">
             {error && !(groupView && batchProgress?.failure) ? <div className="inline-error review-inline-error" role="alert">{error}</div> : null}
-            {groupView ? <OverlapGroupReview key={groupDraftKey} aiFocus={focus} focusCandidate={focus?.candidateId} initialDraft={groupDrafts.current.get(groupDraftKey)} onDraftChange={saveGroupDraft} loadPageEvidence={open ? loadPageEvidence : undefined} group={groupView} disabled={decisionPending} loading={containmentLoading} suspended={!open && preserveDraftOnHide}
+            {groupView ? <OverlapGroupReview key={groupDraftKey} handoff={open ? (loading ? { prepared: handoff?.prepared } : handoff) : undefined}
+              aiFocus={focus} focusCandidate={focus?.candidateId} initialDraft={groupDrafts.current.get(groupDraftKey)} onDraftChange={saveGroupDraft} loadPageEvidence={open ? loadPageEvidence : undefined} group={groupView} disabled={decisionPending} loading={containmentLoading} suspended={!open && preserveDraftOnHide}
               progress={batchProgress} onApply={onApplyContainmentBatch} onApplyEditions={onApplyEditions} onDecision={onDecision} onMerge={onMergePages}
               onClearPreview={() => setGroupHover(null)}
               renderCover={(item, keeper) => <GalleryThumbnail className="overlap-group-cover"

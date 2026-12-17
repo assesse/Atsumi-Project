@@ -60,10 +60,16 @@
         || labels[kind].test((button.getAttribute('aria-label') || '').trim())));
     return matches.length === 1 ? matches[0] : null;
   };
+  // X mounts the mobile player's native menus in a portal outside the video.
+  // Let the top interactive layer consume Escape before closing its viewer.
+  const mobilePopup = () => window.__atsumiXWebVideo?.boundary?.()==='viewer' &&
+    [...document.querySelectorAll('[role="menu"],[role="listbox"],[role="dialog"],[aria-modal="true"]')].some(shown);
   function key(value) {
     if (!visible || document.querySelector(security) || editing(document.activeElement)) return false;
     if (value === 'Escape') {
       if (window.__atsumiXSurface?.dismissMenu?.()) return true;
+      if (mobilePopup()) { nativeEscape(); return true; }
+      if (window.__atsumiXWebVideo?.close()) return true;
       if (document.fullscreenElement) {
         try { void document.exitFullscreen().catch(() => {}); } catch {}
         return true;
@@ -101,6 +107,7 @@
     if (event.key === 'Escape' && window.__atsumiXSurface?.dismissMenu?.()) {
       event.preventDefault();event.stopImmediatePropagation();signal('focus');return;
     }
+    if (event.key === 'Escape' && mobilePopup()) return;
     const imageKey = /^(a|d|ArrowLeft|ArrowRight)$/i.test(event.key);
     const root = photoRoot();
     const targetControl = event.target instanceof Element ? event.target.closest('button,[role="button"]') : null;

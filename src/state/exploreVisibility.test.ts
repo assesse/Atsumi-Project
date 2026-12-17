@@ -15,10 +15,18 @@ it("uses the displayed status when a downloaded album is also excluded or awaiti
   const duplicates = new Map([excluded, candidate, quarantined].map(g => [g.id, 1]));
   const options = readExploreVisibility();
   expect(omittedExploreIds(options, albums, excludedIds, duplicates)).toEqual([]);
-  expect(omittedExploreIds({...options, completed:false}, albums, excludedIds, duplicates)).toEqual([complete.id]);
-  expect(omittedExploreIds({...options, duplicate:false}, albums, excludedIds, duplicates)).toEqual([candidate.id]);
-  const choice = {...options, excluded:false};
-  saveExploreVisibility(choice);
-  expect(readExploreVisibility()).toEqual(choice);
-  expect(omittedExploreIds(readExploreVisibility(), albums, excludedIds, duplicates)).toEqual([excluded.id, quarantined.id].sort((a,b)=>a-b));
+  saveExploreVisibility(false);
+  expect(readExploreVisibility()).toBe(false);
+  expect(omittedExploreIds(readExploreVisibility(), albums, excludedIds, duplicates))
+    .toEqual([excluded.id, candidate.id, complete.id, quarantined.id].sort((a,b)=>a-b));
+  saveExploreVisibility(true);
+  expect(readExploreVisibility()).toBe(true);
+});
+
+it("migrates mixed filters without exposing hidden albums", () => {
+  const key = "atsumi.hitomi.explore.visibility.v1";
+  localStorage.setItem(key, JSON.stringify({ completed: true, excluded: false, duplicate: true }));
+  expect(readExploreVisibility()).toBe(false);
+  saveExploreVisibility(true);
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ completed: true, excluded: true, duplicate: true });
 });

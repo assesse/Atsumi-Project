@@ -52,19 +52,19 @@ export const workspaceRegistry = {
   youtube: {
     id: "youtube", label: "YouTube", subtitle: "YouTube", description: "영상 탐색·즐겨찾기·다운로드",
     navigation: [
+      { view: "explore", label: "Explore", icon: "\uE80F" },
       { view: "live", label: "라이브", icon: "\uE714" },
       { view: "screenshots", label: "스크린샷", icon: "\uE722" },
       { view: "downloads", label: "녹화 목록", icon: "\uE8B7" },
-      { view: "explore", label: "Explore", icon: "\uE80F" },
     ],
   },
   soop: {
     id: "soop", label: "SOOP", subtitle: "SOOP", description: "방송 탐색·즐겨찾기·다운로드",
     navigation: [
+      { view: "explore", label: "Explore", icon: "\uE80F" },
       { view: "live", label: "라이브", icon: "\uE714" },
       { view: "screenshots", label: "스크린샷", icon: "\uE722" },
       { view: "downloads", label: "녹화 목록", icon: "\uE8B7" },
-      { view: "explore", label: "Explore", icon: "\uE80F" },
     ],
   },
   pinterest: {

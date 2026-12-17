@@ -183,7 +183,18 @@ describe("Pixiv workspace interaction", () => {
     expect(toolbar.className).toBe("pixiv-toolbar");
     expect(toolbar.firstElementChild).toBe(form);
     expect(form.compareDocumentPosition(account) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(toolbar.nextElementSibling).toBe(host.querySelector(".pixiv-account-error"));
+    const accountRow = account.parentElement!;
+    if (view === "favorites") {
+      const heading = toolbar.nextElementSibling!;
+      expect(heading.querySelector("h1")).toHaveTextContent("내 즐겨찾기");
+      expect(heading.nextElementSibling).toBe(accountRow);
+      expect(accountRow.firstElementChild).toHaveAttribute("aria-label", "즐겨찾기 종류");
+      expect(accountRow.firstElementChild!.nextElementSibling).toBe(account);
+    } else {
+      expect(toolbar.nextElementSibling).toBe(accountRow);
+    }
+    expect(accountRow.nextElementSibling).toBe(host.querySelector(".pixiv-account-error"));
+    expect(accountRow.nextElementSibling).toHaveTextContent("로그인 확인 오류");
     expect(host.querySelector(".pixiv-heading")).toBeNull();
     expect(toolbar.querySelector("input,select,button")).toBe(form.querySelector("input"));
   });
@@ -957,7 +968,7 @@ describe("Pixiv workspace interaction", () => {
     await render(api, false, "downloads");
     expect(host.querySelectorAll(".pixiv-card")).toHaveLength(0);
     expect(host.textContent).toContain("복원할 수 있는 작품 1개");
-    expect(localStorage.getItem("atsumi.pixiv.bookmarks.v1")).not.toContain("persisted-token");
+    expect(localStorage.getItem("atsumi.pixiv.bookmarks.v1") ?? "").not.toContain("persisted-token");
     await click([...host.querySelectorAll("button")].find(node => node.textContent === "되돌리기")!);
     expect(api.libraryAction).toHaveBeenCalledWith("123", "restore", "123-persisted-token");
     expect(host.querySelectorAll(".pixiv-card")).toHaveLength(1);

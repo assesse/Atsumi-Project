@@ -44,22 +44,68 @@ aside.activity-panel { display: flex; flex-direction: column; overflow: hidden; 
   font-weight: 600;
 }
 
+.activity-panel .activity-section-tabs > .mini-command,
+.activity-history-toolbar .mini-command {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  height: auto;
+  border-radius: 8px;
+  font-size: var(--font-size-min);
+  line-height: 18px;
+}
+
 .activity-history-toolbar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 4px 0;
+  gap: 6px;
+  padding: 2px 0 6px;
 }
 
 .activity-history-toolbar .mini-command {
-  display: inline-flex;
-  align-items: center;
+  flex: 1 0 max-content;
   gap: 6px;
-  min-height: 32px;
+  padding: 0 8px;
+  color: var(--text-soft);
+  font-weight: 600;
+}
+.activity-history-toolbar .fluent { font-size: 16px; }
+.activity-history-toolbar .mini-command:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+.activity-history-toolbar .mini-command[aria-pressed="true"] {
+  color: var(--primary-strong);
+  background: var(--primary-soft);
+  border-color: var(--primary);
+}
+.activity-history-toolbar .mini-command[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--primary) 25%, var(--surface));
+  border-color: var(--primary-strong);
 }
 
 .activity-history-toolbar small {
   color: var(--muted);
   font-size: var(--font-size-min);
 }
+.activity-session-summary {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 4px 8px; padding: 10px 12px; color: var(--muted); font-size: var(--font-size-min);
+  font-variant-numeric: tabular-nums;
+}
+.activity-session-summary strong {
+  padding: 3px 8px; color: var(--warning); background: var(--warning-bg); border-radius: 7px;
+}
+.activity-panel .activity-section-tabs .mini-command.is-active {
+  color: var(--ink-text); box-shadow: var(--ink-sheen), inset 0 -2px var(--accent-rose);
+  background: var(--ink-active-fill);
+}
+.activity-item > .activity-cover { display: grid; position: relative; width: 42px; overflow: visible }
+.activity-cover img { width: 40px; height: 48px; object-fit: contain; background: var(--ink-canvas); border-radius: 5px }
+.activity-cover:has(img:not([hidden])) .gallery-processing-badge {
+  position: absolute; right: -4px; bottom: -4px; background: var(--ink-raised); border-radius: 50%;
+}
+[data-privacy-mode="on"] .activity-cover img { display: none !important }

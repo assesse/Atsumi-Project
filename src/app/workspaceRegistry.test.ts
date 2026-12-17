@@ -13,8 +13,8 @@ describe("workspace registry", () => {
     expectTypeOf<WorkspaceViewId<"danbooru">>().toEqualTypeOf<"explore" | "downloads">();
     expectTypeOf<WorkspaceViewId<"chzzk">>().toEqualTypeOf<"live" | "screenshots" | "recordings">();
     for (const source of ["youtube", "soop"] as const) {
-      expect(workspaceRegistry[source].navigation.map(item => item.view)).toEqual(["live", "screenshots", "downloads", "explore"]);
-      expect(workspaceRegistry[source].navigation.slice(0, 3).map(({ label, icon }) => ({ label, icon }))).toEqual(workspaceRegistry.chzzk.navigation.map(({ label, icon }) => ({ label, icon })));
+      expect(workspaceRegistry[source].navigation.map(item => item.view)).toEqual(["explore", "live", "screenshots", "downloads"]);
+      expect(workspaceRegistry[source].navigation.slice(1).map(({ label, icon }) => ({ label, icon }))).toEqual(workspaceRegistry.chzzk.navigation.map(({ label, icon }) => ({ label, icon })));
     }
     expectTypeOf<WorkspaceViewId<"soop">>().toEqualTypeOf<"explore" | "live" | "screenshots" | "downloads">();
     for (const source of ["pinterest", "pixiv"] as const) expect(workspaceRegistry[source].navigation.map(item => item.view)).toEqual(["explore", "favorites", "downloads"]);

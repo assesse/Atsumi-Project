@@ -21,6 +21,8 @@ async function query(value: string) {
 }
 const click = async (node: Element, init: MouseEventInit = {}) => act(async () => node.dispatchEvent(new MouseEvent("click", { bubbles: true, ...init })));
 async function chooseKind(value: string) {
+  if (value === "saved") return click(host.querySelector('[aria-label="탐색 범위"] button:last-child')!);
+  if (!host.querySelector("select")) await click(host.querySelector('[aria-label="탐색 범위"] button:first-child')!);
   await act(async () => { const select = host.querySelector<HTMLSelectElement>('[aria-label="SOOP 검색 종류"]')!; select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); });
 }
 function deferredPage() {
@@ -93,7 +95,7 @@ describe("SOOP discovery interactions", () => {
       .mockResolvedValueOnce({ items: [{ ...items[0], section: "catch" }, { ...items[1], section: "catch" }], page: 2, hasMore: false, warnings: ["LIVE: 일시적 오류"] });
     const api: SoopApi = { inspect: vi.fn(), search };
     await act(async () => root.render(<SoopDiscovery api={api} active privacyMode={false} onLive={vi.fn()} onFavoriteChannel={vi.fn()} isChannelFavorite={() => false} />));
-    await query("곰이"); await click(host.querySelector(".soop-load-more")!);
+    await query("곰이"); await click(host.querySelector(".list-more")!);
     expect(host.querySelectorAll('[data-section="streamers"] article')).toHaveLength(1);
     expect(host.querySelectorAll('[data-section="related"] article')).toHaveLength(1);
     expect(host.querySelectorAll('[data-section="catch"] article')).toHaveLength(2);
@@ -106,9 +108,9 @@ describe("SOOP discovery interactions", () => {
       .mockResolvedValueOnce({ items: [items[2]], page: 3, hasMore: false, warnings: [warning, "Catch: 요청 제한"] });
     const api: SoopApi = { inspect: vi.fn(), search };
     await act(async () => root.render(<SoopDiscovery api={api} active privacyMode={false} onLive={vi.fn()} onFavoriteChannel={vi.fn()} isChannelFavorite={() => false} />));
-    await query("곰이"); await click(host.querySelector(".soop-load-more")!);
+    await query("곰이"); await click(host.querySelector(".list-more")!);
     expect([...host.querySelectorAll('[role="alert"]')].map(node => node.textContent)).toEqual([warning, "LIVE: 요청 제한"]);
-    await click(host.querySelector(".soop-load-more")!);
+    await click(host.querySelector(".list-more")!);
     expect([...host.querySelectorAll('[role="alert"]')].map(node => node.textContent)).toEqual([warning, "LIVE: 요청 제한", "Catch: 요청 제한"]);
     expect(host.querySelectorAll("article")).toHaveLength(3);
   });
@@ -187,9 +189,9 @@ describe("SOOP discovery interactions", () => {
   });
   it("reopens existing saved videos in the search filter without a new page or search request", async () => {
     const stored = JSON.stringify(items.slice(0, 2)); localStorage.setItem("atsumi:soop:video-favorites:v1", stored);
-    const { search, download } = await setup(); const select = host.querySelector("select"), input = host.querySelector("input");
+    const { search, download } = await setup(); const input = host.querySelector("input");
     await chooseKind("saved");
-    expect(host.querySelector("select")).toBe(select); expect(host.querySelector("input")).toBe(input);
+    expect(host.querySelector("select")).toBeNull(); expect(host.querySelector("input")).toBe(input);
     expect(host.querySelectorAll("article")).toHaveLength(2); expect(search).not.toHaveBeenCalled();
     expect(localStorage.getItem("atsumi:soop:video-favorites:v1")).toBe(stored);
     await act(async () => host.querySelector("article")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
@@ -202,12 +204,17 @@ describe("SOOP discovery interactions", () => {
     expect(JSON.parse(localStorage.getItem("atsumi:soop:video-favorites:v1")!)).toHaveLength(1);
     expect(search).not.toHaveBeenCalled();
   });
-  it("searches saved videos locally on submit and preserves the remote query and results", async () => {
+  it("filters saved videos locally while typing and preserves the remote query and results", async () => {
     localStorage.setItem("atsumi:soop:video-favorites:v1", JSON.stringify(items));
     const { search } = await setup(); await query("음악"); const tab = host.querySelector('[role="tab"]');
     await click(host.querySelector("article")!);
     await chooseKind("saved"); expect(host.querySelector(".soop-result.is-focused")).toBeNull();
-    await query("영상 2"); expect(host.querySelectorAll("article")).toHaveLength(1); expect(host.querySelector("article")).toHaveTextContent("영상 2");
+    await act(async () => {
+      const input = host.querySelector("input")!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "영상 2");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelectorAll("article")).toHaveLength(1); expect(host.querySelector("article")).toHaveTextContent("영상 2");
     expect(search).toHaveBeenCalledTimes(1);
     await query(""); expect(host.querySelectorAll("article")).toHaveLength(3);
     await chooseKind("live"); expect(host.querySelector("input")).toHaveValue("음악");
@@ -321,19 +328,19 @@ describe("SOOP discovery interactions", () => {
     expect(host.querySelectorAll("article")).toHaveLength(1);
     expect(host.querySelector("article")).toHaveTextContent(latest.title);
     expect(host.querySelector('[aria-label="불러오는 중"]')).toBeNull();
-    expect(host.querySelector(".soop-load-more")).toBeNull();
+    expect(host.querySelector(".list-more")).toBeNull();
   });
   it.each(["success", "error"] as const)("ignores a closed page-two %s while the replacement page-two is pending", async outcome => {
     const { search } = await setup(), oldPage = deferredPage(), replacementPage = deferredPage();
     const first = { ...items[0]!, id: "40", title: "다시 연 첫 페이지" }, next = { ...items[1]!, id: "41", title: "다시 연 다음 페이지" };
     await query("같은 페이지 검색");
     search.mockImplementationOnce(() => oldPage.promise);
-    await click(host.querySelector(".soop-load-more")!);
+    await click(host.querySelector(".list-more")!);
     await click(host.querySelector('[aria-label="탐색 닫기"]')!);
     search.mockResolvedValueOnce({ items: [first], page: 1, hasMore: true });
     await query("같은 페이지 검색");
     search.mockImplementationOnce(() => replacementPage.promise);
-    await click(host.querySelector(".soop-load-more")!);
+    await click(host.querySelector(".list-more")!);
     await act(async () => {
       if (outcome === "success") oldPage.resolve({ items: [{ ...items[2]!, title: "닫은 탭의 다음 페이지" }], page: 2, hasMore: false });
       else oldPage.reject("닫은 탭의 페이지 오류");
@@ -343,11 +350,11 @@ describe("SOOP discovery interactions", () => {
     expect(host.querySelectorAll("article")).toHaveLength(1);
     expect(host.querySelector("article")).toHaveTextContent(first.title);
     expect(host.querySelector('[role="alert"]')).toBeNull();
-    expect(host.querySelector(".soop-load-more")).toBeDisabled();
+    expect(host.querySelector(".list-more")).toBeDisabled();
     expect(host.querySelector('[aria-label="불러오는 중"]')).not.toBeNull();
     await act(async () => replacementPage.resolve({ items: [next], page: 2, hasMore: false }));
     expect([...host.querySelectorAll("article strong")].map(node => node.textContent)).toEqual([first.title, next.title]);
-    expect(host.querySelector(".soop-load-more")).toBeNull();
+    expect(host.querySelector(".list-more")).toBeNull();
     expect(host.querySelector('[aria-label="불러오는 중"]')).toBeNull();
   });
   it("uses single focus, Ctrl/Shift selection, double-click detail and nested-button precedence", async () => {
@@ -360,7 +367,7 @@ describe("SOOP discovery interactions", () => {
   });
   it("retains results on a failed next page and offers retry instead of no-results", async () => {
     const { search } = await setup(); await query("음악"); search.mockRejectedValueOnce("요청 제한");
-    await click(host.querySelector(".soop-load-more")!); expect(host.querySelectorAll("article")).toHaveLength(3); expect(host.querySelector('[role="alert"]')).toHaveTextContent("요청 제한");
+    await click(host.querySelector(".list-more")!); expect(host.querySelectorAll("article")).toHaveLength(3); expect(host.querySelector('[role="alert"]')).toHaveTextContent("요청 제한");
   });
   it("downloads from card context menu using only provider IDs", async () => {
     const { download } = await setup(); await query("음악"); await act(async () => host.querySelector("article")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));

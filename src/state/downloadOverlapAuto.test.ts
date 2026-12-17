@@ -52,6 +52,31 @@ const review = (candidates: DownloadOverlapCandidate[]): DownloadOverlapReview =
 });
 
 describe("buildStrictOverlapPlan", () => {
+  it("uses the validated native edition choice and counts afterwords separately", () => {
+    const c = candidate({ existingUniquePages: 1, incomingUniquePages: 2, matchedPages: 19,
+      relation: "translation_edition", existing: { ...candidate().existing, language: "korean" },
+      trustedMatch: true, editionChoice: { reason: "uncensored", incoming: false, matchedBodyPages: 19,
+        existingExtras: 1, incomingExtras: 2 } });
+    const r = review([c]);
+    r.incoming.pageCount = 21;
+    r.incoming.language = "korean";
+    c.existing.title = "Decensored";
+    const plan = buildStrictOverlapPlan(r)!;
+    expect(plan.winner).toBe("existing");
+    expect(JSON.parse(plan.steps[0]!.featureSnapshotJson)).toMatchObject({
+      preferenceReason:"uncensored", metrics:{matchedPages:19,existingExtras:1,incomingExtras:2},
+    });
+    c.editionChoice!.incomingExtras = 1;
+    expect(buildStrictOverlapPlan(r)).toBeNull();
+    r.incoming.pageCount = 20;
+    c.editionChoice!.incoming = true;
+    c.editionChoice!.reason = "readability";
+    c.existing.title = "A";
+    expect(buildStrictOverlapPlan(r)?.winner).toBe("incoming");
+    c.trustedMatch = false;
+    expect(buildStrictOverlapPlan(r)).toBeNull();
+  });
+
   it.each([false, true])("uses the native one-to-one proof for all matched pages (AI %s)", ai => {
     const edge = candidate({ relation: "translation_edition", matchedPages: 19,
       existingUniquePages: 1, incomingUniquePages: 1, pagePairs: candidate().pagePairs.slice(0,19),

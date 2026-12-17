@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import type { BackendClient } from "../api/backend";
@@ -21,7 +21,7 @@ const renderHero = async (backend: Partial<BackendClient>) => {
   document.body.append(container);
   const root = createRoot(container);
   await act(async () => {
-    root.render(<ProgressiveDetailHero gallery={gallery} client={client} backend={backend as BackendClient} />);
+    root.render(<StrictMode><ProgressiveDetailHero gallery={gallery} client={client} backend={backend as BackendClient} /></StrictMode>);
     await Promise.resolve();
     await Promise.resolve();
   });

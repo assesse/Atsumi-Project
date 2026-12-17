@@ -28,7 +28,46 @@ dialog.settings-dialog { width: min(616px, calc(100vw - 32px)); }
 .settings-dialog .download-folder-setting { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .settings-dialog .download-folder-setting .setting-path-field { max-width: none; }
 .settings-dialog .range-wrap { grid-template-columns: minmax(0, 1fr) 54px; gap: 8px; }
-.settings-dialog .range-wrap input { min-width: 0; width: 100%; }
+.settings-dialog .setting-row :is(.setting-copy-heading strong, div:first-child > strong, label:first-child > strong) {
+  font-size: 15px;
+}
+.settings-dialog :is(.setting-row, .settings-select-control) :is(select, option, .atsumi-dropdown-trigger, .text-button, output, input, .setting-checkbox),
+.settings-dialog .atsumi-dropdown-menu > button {
+  font-size: var(--font-size-min);
+}
+.settings-dialog :is(.setting-row, .settings-select-control) :is(select, .atsumi-dropdown-trigger, .text-button, input:not([type=range], [type=checkbox], [type=radio])),
+.settings-dialog .atsumi-dropdown-menu > button {
+  height: 32px;
+  min-height: 32px;
+  padding-block: 0;
+}
+.settings-dialog .range-wrap input[type=range] {
+  appearance: none;
+  min-width: 0;
+  width: 100%;
+  height: 24px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.settings-dialog .range-wrap input[type=range]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(to right, var(--primary) var(--range-fill), var(--line-strong) var(--range-fill));
+}
+.settings-dialog .range-wrap input[type=range]::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+.settings-dialog .range-wrap input:disabled { cursor: default; opacity: .5; }
+@media (forced-colors: active) {
+  .settings-dialog .range-wrap input[type=range] { appearance: auto; }
+  .settings-dialog .range-wrap input[type=range]::-webkit-slider-thumb { appearance: auto; margin: 0; }
+}
 .settings-dialog .settings-select-control select { padding-right: 28px; }
 .settings-dialog .search-rule-fields { gap: 12px; }
 .settings-dialog .search-rule-fields label { grid-template-rows: auto minmax(34px, auto) 1fr; }
@@ -47,9 +86,6 @@ dialog.settings-dialog { width: min(616px, calc(100vw - 32px)); }
 .settings-dialog .settings-save-status { color: var(--muted); font-size: var(--font-size-min); white-space: nowrap; }
 .settings-dialog .settings-save-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--danger); font-size: 14px; }
 .settings-dialog .settings-save-error button { flex-shrink: 0; }
-.settings-dialog .settings-performance-group { margin-top: 20px; padding: 0 14px; border: 1px solid var(--line); border-radius: 8px; }
-.settings-dialog .settings-performance-group h3 { margin: 16px 0 4px; font-size: 15px; }
-.settings-dialog .settings-performance-group .setting-row:last-child { border-bottom: 0; }
 @media (max-width: 560px) {
   .settings-dialog .dialog-header { padding-inline: 16px; }
   .settings-dialog .settings-content { padding-inline: 16px; }
@@ -69,3 +105,34 @@ dialog.settings-dialog { width: min(616px, calc(100vw - 32px)); }
 @media (max-width: 400px) {
   .settings-dialog .settings-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* Keep the same heading and inset on every settings tab. */
+.settings-dialog .settings-group {
+  min-width: 0;
+  margin: 0 0 16px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.settings-dialog .settings-group h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 24px;
+  color: var(--text);
+}
+.settings-dialog .settings-group .setting-row:last-child { padding-bottom: 0; border-bottom: 0; }
+.settings-dialog .settings-group .search-rules-panel { margin: 12px 0 0; padding: 0 0 14px; border: 0; border-radius: 0; border-bottom: 1px solid var(--line); }
+.settings-dialog .search-rules-panel h4 { margin: 0; font-size: 15px; line-height: 22px; }
+.settings-dialog .settings-group :is(.setting-row, p, h3, h4) { word-break: keep-all; overflow-wrap: anywhere; }
+.settings-dialog .settings-group .text-button {
+  height: auto;
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: var(--font-size-min);
+  font-weight: 600;
+  line-height: 20px;
+}
+.settings-dialog .settings-about-actions { justify-content: flex-end; }
+.settings-dialog .settings-about-message:empty { display: none; }

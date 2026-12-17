@@ -11,8 +11,42 @@
   let mode = 'original', allowed = false, root = null, grid = null, status = null, more = null;
   let primary = null, originalScroll = [], sourceScroll = [], loading = null, timer = 0, pageLimit = BATCH;
   let failure = '', fingerprint = '', observer = null, scheduled = 0, noMediaPages = 0, fillTimer = 0, autoPaused = false;
+  // Each grid has its own reading position. Keep the same post (or the
+  // exact media cell) across native WebView resizes, including split drags.
+  const anchors = {posts:null,media:null};
+  let lastWidth = 0;
+  function rememberCell(selected) {
+    if(!root||root.hidden||!usable()||!root.clientWidth)return;
+    const top=root.getBoundingClientRect().top;
+    let cell=selected;
+    if(!cell){
+      const cells=grid.children;
+      // Row bottoms are monotone. Avoid measuring all 1,200 items per scroll.
+      let lo=0,hi=cells.length;
+      while(lo<hi){
+        const mid=(lo+hi)>>>1;
+        if(cells[mid].getBoundingClientRect().bottom<=top+12)lo=mid+1;
+        else hi=mid;
+      }
+      cell=cells[lo];
+    }
+    lastWidth=root.clientWidth;
+    if(cell)anchors[mode]={key:cell.dataset.cardKey,offset:cell.getBoundingClientRect().top-top};
+  }
+  function alignCell() {
+    if(!root||root.hidden||!usable()||!root.clientWidth)return;
+    lastWidth=root.clientWidth;
+    const saved=anchors[mode],cell=nodes.get(saved?.key)?.node;
+    if(!cell){rememberCell();return;}
+    const rect=cell.getBoundingClientRect();
+    const offset=Math.min(Math.max(12,root.clientHeight-48),Math.max(12-rect.height,saved.offset));
+    root.scrollTop+=rect.top-root.getBoundingClientRect().top-offset;
+    scrolls[mode]=root.scrollTop;
+  }
   const limits = {posts:BATCH,media:BATCH};
-  const own = (node, article) => node.closest('article[data-testid="tweet"]') === article
+  const posts = 'article[data-testid="tweet"],article[data-atsumi-x-web-post]';
+  const column = () => window.__atsumiXSurface?.webColumn?.() || document.querySelector('[data-testid="primaryColumn"]');
+  const own = (node, article) => node.closest(posts) === article
     && !node.closest('[data-testid="quoteTweet"],[data-testid="quotedTweet"],[role="link"]:not(a)');
   const canonical = raw => {
     try { const url = new URL(raw, location.origin); return url.protocol === 'https:' && ['x.com','www.x.com'].includes(url.hostname)
@@ -33,19 +67,22 @@
   function read(article) {
     if (article.closest('[hidden],[inert],[aria-hidden="true"],[data-atsumi-x-ad-hidden]')
       || window.__atsumiXAds?.blocked(article)) return null;
-    const user = [...article.querySelectorAll('[data-testid="User-Name"]')].find(node => own(node,article));
-    if (!user) return null;
-    const links = [...user.querySelectorAll('time')].filter(node=>own(node,article))
+    const modern = article.hasAttribute('data-atsumi-x-web-post');
+    const bound = modern && window.__atsumiXSurface?.webPost?.(article);
+    if (modern && !bound) return null;
+    const user = [...article.querySelectorAll('[data-testid="User-Name"],[data-atsumi-x-web-author]')].find(node => own(node,article));
+    if (!user && !bound) return null;
+    const links = bound ? [bound] : [...user.querySelectorAll('time')].filter(node=>own(node,article))
       .map(node=>({node,path:canonical(node.closest('a')?.getAttribute('href'))}))
       .filter(value=>/^\/[A-Za-z0-9_]{1,15}\/status\/[1-9]\d{4,24}$/.test(value.path));
     const paths = new Set(links.map(value=>value.path));
     if (paths.size !== 1) return null;
     const path = links[0].path, parts = path.split('/'), id = parts[3], handle = parts[1];
-    const nameNode = [...user.querySelectorAll('a[href]')].find(node=>canonical(node.getAttribute('href')).toLowerCase()==='/'+handle.toLowerCase());
-    const textNode = [...article.querySelectorAll('[data-testid="tweetText"]')].find(node=>own(node,article));
+    const nameNode = [...(user?.querySelectorAll('a[href]') || [])].find(node=>canonical(node.getAttribute('href')).toLowerCase()==='/'+handle.toLowerCase());
+    const textNode = [...article.querySelectorAll('[data-testid="tweetText"],[data-atsumi-x-web-text]')].find(node=>own(node,article));
     const text = (textNode?.textContent||'').trim().slice(0,6000);
     const media = [], seen = new Set();
-    for (const image of [...article.querySelectorAll('[data-testid="tweetPhoto"] img,video[poster],[data-testid="videoPlayer"] img')].slice(0,20)) {
+    for (const image of [...article.querySelectorAll('[data-testid="tweetPhoto"] img,[data-atsumi-x-web-photo] img,video[poster],[data-testid="videoPlayer"] img')].slice(0,20)) {
       if (!own(image,article)) continue;
       const src = mediaUrl(image.tagName==='VIDEO'?image.getAttribute('poster'):image.currentSrc||image.getAttribute('src'));
       if (!src || media.length >= 4) continue;
@@ -59,7 +96,7 @@
     }
     const social = [...article.querySelectorAll('[data-testid="socialContext"]')].find(node=>own(node,article));
     return {id,path,handle,name:(nameNode?.textContent||handle).trim().slice(0,100),text,
-      time:links[0].node.getAttribute('datetime')||'',media,repost:(social?.textContent||'').trim().slice(0,100)};
+      time:links[0].node?.getAttribute('datetime')||'',media,repost:(social?.textContent||'').trim().slice(0,100)};
   }
   const mediaKey = media => new URL(media.src).pathname;
   function retainMedia(previous, incoming) {
@@ -73,10 +110,10 @@
   }
   function collect() {
     if (!usable()) return false;
-    const host = document.querySelector('[data-testid="primaryColumn"]');
+    const host = column();
     if (!host) return false;
     if(primary!==host){primary?.removeAttribute('data-atsumi-x-collection-source');primary=host;observer?.disconnect();observer=null;}
-    const incoming = [...host.querySelectorAll('article[data-testid="tweet"]')].slice(0,160).map(read).filter(Boolean);
+    const incoming = [...host.querySelectorAll(posts)].slice(0,160).map(read).filter(Boolean);
     let changed = false;
     for(let i=0;i<incoming.length;i++){
       const post=incoming[i],previous=records.get(post.id);
@@ -139,11 +176,14 @@
     root.append(grid,status,more);
     root.addEventListener('scroll',()=>{
       if(!usable())return;
+      // A viewport resize can clamp scrollTop before the resize event.
+      if(lastWidth!==root.clientWidth)alignCell();
+      if(Math.abs(scrolls[mode]-root.scrollTop)>0.5)rememberCell();
       scrolls[mode]=root.scrollTop;
       if(root.scrollHeight-root.scrollTop-root.clientHeight<500&&!loading&&!failure&&!autoPaused)requestMore();
     },{passive:true});
     document.body.append(root);
-    window.addEventListener?.('resize',queueFill,{passive:true});
+    window.addEventListener?.('resize',()=>{alignCell();queueFill();},{passive:true});
   }
   function cards() {
     if(mode==='media')return mediaOrder.map(entry=>{
@@ -179,6 +219,7 @@
     button.append(caption);item.append(button);
     button.addEventListener('click',event=>{
       if(!event.isTrusted||!usable()||event.altKey||event.shiftKey)return;
+      rememberCell(item);
       const path=mode==='media'&&media?media.path:post.path;
       window.__atsumiXSurface?.collectionOpen(event,path);
     });
@@ -259,17 +300,16 @@
     mode(next,width){
       if(!['original','posts','media'].includes(next))return;
       if(Number.isInteger(width)&&width>=160&&width<=360&&width!==cardWidth){
-        const anchor=root&&!root.hidden?[...grid.children].find(node=>node.getBoundingClientRect().bottom>root.getBoundingClientRect().top+12):null;
-        const before=anchor?.getBoundingClientRect().top;
+        if(!anchors[mode])rememberCell();
         cardWidth=width;
         root?.style.setProperty('--atsumi-x-card-width',cardWidth+'px');
-        if(anchor&&before!==undefined){root.scrollTop+=anchor.getBoundingClientRect().top-before;scrolls[mode]=root.scrollTop;}
+        alignCell();
         queueFill();
       }
       if(next===mode)return;
       const previous=mode;
       if(root&&previous!=='original')scrolls[previous]=root.scrollTop;
-      if(previous==='original'&&next!=='original'){primary=document.querySelector('[data-testid="primaryColumn"]');originalScroll=positions();if(sourceScroll.length)restore(sourceScroll);window.__atsumiXSurface?.pause();}
+      if(previous==='original'&&next!=='original'){primary=column();originalScroll=positions();if(sourceScroll.length)restore(sourceScroll);window.__atsumiXSurface?.pause();}
       if(next==='original'){sourceScroll=positions();hide();restore(originalScroll);}
       if(root&&next!=='original')root.hidden=true;
       stopLoading();mode=next;pageLimit=limits[next]||BATCH;fingerprint='';failure='';noMediaPages=0;autoPaused=false;
@@ -277,10 +317,11 @@
     },
     update(ready,reset=false){
       allowed=ready===true;
-      if(reset){autoPaused=false;records.clear();order.length=0;mediaOrder.length=0;mediaKeys.clear();nodes.clear();fingerprint='';scrolls.posts=0;scrolls.media=0;limits.posts=BATCH;limits.media=BATCH;pageLimit=BATCH;sourceScroll=[];originalScroll=[];if(grid)grid.replaceChildren();}
+      if(reset){anchors.posts=anchors.media=null;lastWidth=0;autoPaused=false;records.clear();order.length=0;mediaOrder.length=0;mediaKeys.clear();nodes.clear();fingerprint='';scrolls.posts=0;scrolls.media=0;limits.posts=BATCH;limits.media=BATCH;pageLimit=BATCH;sourceScroll=[];originalScroll=[];if(grid)grid.replaceChildren();}
       if(!usable()){hide();return;}
       install();const returning=root.hidden;collect();root.hidden=false;observe();render();
-      if(returning)root.scrollTop=scrolls[mode]||0;
+      if(returning){root.scrollTop=scrolls[mode]||0;alignCell();}
+      else if(!anchors[mode])rememberCell();
     }
   });
 })();

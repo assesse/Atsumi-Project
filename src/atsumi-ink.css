@@ -764,32 +764,23 @@ dialog::backdrop {
   border-color: var(--line);
 }
 
-.danbooru-header form,
 .danbooru-suggestions,
 .danbooru-filter-button,
 .danbooru-sort-control,
 .danbooru-filter-panel,
 .danbooru-range-fields input,
 .danbooru-filter-select,
-.danbooru-card,
-.danbooru-pager {
+.danbooru-card {
   color: var(--text);
   background: var(--surface);
   border-color: var(--line);
 }
 
-.danbooru-header form:focus-within {
-  border-color: var(--accent-rose);
-  box-shadow: 0 0 0 3px var(--primary-soft);
-}
-
-.danbooru-header input,
 .danbooru-sort-control select,
 .danbooru-filter-select select {
   color: var(--text);
 }
 
-.danbooru-header form > .fluent,
 .danbooru-sort-control,
 .danbooru-tag-budget,
 .danbooru-filter-grid small,
@@ -906,11 +897,6 @@ dialog::backdrop {
   border-color: color-mix(in srgb, var(--success) 54%, var(--line));
 }
 
-.danbooru-pager {
-  background: color-mix(in srgb, var(--surface-raised) 94%, transparent);
-  border-color: var(--line-strong);
-}
-
 .danbooru-detail-backdrop {
   background: rgba(8, 7, 10, 0.68);
 }
@@ -1010,3 +996,238 @@ dialog::backdrop {
     transform: none;
   }
 }
+
+/* Atsumi Ink v0.2. Only the active surface moves. Hit areas stay fixed. */
+:root {
+  --ink-sheen: inset 0 1px 0 rgb(255 255 255 / 13%);
+  --ink-floating: var(--ink-sheen), 0 8px 24px rgb(0 0 0 / 26%);
+  --ink-travel: 165ms cubic-bezier(.2,.75,.25,1);
+  --ink-active-fill: linear-gradient(180deg, rgb(255 255 255 / 6%), transparent 75%),
+    color-mix(in srgb, var(--accent-rose) 13%, var(--ink-raised));
+}
+
+.ink-switch {
+  --segments: 2;
+  display: inline-grid;
+  grid-template-columns: repeat(var(--segments), minmax(0, 1fr));
+  position: relative;
+  isolation: isolate;
+  padding: 3px;
+  border: 1px solid var(--ink-line);
+  background: var(--ink-canvas);
+  border-radius: 11px;
+  box-sizing: border-box;
+}
+.ink-switch-three { --segments: 3 }
+.ink-switch.gallery-display-mode-control { min-width: 144px }
+.ink-switch::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 3px auto 3px 3px;
+  width: calc((100% - 6px) / var(--segments));
+  background: var(--ink-active-fill);
+  border-radius: 8px;
+  box-shadow: var(--ink-sheen), inset 0 -1px 0 rgb(217 122 141 / 52%), 0 2px 5px #0005;
+  transition: transform var(--ink-travel);
+}
+.ink-switch:has(> button:nth-child(2)[aria-pressed=true])::before { transform: translateX(100%) }
+.ink-switch:has(> button:nth-child(3)[aria-pressed=true])::before { transform: translateX(200%) }
+.ink-switch[role=group] > button[aria-pressed] {
+  min-height: 30px;
+  color: var(--ink-muted);
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  transition: color 140ms;
+}
+.ink-switch[role=group] > button[aria-pressed=true],
+.ink-switch[role=group] > button[aria-pressed]:hover { color: var(--ink-text) }
+.ink-switch > button:focus-visible { outline: 2px solid var(--accent-rose-strong); outline-offset: -2px }
+
+.main-nav { position: relative; isolation: isolate }
+.main-nav[data-indicator]::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  inset: 0 0 auto;
+  height: var(--item-height);
+  transform: translateY(var(--item-top));
+  border-radius: 8px;
+  background: var(--ink-active-fill);
+  box-shadow: var(--ink-sheen), inset 3px 0 var(--accent-rose), inset 0 0 0 1px #ffffff0d;
+  transition: transform var(--ink-travel), height var(--ink-travel);
+}
+.main-nav[data-indicator] .nav-item.is-active { background: transparent; border-color: transparent }
+.main-nav[data-indicator] .nav-item.is-active::before { content: none }
+.sidebar .source-switcher, .card-context-menu[role=menu], .x-floating-account-menu {
+  box-shadow: var(--ink-floating);
+}
+.source-switcher button.is-active { box-shadow: var(--ink-sheen) }
+.search-box { transition: border-color 140ms, box-shadow 140ms }
+.search-box:focus-within { box-shadow: var(--ink-sheen), 0 0 0 3px var(--primary-soft) }
+.search-box:focus-within > :is(.search-symbol,.fluent:first-child) { color: var(--accent-rose-strong) }
+.selection-toolbar.is-visible {
+  background: linear-gradient(110deg, rgb(217 122 141 / 8%), transparent 55%), var(--ink-surface);
+  border-color: color-mix(in srgb, var(--accent-rose) 30%, var(--ink-line));
+  box-shadow: var(--ink-sheen), 0 3px 10px #0003;
+  border-radius: 10px;
+}
+.selection-toolbar.is-visible strong { color: var(--accent-rose-strong); font-variant-numeric: tabular-nums }
+:is(.range-wrap,.x-card-scale) input[type=range]::-webkit-slider-thumb { transition: transform 120ms }
+:is(.range-wrap,.x-card-scale) input[type=range]:active::-webkit-slider-thumb { transform: scale(1.15) }
+.range-wrap:focus-within output, .x-card-scale:focus-within .x-card-measure { color: var(--accent-rose-strong) }
+@keyframes ink-star { 50% { transform: scale(1.15) } }
+@keyframes ink-check { from { stroke-dashoffset: 24 } to { stroke-dashoffset: 0 } }
+@media (prefers-reduced-motion: no-preference) {
+  .bookmark-toggle.is-saved > svg, .tag-favorite { display: inline-block; animation: ink-star 180ms ease-out }
+  .detail-download-complete svg path, .ink-receipt-check path { stroke-dasharray: 24; animation: ink-check 180ms ease-out }
+}
+@media (prefers-reduced-motion: reduce) {
+  .main-nav[data-indicator]::before, .ink-switch::before, .ink-switch > button[aria-pressed],
+  .selection-toolbar, .search-box, .main-nav .nav-item, .sidebar .source-switcher {
+    animation: none !important;
+    transition: none !important;
+  }
+  :is(.range-wrap,.x-card-scale) input[type=range]:active::-webkit-slider-thumb { transform: none; transition: none }
+}
+.detail-download-state {
+  display: inline-flex; gap: 6px; align-items: center; margin-top: 5px;
+  font-variant-numeric: tabular-nums; font-size: var(--font-size-min); color: var(--text-soft);
+}
+.detail-download-state:is([data-tone=processing],[data-tone=active]) { color: var(--source-teal) }
+.detail-download-state[data-tone=review] { color: var(--warning) }
+.detail-download-state[data-tone=error] { color: var(--danger) }
+.detail-download-cancel { position: relative }
+.detail-download-ring {
+  position: absolute; pointer-events: none; inset: 2px; width: calc(100% - 4px); height: calc(100% - 4px);
+  fill: none; stroke: var(--source-teal); stroke-width: 2; transform: rotate(-90deg);
+}
+
+/* Across workspaces, keep the scope switch anchored below the same search row. */
+.workspace-segments {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  width: max-content;
+  max-width: 100%;
+  padding: 3px;
+  gap: 2px;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--workspace);
+}
+
+.workspace-segments[role="group"] > button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-width: 76px;
+  min-height: 32px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--text-soft);
+  background: transparent;
+  box-shadow: none;
+  font-size: var(--font-size-min);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.workspace-segments[role="group"] > button[aria-pressed="false"]:enabled:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.workspace-segments[role="group"] > button[aria-pressed="true"] {
+  color: var(--accent-rose-strong);
+  background: var(--accent-rose-soft);
+  border-color: var(--accent-rose);
+}
+.workspace-segments[role="group"] > button:focus-visible {
+  outline: 2px solid var(--accent-rose-strong);
+  outline-offset: 1px;
+}
+
+:is(.pinterest-toolbar, .pixiv-toolbar):has(+ .favorites-heading, + .workspace-account-row:not(:empty)) {
+  margin-bottom: 12px;
+}
+.favorites-heading { min-height: 92px; }
+/* Reserve room for Hitomi totals in the common album/page columns. */
+.favorites-controls .workspace-segments[role="group"] > button {
+  min-width: clamp(76px, 12vw, 112px);
+  padding-inline: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.context-row.favorites-controls { flex-wrap: wrap; align-items: flex-start; }
+.favorites-controls > .context-summary { align-self: center; }
+.favorites-controls:not(.personal-library-controls) { margin-bottom: 14px; }
+.workspace-account-row:not(:empty) {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 14px;
+}
+:is(.favorites-controls, .workspace-account-row) > :is(.pinterest-account, .pixiv-account-controls) {
+  min-width: 0;
+  min-height: 40px;
+  gap: 8px;
+  font-size: var(--font-size-min);
+}
+:is(.favorites-controls, .workspace-account-row) :is(.pinterest-account, .pixiv-account-controls) > button {
+  min-width: 64px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: var(--font-size-min);
+}
+.pinterest-account-error { overflow-wrap: anywhere; }
+
+.heading-actions.download-actions { gap: 16px; }
+.download-inspections {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* CHZZK, YouTube and SOOP share the same media library header geometry. */
+.streaming-workspace .official-browser-panel:not(.is-live) {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+header.library-toolbar {
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+.library-toolbar > .library-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+header.library-toolbar > button,
+.library-toolbar .library-actions button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  height: 32px;
+  min-height: 32px;
+  min-width: 116px;
+  padding: 0 10px;
+  font-size: var(--font-size-min);
+  font-weight: 600;
+  line-height: 18px;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.library-toolbar .library-actions > button:first-child:not(:only-child) { min-width: 106px; }

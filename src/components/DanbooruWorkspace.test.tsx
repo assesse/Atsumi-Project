@@ -149,6 +149,33 @@ describe("DanbooruWorkspace", () => {
     } finally { await act(async () => root.unmount()); container.remove(); }
   });
 
+  it("retries the failed page without submitting the current draft", async () => {
+    let failed = false;
+    const search = vi.fn<DanbooruApi["danbooruSearch"]>(async request => {
+      if (request.page === 2 && !failed) { failed = true; throw new Error("temporary"); }
+      return { ok: true, data: { items: [post], page: request.page, hasMore: true } };
+    });
+    const container = document.createElement("div"); document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<DanbooruWorkspace backend={{ ...danbooruApi, danbooruSearch: search }} railCollapsed={false} pageSize={50} previewWidth={220} onToggleRail={vi.fn()} onSourceChange={vi.fn()} onOpenSettings={vi.fn()} />));
+      await act(async () => settle(100));
+      const input = container.querySelector<HTMLInputElement>(".workspace-search input")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "sky");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".danbooru-pager button")].find(button => button.textContent === "다음")!.click());
+      expect(container.querySelector('[role="alert"]')).toHaveTextContent("2페이지");
+      const request = search.mock.calls.at(-1)![0];
+      await act(async () => container.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
+      expect(search).toHaveBeenLastCalledWith(request);
+      expect(request).toMatchObject({ page: 2, tags: "" });
+      expect(input).toHaveValue("sky");
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    } finally { await act(async () => root.unmount()); container.remove(); }
+  });
+
   it("keeps the popularity period on later pages and replaces it when switching sorts", async () => {
     const search = vi.fn<DanbooruApi["danbooruSearch"]>(async request => ({ ok: true, data: { items: [post], page: request.page, hasMore: true } }));
     const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);

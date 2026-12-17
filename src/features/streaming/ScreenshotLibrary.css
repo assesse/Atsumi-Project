@@ -10,6 +10,7 @@
 .screenshot-viewer::backdrop { background: #000b; }
 .screenshot-viewer header, .screenshot-viewer footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; font-size: var(--font-size-min); }
 .screenshot-viewer footer { justify-content: center; margin-top: 8px; }
+.screenshot-viewer .screenshot-close,
 .streaming-workspace .screenshot-viewer .screenshot-close { display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; font-size: 24px; line-height: 1; }
 .screenshot-close svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 .screenshot-viewer-image { display: grid; place-items: center; min-height: 120px; height: min(70dvh, 800px); background: #080a0d; }

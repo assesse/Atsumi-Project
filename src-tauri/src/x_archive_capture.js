@@ -160,6 +160,13 @@
   };
   const photoPath = location.origin === 'https://x.com' && /^\/([A-Za-z0-9_]{1,15})\/status\/([0-9]{1,24})\/photo\/[1-4]$/.exec(location.pathname);
   const security = 'input[type="password"],input[autocomplete="one-time-code"],[data-testid="ocfEnterTextTextInput"],[data-testid="LoginForm_Login_Button"],a[href^="/i/flow/"],a[href="/login"]';
+  // Only the active surface can retain the same-document account proof after
+  // X collapses desktop navigation. A post's author is never that proof.
+  const webColumn = window.__atsumiXSurface?.webColumn?.();
+  if (webColumn && !document.querySelector(security) && !profileOwners.length) {
+    const confirmed = window.__atsumiXSurface?.webOwner?.();
+    if (typeof confirmed === 'string' && /^[A-Za-z0-9_]{1,15}$/.test(confirmed)) owner = confirmed.toLowerCase();
+  }
   const inViewport = node => { const r=node.getBoundingClientRect();return r.width>0&&r.height>0&&r.right>0&&r.bottom>0&&r.left<window.innerWidth&&r.top<window.innerHeight; };
   const dialogs = photoPath ? [...document.querySelectorAll('[role="dialog"],[aria-modal="true"]')] : [];
   const visibleDialogs = dialogs.length<=8 ? dialogs.filter(node=>visible(node)&&inViewport(node)) : [];
@@ -168,20 +175,23 @@
   const topDialogs = visibleDialogs.filter(node=>!visibleDialogs.some(other=>other!==node&&node.contains(other)));
   const photoDialog = topDialogs.length===1 ? topDialogs[0] : null;
   const modalPhoto = !!photoPath&&dialogs.length>0;
-  for (const article of document.querySelectorAll('article[data-testid="tweet"]')) {
-    if (!visible(article) || article.parentElement?.closest('article[data-testid="tweet"]') || records.length >= LIMIT) continue;
+  for (const article of document.querySelectorAll('article[data-testid="tweet"],article[data-atsumi-x-web-post]')) {
+    if (!visible(article) || article.parentElement?.closest('article[data-testid="tweet"],article[data-atsumi-x-web-post]') || records.length >= LIMIT) continue;
     if (modalPhoto&&(!photoDialog||!photoDialog.contains(article))) continue;
     // The time permalink belongs to the outer post; quoted cards are separate.
-    const inArticle = selector => [...article.querySelectorAll(selector)].filter(n => n.closest('article[data-testid="tweet"]') === article);
+    const inArticle = selector => [...article.querySelectorAll(selector)].filter(n => n.closest('article[data-testid="tweet"],article[data-atsumi-x-web-post]') === article);
     const quoteRoots = inArticle('[data-testid="quoteTweet"],[data-testid="quotedTweet"],[role="link"]').filter(n => n.matches('[data-testid="quoteTweet"],[data-testid="quotedTweet"]') || (n.querySelector('[data-testid="User-Name"]') && n.querySelector('[data-testid="tweetText"],[data-testid="tweetPhoto"]')));
     const own = selector => inArticle(selector).filter(n => !quoteRoots.some(q => q.contains(n)));
-    const anchor = own('a[href] time').map(n => n.closest('a')).find(a => postUrl(a?.href));
+    const modern = article.hasAttribute('data-atsumi-x-web-post');
+    const bound = modern && webColumn?.contains(article) && window.__atsumiXSurface?.webPost?.(article);
+    if (modern && (!owner || !bound)) continue;
+    const anchor = bound ? bound.anchor : own('a[href] time').map(n => n.closest('a')).find(a => postUrl(a?.href));
     const url = postUrl(anchor?.href); if (!url) continue;
     const id = url.split('/').pop(); if (seen.has(id)) continue; seen.add(id);
-    const author = own('[data-testid="User-Name"]')[0];
+    const author = own('[data-testid="User-Name"],[data-atsumi-x-web-author]')[0];
     const media = [], urls = new Set();
     const add = (kind, value, alt = '') => { const u = mediaUrl(value); if (!u) return null; const old = media.find(m => m.url === u); if (old) return old; if (media.length >= 16) return null; urls.add(u); const entry = { kind, url: u, alt: alt.slice(0, 2000) }; media.push(entry); return entry; };
-    for (const photo of inArticle('[data-testid="tweetPhoto"]')) { if (photo.querySelector('video,[data-testid="videoPlayer"],[data-testid="videoComponent"]')) continue; const img = photo.querySelector('img'); if (!add('image', img?.currentSrc || img?.src, img?.alt || '') && media.length < 16) media.push({ kind: 'unavailable_image', url: '', alt: 'No permitted image resource was displayed at capture time.' }); }
+    for (const photo of inArticle('[data-testid="tweetPhoto"],[data-atsumi-x-web-photo]')) { if (photo.querySelector('video,[data-testid="videoPlayer"],[data-testid="videoComponent"]')) continue; const img = photo.querySelector('img'); if (!add('image', img?.currentSrc || img?.src, img?.alt || '') && media.length < 16) media.push({ kind: 'unavailable_image', url: '', alt: 'No permitted image resource was displayed at capture time.' }); }
     for (const video of inArticle('video')) {
       const source = mediaUrl(video.currentSrc || video.src), posterScope = scope(video.poster);
       const candidates = source ? [source] : observed.filter(u => posterScope && scope(u) === posterScope && /\.(mp4|m3u8)(?:\?|$)/.test(u));
@@ -193,14 +203,14 @@
     }
     const avatar = own('[data-testid="Tweet-User-Avatar"] img,[data-testid^="UserAvatar-Container"] img')[0];
     const ownAvatar = avatar && add('avatar', avatar.currentSrc || avatar.src, avatar.alt || '');
-    const bodyResults = own('[data-testid="tweetText"]').map(n => contentText(n));
+    const bodyResults = own('[data-testid="tweetText"],[data-atsumi-x-web-text]').map(n => contentText(n));
     const bodies = bodyResults.map(result => result.value);
     const body = bodies.join('\n').slice(0, TEXT);
     const quoteResults = quoteRoots.filter(n => !quoteRoots.some(other => other !== n && other.contains(n))).map(n => contentText(n));
     const quoteTexts = quoteResults.map(result => result.value);
     const quotes = quoteTexts.map(t => t.slice(0, 12000)).slice(0, 2);
     const counts = own('[role="group"]')[0]?.getAttribute('aria-label') || '';
-    const control = value => own(`[data-testid="${value}"]`)[0];
+    const control = value => own(`[data-testid="${value}"],[data-engagement-action="${value}"] button`)[0];
     const presentation = { ...authorPresentation(author, url), counts:{
       replies:displayedCount(control('reply')),
       reposts:displayedCount(control('unretweet') || control('retweet')),
@@ -363,7 +373,7 @@
     const rootConversation = conversation(rootNode);
     const scope = rootConversation || primary;
     const headings = scope ? [...scope.querySelectorAll('h1,h2,h3,[role="heading"]')].filter(node =>
-      !node.closest('article[data-testid="tweet"]') && visible(node) && precedes(rootNode, node)) : [];
+      !node.closest('article[data-testid="tweet"],article[data-atsumi-x-web-post]') && visible(node) && precedes(rootNode, node)) : [];
     root.presentation.relation = 'root'; root.presentation.conversationId = root.id;
     const admittedPosts = new Set([root.url]);
     for (const record of records) {
@@ -372,7 +382,7 @@
       // A new rendered section heading ends the proved conversation slice,
       // including unfamiliar locales/source revisions. Do not guess its role.
       if (!scope || !scope.contains(article) || !precedes(rootNode, article) || headings.some(heading => precedes(heading, article))) continue;
-      const ownMetadata = node => node.closest('article[data-testid="tweet"]') === article &&
+      const ownMetadata = node => node.closest('article[data-testid="tweet"],article[data-atsumi-x-web-post]') === article &&
         !node.closest('[data-testid="tweetText"]') && !node.querySelector('[data-testid="tweetText"]') &&
         !quoteRoots.some(quote => quote.contains(node) || node.contains(quote));
       const markers = [...article.querySelectorAll('[data-testid="replyingTo"],[data-testid="replyingToText"],div')].filter(node =>
@@ -444,7 +454,7 @@
     };
     const counters = [];
     for (const node of [root, root.previousElementSibling]) {
-      if (!node || !shown(node) || node.closest('article[data-testid="tweet"]')) continue;
+      if (!node || !shown(node) || node.closest('article[data-testid="tweet"],article[data-atsumi-x-web-post]')) continue;
       const label = parseCounter(node.getAttribute('aria-label'));
       if (label) counters.push(label);
       if (node.childElementCount <= 4 && node.querySelectorAll('*').length <= 8) {
@@ -541,7 +551,7 @@
     if (proven && profileOwners.every(value => value === proven) && (!owner || owner === proven)) {
       if (!owner) owner = proven;
       const photoRoot=modalPhoto?photoDialog:
-        !records.length&&!document.querySelector('article[data-testid="tweet"],[role="dialog"],[aria-modal="true"]')?document:null;
+        !records.length&&!document.querySelector('article[data-testid="tweet"],article[data-atsumi-x-web-post],[role="dialog"],[aria-modal="true"]')?document:null;
       if (photoRoot) {
         const candidates = new Map(), standalone = new Map();
         const imageNodes = photoRoot.querySelectorAll('img');
@@ -555,7 +565,7 @@
           if (!inViewport(image)) continue;
           const entry={ kind: 'image', url, alt: (image.alt || '').slice(0, 2000) };
           candidates.set(url,{image,entry});
-          if(!image.closest('article[data-testid="tweet"]'))standalone.set(url,{image,entry});
+          if(!image.closest('article[data-testid="tweet"],article[data-atsumi-x-web-post]'))standalone.set(url,{image,entry});
         }
         // The photo canvas can sit next to a sidebar with its own post media.
         // Prefer that independent visible canvas; never capture the background
@@ -586,7 +596,7 @@
   if (DIAGNOSTICS && !records.length) {
     const images = document.querySelectorAll('img'), candidates = new Set();
     const diagnostic = {
-      photoRoute:!!photoPath, articles:Math.min(document.querySelectorAll('article[data-testid="tweet"]').length,81),
+      photoRoute:!!photoPath, articles:Math.min(document.querySelectorAll('article[data-testid="tweet"],article[data-atsumi-x-web-post]').length,81),
       dialogs:Math.min(document.querySelectorAll('[role="dialog"],[aria-modal="true"]').length,9),
       images:Math.min(images.length,129), imagesOverLimit:images.length>128,
       permittedImages:0, cssVisibleImages:0, inViewportImages:0, uniqueCandidates:0, opacityZeroImages:0, zeroSizeImages:0,

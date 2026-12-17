@@ -4,7 +4,7 @@
   const config = __ATSUMI_X_ADS__;
   if (window !== window.top || !['https://x.com', 'https://www.x.com'].includes(location.origin)
     || window.__atsumiXAds) return;
-  const articleSelector = 'article[data-testid="tweet"]', placementSelector = '[data-testid="placementTracking"]';
+  const articleSelector = 'article[data-testid="tweet"],article[data-atsumi-x-web-post]', placementSelector = '[data-testid="placementTracking"]';
   const marker = 'data-atsumi-x-ad-hidden', markerValue = 'promoted-v1';
   const excluded = '[data-testid="tweetText"],[data-testid="tweetPhoto"],[data-testid="videoPlayer"],video,audio,iframe,[data-testid="quoteTweet"],[data-testid="quotedTweet"],[role="link"]:not(a)';
   const security = 'input[type="password"],input[autocomplete="one-time-code"],[data-testid="ocfEnterTextTextInput"],[data-testid="LoginForm_Login_Button"],a[href^="/i/flow/"],a[href="/login"]';
@@ -44,6 +44,8 @@
       || location.pathname === '/login' || location.pathname.startsWith('/i/flow/')
       || document.querySelector(security) || document.fullscreenElement
       || document.querySelector('[role="dialog"],[aria-modal="true"]')) return null;
+    const webColumn = window.__atsumiXSurface?.webColumn?.();
+    if (webColumn) return shown(webColumn) ? webColumn : null;
     const profiles = [...document.querySelectorAll('[data-testid="AppTabBar_Profile_Link"]')];
     const accounts = document.querySelectorAll('[data-testid="SideNav_AccountSwitcher_Button"]');
     const columns = document.querySelectorAll('[data-testid="primaryColumn"]');

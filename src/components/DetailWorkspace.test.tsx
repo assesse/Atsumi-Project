@@ -63,11 +63,9 @@ describe("DetailWorkspace page previews", () => {
       expect(closeAll).toHaveBeenCalledOnce();
       prefetches.length=0;
       await act(async()=>container.querySelector<HTMLButtonElement>('.preview-thumb[title="5페이지 확대"]')!.click());
-      // The mounted contact sheet also owns prefetch leases. Locate the four
-      // consecutive neighbour leases belonging to the enlarged preview.
-      const start=prefetches.findIndex((p,i)=>p.page===3 && prefetches.slice(i,i+4).map(p=>p.page).join(",")==="3,4,6,7");
-      expect(start).toBeGreaterThanOrEqual(0);
-      const leases=prefetches.slice(start,start+4);
+      // The first two neighbours on each side precede the wider buffer.
+      const leases = prefetches.slice();
+      expect(leases.map(p=>p.page)).toEqual([6,4,7,3,8,2,9,1,10,11,12,13,14,15,16,17]);
       await act(async()=>container.querySelector<HTMLButtonElement>('[aria-label="페이지 미리보기 닫기"]')!.click());
       expect(leases.every(p=>p.release.mock.calls.length===1)).toBe(true);
     } finally {
@@ -1147,7 +1145,7 @@ describe("DetailWorkspace page previews", () => {
       expect(container.querySelector('.related-card [data-processing-state="completed"]')?.textContent).toBe("");
       expect(container.querySelector('.related-card')).toHaveAttribute("data-processing-tone", "complete");
       expect(container.querySelector('.related-card')).toHaveAttribute("data-processing-muted", "true");
-      expect(container.querySelector('.related-cover > .processing-preview-wash')).not.toBeNull();
+      expect(container.querySelector('.related-cover > .processing-preview-wash')).toBeNull();
 
       await act(async () => {
         mainSeries?.click();
@@ -1196,7 +1194,7 @@ describe("DetailWorkspace page previews", () => {
       expect(container.querySelector(".detail-metadata-layout")).not.toBeNull();
       expect(container.querySelectorAll(".detail-metadata-primary > .metadata-box")).toHaveLength(5);
       expect(container.querySelector(".detail-metadata-tags")).not.toBeNull();
-      expect(container.querySelector(".section-heading > span")).toBeNull();
+      expect(container.querySelector(".related-section .section-heading > span")).toHaveTextContent("1개 결과");
       expect(container.querySelector<HTMLElement>(".related-card")).toHaveStyle({ "--related-cover-aspect-ratio": "600 / 900" });
 
       await act(async () => render({ ...portrait, thumbnailWidth: 1200, thumbnailHeight: 600 }));

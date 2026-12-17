@@ -5,6 +5,8 @@ import { auditLayouts, layoutBrowser } from "../../test/offlineLayoutBrowser";
 import { PixivWorkspace } from "./PixivWorkspace";
 import type { PixivApi, PixivDiscovery, PixivWork } from "./model";
 import appCss from "../../styles.css?raw";
+import inkCss from "../../atsumi-ink.css?raw";
+import searchCss from "../../components/WorkspaceSearch.css?raw";
 import workspaceCss from "./PixivWorkspace.css?raw";
 import discoveryCss from "./PixivDiscoverySections.css?raw";
 import headerCss from "./PixivHomeHeader.css?raw";
@@ -45,7 +47,7 @@ describe.skipIf(!layoutBrowser)("Pixiv production discovery geometry offline", (
       snapshots.push({ name: "reader", html: document.querySelector(".pixiv-reader-backdrop")!.outerHTML });
       const related = document.querySelector(".pixiv-reader-related")!.innerHTML;
       snapshots.push({ name: "reader-related", html: `<div class="pixiv-reader-backdrop"><section class="pixiv-reader" style="width:${width - 24}px;height:760px"><div class="pixiv-reader-scroll"><div class="pixiv-reader-related">${related}</div></div></section></div>` });
-      const results = await auditLayouts(snapshots, `${appCss}\n${workspaceCss}\n${headerCss}\n${readerCss}\n${discoveryCss}\nbody{margin:0}.pixiv-workspace{display:block}`, width, 800, "pixiv-discovery");
+      const results = await auditLayouts(snapshots, `${appCss}\n${inkCss}\n${searchCss}\n${workspaceCss}\n${headerCss}\n${readerCss}\n${discoveryCss}\nbody{margin:0}.pixiv-workspace{display:block}`, width, 800, "pixiv-discovery");
       expect(results).toHaveLength(4); expect(results.flatMap(result => result.issues.map(issue => `${result.name}: ${issue}`))).toEqual([]);
     } finally {
       await act(async () => root.unmount()); host.remove();

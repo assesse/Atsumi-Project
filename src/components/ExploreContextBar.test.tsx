@@ -4,6 +4,29 @@ import { describe, expect, it, vi } from "vitest";
 import { ExploreContextBar } from "./ExploreContextBar";
 
 describe("ExploreContextBar", () => {
+  it("reveals the full active tab, keeps the page still and supports horizontal wheel navigation", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const tabs = [{ id: "a", label: "first", busy: false }, { id: "b", label: "last", busy: false }];
+    const render = (id: string) => root.render(<ExploreContextBar tabs={tabs} activeId={id}
+      onActivate={vi.fn()} onClose={vi.fn()} />);
+    try {
+      await act(async () => render("a"));
+      const strip = container.querySelector<HTMLElement>(".explore-context-tabs")!;
+      const last = strip.querySelectorAll<HTMLElement>(".explore-context-tab-shell")[1]!;
+      Object.defineProperties(strip, { clientWidth: { value: 300 }, scrollWidth: { value: 480 } });
+      Object.defineProperties(last, { offsetLeft: { value: 220 }, offsetWidth: { value: 260 } });
+      await act(async () => render("b"));
+      expect(strip.scrollLeft).toBe(180);
+      strip.dispatchEvent(new WheelEvent("wheel", { deltaY: -40, cancelable: true }));
+      expect(strip.scrollLeft).toBe(140);
+      strip.dispatchEvent(new WheelEvent("wheel", { deltaY: -40, ctrlKey: true }));
+      expect(strip.scrollLeft).toBe(140);
+      await act(async () => render("a"));
+      expect(strip.scrollLeft).toBe(0);
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it("labels an empty query as all explore with no visible loading text", async () => {
     const container = document.createElement("div");
     const root = createRoot(container);

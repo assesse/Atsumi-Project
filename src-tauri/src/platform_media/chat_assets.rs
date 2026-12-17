@@ -190,6 +190,15 @@ fn blob(bytes: Vec<u8>, declared: Option<&str>) -> Result<Blob, String> {
         .to_owned();
     Ok(Blob { bytes, mime })
 }
+fn captured_blob(source: &AssetSource, bytes: Vec<u8>, declared: Option<&str>) -> Result<Blob, String> {
+    // SOOP's public broadcaster .jpg endpoint can return original PNG pixels
+    // under a JPEG header. Validate the complete PNG and archive its actual MIME.
+    let portrait_png = matches!(source, AssetSource::SoopAvatar(_))
+        && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        && declared.is_some_and(|value| value.len() <= 128
+            && value.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("image/jpeg"));
+    blob(bytes, if portrait_png { Some("image/png") } else { declared })
+}
 fn fetch(source: &str) -> Result<Blob, String> {
     fetch_source(&AssetSource::YoutubeEmoji(source.into()))
 }
@@ -234,7 +243,7 @@ fn fetch_source(source: &AssetSource) -> Result<Blob, String> {
         .take((BODY + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| ERROR)?;
-    blob(bytes, declared.as_deref())
+    captured_blob(source, bytes, declared.as_deref())
 }
 fn data_url(blob: &Blob) -> String {
     format!("data:{};base64,{}", blob.mime, STANDARD.encode(&blob.bytes))

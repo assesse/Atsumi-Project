@@ -62,12 +62,18 @@ export function ProgressiveDetailHero({ gallery, pageDimension, client, backend 
       fail("timeout");
     }, 60_000);
 
-    void backend.detailOriginalPrepare({
-      requestId,
-      galleryId: gallery.id,
-      sourcePage,
-      ...(completedEntryId ? { entryId: completedEntryId } : {}),
+    let started = false;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      started = true;
+      return backend.detailOriginalPrepare({
+        requestId,
+        galleryId: gallery.id,
+        sourcePage,
+        ...(completedEntryId ? { entryId: completedEntryId } : {}),
+      });
     }).then((result) => {
+      if (!result) return;
       if (!active || terminal || generation.current !== currentGeneration) {
         if (result.ok) void backend.detailOriginalDispose(requestId);
         return;
@@ -93,7 +99,7 @@ export function ProgressiveDetailHero({ gallery, pageDimension, client, backend 
       terminal = true;
       window.clearTimeout(timeout);
       generation.current = Math.max(generation.current, currentGeneration + 1);
-      void backend.detailOriginalDispose(requestId);
+      if (started) void backend.detailOriginalDispose(requestId);
     };
   }, [backend, completedEntryId, gallery.id, sourcePage]);
 

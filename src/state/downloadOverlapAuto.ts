@@ -74,7 +74,7 @@ export type CandidateEvaluation = {
 const safeRatio = (numerator: number, denominator: number): number =>
   denominator > 0 ? numerator / denominator : 0;
 
-const editionPreference = (gallery: DownloadOverlapGalleryRef): EditionPreference => {
+export const editionPreference = (gallery: DownloadOverlapGalleryRef): EditionPreference => {
   const title = gallery.title.normalize("NFKC").toLowerCase();
   if ([
     "uncensored",
@@ -119,7 +119,12 @@ export const strictCandidateEvaluation = (
   review: DownloadOverlapReview,
   candidate: DownloadOverlapCandidate,
 ): CandidateEvaluation | null => {
-  const trusted = candidate.trustedMatch === true && candidate.existing.pageCount === review.incoming.pageCount;
+  const choice = candidate.editionChoice;
+  const trusted = candidate.trustedMatch === true && (choice
+    ? choice.matchedBodyPages > 0
+      && choice.matchedBodyPages + choice.existingExtras === candidate.existing.pageCount
+      && choice.matchedBodyPages + choice.incomingExtras === review.incoming.pageCount
+    : candidate.existing.pageCount === review.incoming.pageCount);
   if ((!trusted && candidate.existingUniquePages > 0 && candidate.incomingUniquePages > 0)
     || automaticUncensoredMerge(review, candidate)) return null;
   if (candidate.existing.galleryId === review.incoming.galleryId
@@ -213,12 +218,13 @@ export const strictCandidateEvaluation = (
 
   let winner: StrictWinner;
   let loserCoverage: number;
-  let preferenceReason: "containment" | "complete_containment" | "uncensored" | "page_count" | "stable_existing";
+  let preferenceReason: "containment" | "complete_containment" | "uncensored" | "page_count" | "stable_existing" | "latest" | "readability";
   let decisionPath: CandidateEvaluation["decisionPath"] = "balanced";
 
   if (trusted) {
-    winner = incomingPreferenceRank > existingPreferenceRank ? "incoming" : "existing";
-    preferenceReason = incomingPreferenceRank === existingPreferenceRank ? "stable_existing" : "uncensored";
+    winner = choice ? (choice.incoming ? "incoming" : "existing")
+      : incomingPreferenceRank > existingPreferenceRank ? "incoming" : "existing";
+    preferenceReason = choice?.reason ?? (incomingPreferenceRank === existingPreferenceRank ? "stable_existing" : "uncensored");
     loserCoverage = 1;
     decisionPath = "full_match";
   } else if (completeContainment) {
@@ -274,8 +280,10 @@ export const strictCandidateEvaluation = (
       },
       metrics: {
         confidence: candidate.confidence,
-        matchedPages: trusted ? incomingPageCount : candidate.matchedPages,
-        ...(trusted && { orderedMatches: candidate.matchedPages, aiMatches: candidate.aiPairs?.length ?? 0 }),
+        matchedPages: trusted ? (choice?.matchedBodyPages ?? incomingPageCount) : candidate.matchedPages,
+        ...(trusted && choice && { existingExtras: choice.existingExtras, incomingExtras: choice.incomingExtras }),
+        ...(trusted && { orderedMatches: candidate.matchedPages, aiMatches: candidate.personalScene ? 0 : candidate.aiPairs?.length ?? 0,
+          ...(candidate.personalScene && { personalMatches: 1 }) }),
         exactPages: candidate.exactPages,
         loserCoverage,
         pageDifference,

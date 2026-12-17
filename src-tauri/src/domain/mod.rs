@@ -3,6 +3,7 @@ mod artifact_path;
 mod auto_find;
 mod download;
 mod download_overlap;
+pub(crate) mod overlap_ai;
 mod duplicate;
 mod gallery;
 mod internal_duplicate;
@@ -37,7 +38,7 @@ pub use download::{
 pub use download_overlap::{
     DownloadOverlapDisplayMatchRequest, DownloadOverlapDisplayMatches,
     DownloadOverlapAutomationHistoryItem, DownloadOverlapAutomationHistoryListRequest,
-    DownloadOverlapAutomationHistoryPage, DownloadOverlapCandidate,
+    DownloadOverlapAutomationHistoryPage, DownloadOverlapCandidate, DownloadOverlapEditionChoice,
     DownloadOverlapCandidateIdentity, DownloadOverlapDecisionAction, DownloadOverlapDecisionActor,
     DownloadOverlapDecisionApplied, DownloadOverlapDecisionApplyOutcome,
     DownloadOverlapDecisionAudit, DownloadOverlapDecisionRequest, DownloadOverlapDecisionResult,

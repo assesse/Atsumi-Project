@@ -155,6 +155,19 @@ it('dismisses the app context menu first and leaves native menus to their own Es
   expect(native.win.__atsumiXInput!.key('Escape')).toBe(true);expect(nativeKey).toHaveBeenCalledOnce();
   expect(nativeKey.mock.calls[0]![0].key).toBe('Escape');expect(native.message).not.toHaveBeenCalled();
 });
+it('keeps the mobile viewer open until the native settings menu has consumed Escape',()=>{
+  const a=setup('<main></main><div role="menu"><button>Speed</button></div>','foryou','/creator/status/123456/mediaviewer');
+  const close=vi.fn(()=>true),nativeKey=vi.fn();
+  Object.assign(a.win,{__atsumiXWebVideo:{boundary:()=>'viewer',close}});
+  a.doc.addEventListener('keydown',nativeKey);
+  expect(a.press('Escape').preventDefault).not.toHaveBeenCalled();
+  expect(nativeKey).toHaveBeenCalledOnce();expect(a.messages()).toEqual([]);
+  nativeKey.mockClear();
+  expect(a.win.__atsumiXInput!.key('Escape')).toBe(true);
+  expect(nativeKey).toHaveBeenCalledOnce();expect(close).not.toHaveBeenCalled();
+  a.doc.querySelector('[role=menu]')!.remove();
+  expect(a.win.__atsumiXInput!.key('Escape')).toBe(true);expect(close).toHaveBeenCalledOnce();
+});
 it('signals outer close only after targeted ordinary preview Escape',()=>{
   const a=setup('<article>Preview</article>','preview','/creator/status/123456');
   expect(a.win.__atsumiXInput!.key('Escape')).toBe(true);expect(a.messages()).toEqual([['close','']]);

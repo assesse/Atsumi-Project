@@ -3,6 +3,9 @@ import {
   DEFAULT_GALLERY_PREVIEW_WIDTH,
   GALLERY_PREVIEW_PRESETS,
   galleryPreviewPreset,
+  galleryPreviewPresetIndex,
+  HITOMI_PREVIEW_PRESETS,
+  RELATED_PREVIEW_WIDTHS,
   normalizeGalleryPreviewWidth,
 } from "./galleryPreviewPresets";
 
@@ -13,6 +16,15 @@ describe("gallery preview presets", () => {
     expect(DEFAULT_GALLERY_PREVIEW_WIDTH).toBe(220);
     expect(GALLERY_PREVIEW_PRESETS.map(({ maxTagRows }) => maxTagRows))
       .toEqual([2, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it("extends only Hitomi widths and keeps larger images on the same type ramp", () => {
+    for (const width of [400, 440, 480]) {
+      expect(HITOMI_PREVIEW_PRESETS[galleryPreviewPresetIndex(width)]?.width).toBe(width);
+      expect(galleryPreviewPreset(width)).toMatchObject({ width, titlePx: 22, maxTagRows: 7 });
+    }
+    expect(RELATED_PREVIEW_WIDTHS).toEqual(Array.from({ length: 16 }, (_, i) => 180 + i * 20));
+    expect(GALLERY_PREVIEW_PRESETS.at(-1)?.width).toBe(360);
   });
 
   it("normalizes legacy values with the frozen compatibility cutovers", () => {

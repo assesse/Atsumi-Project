@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { BackendClient } from "../api/backend";
 import type { DetailOriginalPrepared } from "../api/contracts";
 import type { Gallery } from "../core/types";
@@ -26,6 +26,20 @@ type ProgressivePagePreviewProps = {
     height: number;
   }>) => void;
 };
+
+// The original protocol uses no-store. Reuse the actual decoded element so a
+// page turn does not request and decode the same file a second time.
+function WarmOriginal({ image, alt }: { image: HTMLImageElement; alt: string }) {
+  const host = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    image.alt = alt;
+    image.className = "page-preview-original is-ready";
+    image.style.backgroundColor = "var(--thumbnail-frame)";
+    host.current?.appendChild(image);
+    return () => image.remove();
+  }, [image, alt]);
+  return <span ref={host} style={{ display: "contents" }} />;
+}
 
 type OriginalState =
   | { kind: "thumbnail" }
@@ -64,12 +78,14 @@ export function ProgressivePagePreview({
     return pageKey;
   }, [completedEntryId, gallery.coverIndex, gallery.id, gallery.thumbnailKey, page, thumbnailClient]);
   const pool = useOriginalPagePool();
+  const warm = useMemo(() => pool?.decoded(page), [pool, page]);
   const [original, setOriginal] = useState<OriginalState>({ kind: "thumbnail" });
   const generation = useRef(0);
   const originalImage = useRef<HTMLImageElement>(null);
   const decodingImage = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
+    if (warm) return;
     if (pool) {
       let active = true;
       setOriginal({ kind: "preparing", requestId: "pool" });
@@ -134,15 +150,15 @@ export function ProgressivePagePreview({
       generation.current = Math.max(generation.current, currentGeneration + 1);
       void backend.detailOriginalDispose(requestId);
     };
-  }, [backend, completedEntryId, gallery.id, gallery.download?.revision, page, pool]);
+  }, [backend, completedEntryId, gallery.id, gallery.download?.revision, page, pool, warm]);
 
-  const media = (original.kind === "prepared" || original.kind === "displayed")
+  const media = warm?.media ?? ((original.kind === "prepared" || original.kind === "displayed")
     && original.entryId === completedEntryId
     && original.media.galleryId === gallery.id
     && original.media.sourcePage === page
     ? original.media
-    : undefined;
-  const displayed = !!media && original.kind === "displayed";
+    : undefined);
+  const displayed = !!warm || (!!media && original.kind === "displayed");
   const failDisplay = useCallback((image: HTMLImageElement, requestId: string) => {
     if (originalImage.current !== image) return;
     setOriginal(current => (current.kind === "prepared" || current.kind === "displayed") && current.requestId === requestId
@@ -220,7 +236,7 @@ export function ProgressivePagePreview({
   return (
     <div
       className="page-preview-media"
-      data-original-state={original.kind}
+      data-original-state={warm ? "displayed" : original.kind}
       data-original-source={completedEntryId ? "local-artifact" : "source-original"}
       data-page-orientation={orientation}
       style={{ aspectRatio } as CSSProperties}
@@ -241,7 +257,7 @@ export function ProgressivePagePreview({
         onTerminalSnapshot={handleThumbnailTerminal}
         alt={`${gallery.title} ${page}페이지 확대 미리보기`}
       />
-      {media ? (
+      {warm ? <WarmOriginal image={warm.image} alt={`${gallery.title} ${page}페이지 원본`} /> : media ? (
         <img
           key={media.requestId}
           ref={originalImage}

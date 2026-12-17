@@ -1,3 +1,4 @@
+import { LoadMoreButton } from "../../components/ListNavigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { createXApi, xError, type XApi, type XCommunity, type XFeed, type XPage, type XPost, type XSnapshot } from "./api";
 import { Author, Photo } from "./XMedia";
@@ -277,7 +278,7 @@ export function XWorkspace({active,runtime,privacyMode,onNotice,api:provided}:{a
           {view.error?<div className="x-notice" role="alert">{view.error}<button onClick={()=>void load(feed,!!view.page?.cursor)}>다시 시도</button></div>:null}
           <div className="x-timeline">{cards(visiblePosts,view.page?.generation??0)}</div>
           {!view.loading&&view.page&&!visiblePosts.length?<p className="x-notice">{view.page.posts.length?"일치하는 게시물이 없습니다.":"아직 게시물이 없습니다."}</p>:null}
-          <div ref={sentinel} className="x-more">{view.loading&&view.page?<span role="status">더 불러오는 중</span>:view.page?.cursor?<button onClick={()=>void load(feed,true)}>더 보기</button>:view.page?.limited?<button onClick={()=>void load(feed)}>다시 불러오기</button>:null}</div>
+          <div ref={sentinel} className="x-more">{view.page?.cursor?<LoadMoreButton busy={view.loading} onClick={()=>void load(feed,true)} />:view.loading&&view.page?<span role="status">더 불러오는 중</span>:view.page?.limited?<button onClick={()=>void load(feed)}>다시 불러오기</button>:null}</div>
         </div>
       </div><aside className={"x-preview"+(detailId?" has-selection":"")} aria-label="X 게시물 미리보기">
         {detailId?<><header className="x-preview-heading"><span>게시물</span><button className="x-preview-close" aria-label="미리보기 닫기" onClick={()=>{setDetailId(null);update(feed,v=>({...v,selected:null}));}}>×</button></header>

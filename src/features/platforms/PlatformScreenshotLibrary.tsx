@@ -1,3 +1,4 @@
+import { LoadMoreButton } from "../../components/ListNavigation";
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FluentIcon } from '../../components/FluentIcon';
@@ -180,7 +181,7 @@ function ScreenshotScope({ provider, active, privacyMode, api = platformScreensh
   }, [active, privacyMode, confirm, !!menu, viewing]);
   const overlays = active && !privacyMode ? <>
     {menu ? <><div className="platform-shot-dismiss" onPointerDown={() => setMenu(null)} /><div ref={context} role="menu" data-card-context-menu className="platform-shot-menu" style={{ left: menu.x, top: menu.y }}>
-      <button role="menuitem" disabled={deleting} onClick={() => open(menu.id)}><ContextMenuLabel icon="open">열기</ContextMenuLabel></button><button role="menuitem" disabled={deleting || folderBusy} onClick={() => void folder(menu.id)}><ContextMenuLabel icon="folder">폴더 열기</ContextMenuLabel></button><button role="menuitem" className="danger" disabled={deleting} onClick={() => { setConfirm(selected.includes(menu.id) ? selected.slice() : [menu.id]); setMenu(null); }}><ContextMenuLabel icon="remove">삭제</ContextMenuLabel></button>
+      <button role="menuitem" disabled={deleting} onClick={() => open(menu.id)}><ContextMenuLabel icon="open">열기</ContextMenuLabel></button><button role="menuitem" disabled={deleting || folderBusy} onClick={() => void folder(menu.id)}><ContextMenuLabel icon="folder">파일 위치 열기</ContextMenuLabel></button><button role="menuitem" className="danger" disabled={deleting} onClick={() => { setConfirm(selected.includes(menu.id) ? selected.slice() : [menu.id]); setMenu(null); }}><ContextMenuLabel icon="remove">삭제</ContextMenuLabel></button>
     </div></> : null}
     <WindowMotion show={!!viewed}>{viewed ? <div className="platform-shot-backdrop"><div ref={viewer} role="dialog" aria-modal="true" aria-label="스크린샷 보기" className="platform-shot-viewer" tabIndex={-1}>
       <header><div><strong>{viewed.channelName}</strong><span>{title(viewed)}</span></div><button className="platform-shot-x" aria-label="스크린샷 닫기" onClick={() => setViewing(null)}><FluentIcon glyph="\uE711" /></button></header>
@@ -192,7 +193,7 @@ function ScreenshotScope({ provider, active, privacyMode, api = platformScreensh
     </div></div> : null}</WindowMotion>
   </> : null;
   return <section ref={root} className="platform-screenshot-library" data-media-provider={provider} hidden={!active} aria-label="스크린샷 목록" tabIndex={-1}>
-    <header><div className="platform-shot-heading-copy"><h1>스크린샷</h1><p>{items.length.toLocaleString('ko-KR')}개</p></div><div><button disabled={!canAct || loading} aria-busy={loading} onClick={() => void readRef.current()}>{loading ? <span className="platform-shot-spinner" aria-label="불러오는 중" /> : '새로고침'}</button><button disabled={!canAct || folderBusy || selected.length !== 1} aria-busy={folderBusy} onClick={() => void folder(selected[0])}>저장 폴더 열기</button></div></header>
+    <header className="library-toolbar"><div className="platform-shot-heading-copy"><h1>스크린샷</h1><p>{items.length.toLocaleString('ko-KR')}개{selected.length !== 1 && !privacyMode && <span className="platform-shot-hint"> · 파일 위치는 한 장만 선택하면 열 수 있습니다</span>}</p></div><div className="library-actions"><button disabled={!canAct || loading} aria-busy={loading} onClick={() => void readRef.current()}>{loading ? <span className="platform-shot-spinner" aria-label="불러오는 중" /> : '새로고침'}</button><button title={selected.length === 1 ? undefined : "스크린샷 1개를 선택하세요"} disabled={!canAct || folderBusy || selected.length !== 1} aria-busy={folderBusy} onClick={() => void folder(selected[0])}>선택한 파일 위치 열기</button></div></header>
     {error && !privacyMode ? <p className="platform-shot-error" role="alert">{error}</p> : null}
     {multi && !privacyMode ? <div className="platform-shot-selection"><span>{selected.length}개 선택</span><button disabled={deleting} onClick={clear}>선택 해제</button><button className="danger" disabled={deleting} onClick={() => setConfirm(selected.slice())}>삭제</button></div> : null}
     <div className="platform-shot-grid">{items.map(item => <article key={item.id} data-screenshot-id={item.id} tabIndex={0} aria-label={privacyMode ? '스크린샷' : `${item.channelName} · ${title(item)}`} className={selected.includes(item.id) ? 'is-focused' : ''}
@@ -204,7 +205,7 @@ function ScreenshotScope({ provider, active, privacyMode, api = platformScreensh
       <div className="platform-shot-card-caption"><strong title={privacyMode ? undefined : title(item)}>{privacyMode ? '프라이버시 모드' : item.channelName || title(item)}</strong><time>{privacyMode ? '' : date(item.createdAt)}</time><small>{privacyMode ? '' : `${item.width}×${item.height} · ${(item.bytes / 1_000_000).toFixed(1)} MB`}</small></div>
     </article>)}</div>
     {!items.length && !loading && loaded && !error && !privacyMode ? <div className="platform-shot-empty"><strong>저장된 스크린샷이 없습니다.</strong><p>라이브 플레이어의 카메라 버튼으로 저장할 수 있습니다.</p></div> : null}
-    {cursor ? <button className="platform-shot-more" disabled={!canAct || loading} onClick={() => void readRef.current(true)}>더 보기</button> : null}
+    {cursor ? <LoadMoreButton disabled={!canAct} busy={loading} onClick={() => void readRef.current(true)} /> : null}
     {overlays ? createPortal(overlays, document.body) : null}
   </section>;
 }

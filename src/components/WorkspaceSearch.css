@@ -1,0 +1,120 @@
+/* Match the Hitomi ViewHeader. Reuse its .search-box focus ring and .icon-button states. */
+form.workspace-search {
+  display: flex;
+  max-width: none;
+  margin: 0;
+  align-items: center;
+  min-width: 0;
+  gap: 10px;
+}
+.youtube-workspace .youtube-search { margin-bottom: 12px; }
+.danbooru-header > .workspace-search,
+.pinterest-toolbar > .workspace-search { flex: 1; width: auto; }
+.danbooru-header:has(.workspace-search),
+.danbooru-header .danbooru-header-actions,
+.pinterest-toolbar:has(.workspace-search) { gap: 10px; }
+
+.search-box.workspace-search-field {
+  min-width: 0;
+  flex: 1;
+  container: search-field / inline-size;
+}
+.workspace-search-field > :is(.soop-search-input, .youtube-search-entry, .pixiv-search-input, .pinterest-search-field) {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+.search-box.workspace-search-field input {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+  width: 100%;
+  height: 100%;
+  padding: 0 16px 0 13px;
+  font: inherit;
+  font-size: 16px;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  box-shadow: none;
+}
+.search-box.workspace-search-field .youtube-search-entry > input { padding-right: 36px; }
+.search-box.workspace-search-field .youtube-search-entry > button { top: 7px; color: var(--muted); }
+.search-box.workspace-search-field > select {
+  cursor: pointer;
+  flex: none;
+  width: auto;
+  min-width: 0;
+  max-width: 32%;
+  height: 32px;
+  min-height: 0;
+  padding: 0 8px;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 13px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  border-left: 1px solid var(--line);
+  margin-right: 8px;
+}
+.workspace-search-field > select:focus-visible { outline: 2px solid var(--accent-rose); outline-offset: -2px; }
+.workspace-search-field > select option { background: var(--surface-raised); color: var(--text); }
+.workspace-search-field :is(.soop-search-history, .youtube-history, .pixiv-search-panel, .pinterest-history) {
+  top: calc(100% + 8px);
+}
+button.icon-button.workspace-search-action {
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  flex: 0 0 48px;
+  width: 48px;
+  min-width: 48px;
+  height: 48px;
+  padding: 0;
+  border-radius: 8px;
+}
+.workspace-search-action .fluent::before { content: attr(data-symbol); }
+.workspace-search-action .spinner { width: 18px; height: 18px; border-width: 2px; }
+.workspace-search-action:focus-visible { outline: 2px solid var(--accent-rose); outline-offset: 2px; }
+@container search-field (max-width: 420px) {
+  .search-box.workspace-search-field > select {
+    max-width: 30%;
+    padding-inline: 4px;
+    margin-right: 4px;
+  }
+  .search-box.workspace-search-field > .fluent:first-child { margin-left: 10px; }
+  .search-box.workspace-search-field input { padding-inline: 8px; }
+}
+
+@media (max-width: 540px) {
+  .pinterest-toolbar > form.workspace-search { flex-basis: 100%; }
+  .pinterest-toolbar:has(form.workspace-search) { justify-content: flex-end; }
+  .youtube-workspace .youtube-search { align-items: flex-start; }
+  .youtube-search .workspace-search-field { flex-wrap: wrap; height: auto; }
+  .youtube-search .workspace-search-field > .youtube-search-entry { flex-basis: calc(100% - 40px); height: 46px; }
+  .youtube-search .workspace-search-field > select {
+    flex: 1;
+    max-width: none;
+    border-top: 1px solid var(--line);
+    margin: 0;
+    padding-inline: 8px;
+  }
+  .youtube-search .workspace-search-field > select:first-of-type { border-left: 0; }
+}
+
+.workspace-no-matches {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  margin: 24px auto;
+  font-size: 14px;
+  color: var(--muted);
+}
+.workspace-no-matches .secondary-button { min-height: 32px; padding: 0 12px; font-size: 13px; }

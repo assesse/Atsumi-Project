@@ -460,7 +460,7 @@ describe("OfficialBrowserPanel", () => {
       partial: { index: 300, file: "partial.webm", bytes: 10 },
     })] })));
     await render(api, { view: "recordings", privacyMode: true });
-    expect(container.querySelector('.recording-library')).toHaveTextContent("녹화 보관함");
+    expect(container.querySelector('.recording-library')).toHaveTextContent("녹화 목록");
     expect(container.querySelector('.recording-library-detail')).toBeNull();
     await openBroadcast();
     await act(async () => container.querySelector<HTMLButtonElement>('.official-browser-recording-select')!.click());

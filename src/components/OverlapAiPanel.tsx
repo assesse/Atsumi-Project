@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { aiDetail, aiSuggestion, categoryLabels, estimateAi, overlapAi, scenePairs, type AiRow, type AiView, type Category,
+import { aiDetail, aiSuggestion, categoryLabels, credentialProvider, estimateAi, groupImages, overlapAi, retryStatus, saveAiLimits, scenePairs, usd, validLimit, type AiRow, type AiView, type Category,
   type ModelPreset, type Options, type Preview, type Progress } from "../downloadOverlap/ai";
+import { FluentIcon } from "./FluentIcon";
 import "./OverlapAiPanel.css";
 
 type Props = {
   view: AiView;
   setView: (view: AiView) => void;
   onReview: (row: AiRow) => void;
+  onRows?: (rows?: readonly AiRow[]) => void;
   omitted: Set<string>;
   setOmitted: (values: Set<string>) => void;
   onSequence?: (reviewIds: readonly string[]) => void;
@@ -18,21 +20,22 @@ type Props = {
 const message = (error: unknown) => typeof error === "string" && error.length < 160
   ? error : "AI 분류에 연결하지 못했습니다. 데스크톱 앱에서 다시 시도하세요.";
 
-const usd = (value: number) => value > 0 && value < 0.001 ? "$0.001 미만" : "$" + value.toFixed(value < 0.1 ? 3 : 2);
-
-function Estimate({ model, count, images, title }: {
-  model: ModelPreset; count: number; images: number; title: string;
+function Estimate({ model, batch, images, snapshot }: {
+  model: ModelPreset; batch: Preview["batch"]; images: number; snapshot: Preview;
 }) {
-  if (!count) return null;
-  const estimate = estimateAi(model, count, images);
-  return <div>
-    <strong>{title} {count}쌍 · {images}장</strong>
-    <p>입력 약 {estimate.input.toLocaleString()} · 출력 약 {estimate.output.toLocaleString()} 토큰</p>
-    <p>짧은 답변 {usd(estimate.cost)} · 출력 한도 소진 시 {usd(estimate.fullOutputCost)}</p>
-  </div>;
+  const selected = estimateAi(model, groupImages(batch.map(item => item.images)), snapshot.usage);
+  const line = (label: string, pairs: number, pages: number, estimate: ReturnType<typeof estimateAi>) =>
+    `${label} ${pairs}쌍 · ${pages}장  예상 ${usd(estimate.cost)}` +
+    (estimate.measured ? ` · ${estimate.measured}쌍 실측 반영` : "");
+  const hint = [line("이번 선택", batch.length, images, selected)];
+  if (snapshot.counts.waiting && snapshot.waitingGroups) {
+    hint.push(line("미분석 전체", snapshot.counts.waiting, snapshot.waitingImages,
+      estimateAi(model, snapshot.waitingGroups, snapshot.usage)));
+  }
+  return <output className="ai-cost" title={hint.join("\n")}>예상 <b>{usd(selected.cost)}</b></output>;
 }
 
-export function OverlapAiPanel({ view, setView, onReview, omitted, setOmitted, onSequence, sequenceBusy, applyingReviews, failedReviews }: Props) {
+export function OverlapAiPanel({ view, setView, onReview, onRows, omitted, setOmitted, onSequence, sequenceBusy, applyingReviews, failedReviews }: Props) {
   const { options, filter } = view;
   const [snapshot, setSnapshot] = useState<Preview>();
   const [progress, setProgress] = useState<Progress>();
@@ -43,20 +46,35 @@ export function OverlapAiPanel({ view, setView, onReview, omitted, setOmitted, o
   const previousApplying = useRef(applyingReviews);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const keyInput = useRef<HTMLInputElement>(null);
   const busy = Boolean(progress?.running);
+  useEffect(() => {
+    if (!onRows || loading || !snapshot) return;
+    onRows(snapshot.rows);
+    return () => onRows(undefined);
+  }, [onRows, loading, snapshot?.rows]);
   const models = snapshot?.models ?? [];
   const selected = models.find(m => m.id === options.model);
-  const modelName = (id: string | null) => models.find(m => m.id === id)?.name ?? id;
+  const keyProvider = selected && credentialProvider[selected.provider];
+  const modelName = (id: string | null) => models.find(m => m.id === id)?.name
+    ?? (id === "gpt-5.4-mini" ? "GPT-5.4 mini" : id);
   const fresh = Boolean(selected && snapshot?.model === options.model);
   const locked = busy || saving || loading || refreshing || !fresh;
   const keySaved = fresh && snapshot?.keySaved;
-  const valid = Number.isInteger(options.images) && options.images >= 1 && options.images <= 200
-    && Number.isInteger(options.requests) && options.requests >= 1 && options.requests <= 100;
+  const valid = [options.difference, options.requests, options.images].every(validLimit);
   const update = (values: Partial<AiView>) => setView({ ...view, page: 1, ...values });
-  const limits = (values: Partial<Options>) => update({ options: { ...options, ...values } });
+  const limits = (values: Partial<Options>) => {
+    saveAiLimits(values);
+    window.dispatchEvent(new CustomEvent("atsumi-overlap-ai-options", { detail: values.model ?? options.model }));
+    update({ options: { ...options, ...values } });
+  };
   const refreshData = () => reload(i => i + 1);
+  useEffect(() => {
+    window.addEventListener("atsumi-overlap-ai-status", refreshData);
+    return () => window.removeEventListener("atsumi-overlap-ai-status", refreshData);
+  }, []);
 
   // A comparison must not unmount the drawer or reset its list. Once a
   // decision settles, update the local preview in place without sending images.
@@ -123,6 +141,7 @@ export function OverlapAiPanel({ view, setView, onReview, omitted, setOmitted, o
     if (input) input.value = "";
     try {
       await overlapAi.key(options.model, remove ? null : key!);
+      window.dispatchEvent(new CustomEvent("atsumi-overlap-ai-options", { detail: options.model }));
       setLoading(true);
       refreshData();
     } catch { setError("키를 변경하지 못했습니다. API 키와 Windows 사용자 권한을 확인하세요."); }
@@ -144,6 +163,7 @@ export function OverlapAiPanel({ view, setView, onReview, omitted, setOmitted, o
     setSaving(true);
     try {
       const next = await overlapAi.start(snapshot.token, options.model, batch.map(item => item.candidateId));
+      window.dispatchEvent(new Event("atsumi-overlap-classification-started"));
       setProgress(next);
       if (!next.running) refreshData();
     } catch (err) { setError(message(err)); }
@@ -164,12 +184,21 @@ export function OverlapAiPanel({ view, setView, onReview, omitted, setOmitted, o
   return <section className="overlap-ai" aria-label="중복 갤러리 AI 분류">
     <div className="ai-results-heading">
       <strong>수동 검토 {snapshot && <b>{total}쌍</b>}</strong>
+      <button type="button" className="text-button" title="AI 요청·응답 로그 폴더 열기"
+        onClick={() => void overlapAi.openLogs().catch(err => setError(message(err)))}>
+        <FluentIcon glyph="\uE8B7" />로그 폴더
+      </button>
       <button type="button" className="text-button" disabled={busy || saving || !valid || loading}
-        onClick={refreshData}>새로 고침</button>
+        onClick={refreshData}><FluentIcon glyph="\uE72C" />새로 고침</button>
     </div>
     <div className="ai-settings">
-      <details className="ai-options" open={!keySaved || !valid}>
-        <summary>{selected ? selected.name : "모델"} · {fresh && !keySaved ? "API 키 등록" : "설정"} · {options.difference}장 이하</summary>
+      <details className="ai-options" open={settingsOpen || !keySaved || !valid}
+        onToggle={e => { if (keySaved && valid) setSettingsOpen(e.currentTarget.open); }}>
+        <summary>
+          <FluentIcon glyph="\uE713" />
+          <strong>{selected?.name ?? "모델"}</strong>
+          <span>{fresh && !keySaved ? "API 키 등록" : "모델·키 설정"} · 쌍당 {options.difference}장 이하</span>
+        </summary>
         <div className="ai-controls">
           {selected && <>
             <label className="ai-model">AI 모델
@@ -187,37 +216,35 @@ export function OverlapAiPanel({ view, setView, onReview, omitted, setOmitted, o
               </select>
             </label>
             <div className="ai-credential" key={options.model + String(keySaved)}>
-              <span>{selected.provider} API 키 · {fresh ? keySaved ? "등록됨" : "등록 필요" : "확인 중"}</span>
+              <span>회사별 API 키 · {keyProvider} · {fresh ? keySaved ? "등록됨" : "등록 필요" : "확인 중"}</span>
               <div className="ai-key">
-                <input type="password" aria-label={selected.provider + " API 키"} placeholder="API 키 입력" ref={keyInput}
+                <input type="password" aria-label={"회사별 API 키 · " + keyProvider} placeholder={keyProvider + " 키 입력"} ref={keyInput}
                   autoComplete="off" spellCheck={false} disabled={locked} maxLength={512} />
                 <button type="button" className="mini-command" disabled={locked} onClick={() => void changeKey(false)}>저장</button>
                 {keySaved && <button type="button" className="mini-command" disabled={locked} onClick={() => void changeKey(true)}>키 삭제</button>}
               </div>
-              <p>회사별 저장 · Windows 계정 암호화</p>
+              <p>모델에 따라 전환 · Windows 계정 암호화</p>
             </div>
           </>}
-          <div className="ai-limits">
-            <label>쌍당 차이<select value={options.difference} disabled={busy || saving}
-              onChange={e => limits({ difference: Number(e.target.value) })}>
-              {Array.from({ length: 8 }, (_, i) => <option key={i} value={i + 1}>{i + 1}장 이하</option>)}
-            </select></label>
-            <label>요청 한도<input type="number" min={1} max={100} disabled={busy || saving}
-              value={options.requests || ""} onChange={e => limits({ requests: Number(e.target.value) })} /></label>
-            <label>전송 장수<input type="number" min={1} max={200} disabled={busy || saving}
-              value={options.images || ""} onChange={e => limits({ images: Number(e.target.value) })} /></label>
+          <div className="ai-limits" onFocus={() => setSettingsOpen(true)}>
+            {([["difference", "쌍당 차이", "A+B"], ["requests", "전체 쌍", "쌍"], ["images", "전체 이미지", "장"]] as const).map(([field, label, unit]) =>
+              <label key={field}>{label}
+                <span><input type="number" min={1} step={1} aria-label={label} disabled={busy || saving}
+                  value={options[field] || ""} onChange={e => limits({ [field]: Number(e.target.value) })} />
+                  <small>{unit}</small>
+                </span>
+              </label>)}
           </div>
-          {!valid && <p role="alert">한 번에 요청 1~100회, 이미지 1~200장까지 설정하세요.</p>}
+          {!valid && <p role="alert">각 항목에 1 이상의 정수를 입력하세요.</p>}
           {(snapshot?.counts.unavailable || view.retry) && <label className="ai-check">
             <input type="checkbox" checked={view.retry} disabled={locked} onChange={e => update({ retry: e.target.checked })} />
             검증 보류 재시도
           </label>}
-          <p>양쪽 차이 합계 기준 · 분류 완료 건 제외</p>
         </div>
       </details>
       {ready && !!snapshot.requests && <div className="ai-plan">
         <details className="ai-batch">
-          <summary>선택 {batch.length}쌍 · 최대 {images}장</summary>
+          <summary><span>선택 <b>{batch.length}쌍</b> · 최대 {images}장</span></summary>
           <div className="ai-choices">
             {snapshot.batch.map(item => <label className="ai-check" key={item.candidateId}>
               <input type="checkbox" checked={!omitted.has(item.candidateId)} disabled={locked}
@@ -230,44 +257,37 @@ export function OverlapAiPanel({ view, setView, onReview, omitted, setOmitted, o
             </label>)}
           </div>
         </details>
-        <details className="ai-cost">
-          <summary>예상 {usd(estimateAi(selected, batch.length, images).cost)}</summary>
-          <Estimate model={selected} count={batch.length} images={images} title="이번 선택" />
-          <Estimate model={selected} count={waiting} images={snapshot.waitingImages} title="미분석 전체" />
-          <p>100만 토큰당 입력 ${selected.inputRate.toFixed(2)} · 출력 ${selected.outputRate.toFixed(2)} (2026.12.16 표준 요금)</p>
-          <p>요청당 입력 450·출력 5토큰에 장당 입력 {selected.imageTokens + 15}·출력 40토큰을 더한 추정입니다.
-            실제 장수, 추론량, 요금제에 따라 달라집니다. 미분석 전체는 검증 보류를 제외합니다.</p>
-        </details>
+        <Estimate model={selected} batch={batch} images={images} snapshot={snapshot} />
       </div>}
       {!busy && <>
-        {ready && !snapshot.requests && <p>{waiting ? "전송 장수 한도 초과" : "새 분석 대상 없음"}</p>}
+        {ready && !snapshot.requests && <p>{waiting ? "전체 이미지 수가 한 쌍의 차이보다 적습니다" : "새 분석 대상 없음"}</p>}
         {ready && batch.length > 0 && <>
-          <p>차이 이미지(최대 512px)·쪽 정보 → {selected.provider} · 유료</p>
+          <p className="ai-transfer">차이 이미지(긴 변 최대 1024px)·쪽 정보 → {selected.provider} · <strong>유료</strong></p>
           {selected.provider === "Google" && <p>Google 무료 등급은 전송 내용을 제품 개선에 사용할 수 있습니다.</p>}
         </>}
         <button type="button" className="primary-button ai-start"
           disabled={locked || !keySaved || !batch.length || !valid} onClick={() => void run()}>
-          {loading && valid ? "대상 확인 중…" : batch.length && valid ? `분석 시작 · 최대 ${batch.length}회` : "분석 시작"}
+          {loading && valid ? "대상 확인 중…" : batch.length && valid ? `분석 시작 · ${batch.length}쌍` : "분석 시작"}
         </button>
       </>}
       {progress && progress.total > 0 && <div className="ai-progress" role="status">
-        <strong>{busy ? progress.stopping ? "중단 중" : "분석 중" : progress.stopping || progress.error ? "중단됨" : "분석 완료"}
+        <strong>{busy ? progress.stopping ? "중단 중" : retryStatus(progress) ?? "분석 중" : progress.stopping || progress.error ? "중단됨" : "분석 완료"}
           {" "}{progress.done}/{progress.total}쌍{progress.skipped > 0 && ` · 건너뜀 ${progress.skipped}쌍`}</strong>
-        <span title={modelName(progress.model) ?? undefined}>{progress.calls}회 · {progress.images}장 · {progress.tokens.toLocaleString()} 토큰</span>
+        <span title={modelName(progress.model) ?? undefined}>{progress.calls}회{progress.retries ? ` · 재시도 ${progress.retries}회` : ""} · {progress.images}장 · {progress.tokens.toLocaleString()} 토큰</span>
         {busy && <><progress value={progress.done + progress.skipped} max={progress.total} />
-          <button type="button" className="mini-command" title="현재 요청까지 마치고 중단합니다."
+          <button type="button" className="mini-command" title={progress.retryAtMs ? "자동 재개를 취소합니다." : "현재 요청까지 마치고 중단합니다."}
             disabled={progress.stopping} onClick={() => void stop()}>분석 중단</button>
         </>}
         {progress.error && <p role="alert">{progress.error}</p>}
       </div>}
       {error && <p role="alert">{error}</p>}
     </div>
-    {snapshot && <div className="ai-filters" role="group" aria-label="분류 결과 필터">
+    {snapshot && <div className="ai-filters" data-wide={total >= 1000} role="group" aria-label="분류 결과 필터">
       <button type="button" className="mini-command" aria-pressed={!filter} disabled={busy || saving}
-        onClick={() => update({ filter: null })}>전체 {total}</button>
+        onClick={() => update({ filter: null })}><span>전체</span> <b>{total}</b></button>
       {(Object.keys(categoryLabels) as Category[]).filter(c => snapshot.counts[c] || c === filter).map(c =>
         <button key={c} type="button" className="mini-command" aria-pressed={filter === c} disabled={busy || saving}
-          onClick={() => update({ filter: c })}>{categoryLabels[c]} {snapshot.counts[c] ?? 0}</button>)}
+          onClick={() => update({ filter: c })}><span>{categoryLabels[c]}</span> <b>{snapshot.counts[c] ?? 0}</b></button>)}
     </div>}
     {snapshot && !loading && filter && onSequence && snapshot.reviewIds.length > 0 &&
       <button type="button" className="mini-command" disabled={locked || sequenceBusy}
@@ -294,7 +314,7 @@ export function OverlapAiPanel({ view, setView, onReview, omitted, setOmitted, o
           <span>B #{row.b} <b data-gap={bGap > 0}>{paired === 1 && !bGap ? pairs[0]!.b + "쪽" : "+" + bGap}</b></span>
         </div>
         {(row.ai || row.pages.length > 0 || row.category === "unavailable") && <details className="ai-evidence">
-          <summary>근거 · {row.ai ? modelName(row.model) ?? "AI" : "로컬"}{row.tokens != null && ` · ${row.tokens} 토큰`}</summary>
+          <summary><span>근거 · {row.ai ? modelName(row.model) ?? "AI" : "로컬"}{row.tokens != null && ` · ${row.tokens} 토큰`}</span></summary>
           {row.ai && row.evidence && <label>내 분류
             <select disabled={locked || applyingReviews?.has(row.reviewId)}
               value={row.originalCategory ? row.category : ""}
@@ -306,6 +326,7 @@ export function OverlapAiPanel({ view, setView, onReview, omitted, setOmitted, o
               <option value="review">추가 확인</option>
             </select>
           </label>}
+          {row.readability && <p>가독성 · {modelName(row.readability.model)} · {row.readability.confidence}% · {row.readability.reason}</p>}
           <p>{row.reason}</p>
           {aiDetail(row).map((detail, i) => <p key={i}>{detail}</p>)}
         </details>}

@@ -122,14 +122,34 @@ pub struct DownloadOverlapPagePair {
     pub low_information: bool,
 }
 
+/// Derived on the current native review snapshot. Never accept a winner over IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadOverlapEditionChoice {
+    pub incoming: bool,
+    pub reason: &'static str,
+    pub matched_body_pages: u32,
+    pub existing_extras: u32,
+    pub incoming_extras: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadOverlapCandidate {
     /// Derived for this server-side snapshot only, never accepted from a request.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub trusted_match: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edition_choice: Option<DownloadOverlapEditionChoice>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub personal_scene: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub readability_sample: Vec<(u32, u32)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ai_pairs: Vec<(u32, u32)>,
+    /// Exact pending evidence for an editable suggestion, never a decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ai_finding: Option<Box<super::overlap_ai::Finding>>,
     pub candidate_id: String,
     pub existing: DownloadOverlapGalleryRef,
     pub existing_fingerprint: String,

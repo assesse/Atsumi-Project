@@ -100,6 +100,23 @@ fn broadcaster_avatar_jpeg_is_archived_and_read_without_current_profile_lookup()
     );
 }
 
+#[test]
+fn only_a_valid_soop_portrait_png_can_use_the_cdn_jpeg_header() {
+    let context = crate::soop::chat::personalcon::Context::from_channel(&serde_json::json!({}));
+    let request = context.portrait("fixture", "fixture", "4|0", "0").unwrap();
+    let source = AssetSource::SoopAvatar(request);
+    let bytes = png().bytes;
+    assert!(blob(bytes.clone(), Some("image/jpeg")).is_err());
+    let captured = captured_blob(&source, bytes.clone(), Some("image/jpeg; charset=binary")).unwrap();
+    assert_eq!(captured.mime, "image/png");
+    assert_eq!(captured.bytes, bytes);
+    for header in ["text/html", "image/svg+xml", "image/gif"] {
+        assert!(captured_blob(&source, bytes.clone(), Some(header)).is_err());
+    }
+    assert!(captured_blob(&source, bytes[..16].to_vec(), Some("image/jpeg")).is_err());
+    assert!(captured_blob(&AssetSource::SoopPersonalcon(fixture()), bytes, Some("image/jpeg")).is_err());
+}
+
 fn png_response_roundtrip(response: Vec<u8>) -> serde_json::Value {
     let sha = format!("{:x}", Sha256::digest(&response));
     let bytes = response.len();

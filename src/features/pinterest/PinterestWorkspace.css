@@ -1,4 +1,4 @@
-.pinterest-workspace { min-width: 0; height: 100%; overflow: auto; padding: 20px 24px 64px; color: var(--text-primary, #ebe9ec); box-sizing: border-box; }
+.pinterest-workspace { min-width: 0; height: 100%; overflow: auto; padding: var(--search-top) var(--search-inset) 64px; color: var(--text-primary, #ebe9ec); box-sizing: border-box; }
 .pinterest-workspace[hidden] { display: none; }
 .pinterest-toolbar { display: flex; align-items: center; gap: 16px; min-height: 42px; margin-bottom: 14px; }
 .pinterest-toolbar h1 { font-size: 24px; margin: 0; }
@@ -20,8 +20,8 @@
 .pinterest-search-tabs { display: flex; gap: 8px; overflow-x: auto; margin-bottom: 12px; }
 .pinterest-search-tabs > span { display: inline-flex; flex: none; align-items: center; border-bottom: 2px solid transparent; }
 .pinterest-search-tabs > .is-active { border-bottom-color: var(--accent, #d79aad); }
-.pinterest-search-tabs button { color: inherit; border: 0; background: none; padding: 8px; max-width: 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.pinterest-search-tabs button + button { display: grid; place-items: center; width: 30px; height: 32px; padding: 4px; }
+.pinterest-search-tabs button { color: inherit; border: 0; background: none; height: 36px; padding: 0 8px; max-width: 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pinterest-search-tabs button + button { display: grid; place-items: center; width: 32px; height: 36px; padding: 4px; }
 .pinterest-boards { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; }
 .pinterest-boards button, .pinterest-creator { background: var(--surface, #201d24); color: var(--text-primary, #ebe9ec); border: 1px solid var(--border, #49424d); padding: 7px 10px; border-radius: 6px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pinterest-batch { display: flex; align-items: center; gap: 12px; padding: 10px 0; font-size: 14px; }
@@ -34,7 +34,7 @@
 .pinterest-confirm footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .pinterest-confirm button { min-width: 72px; height: 36px; color: inherit; border: 1px solid var(--border, #49424d); border-radius: 6px; background: #332b37; }
 .pinterest-workspace button, .pinterest-detail button { cursor: pointer; font: inherit; }
-.pinterest-workspace .primary-button, .pinterest-workspace .secondary-button, .pinterest-detail .primary-button { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 8px 12px; border: 1px solid #62515f; border-radius: 7px; background: #42303b; color: #f2e8ed; }
+.pinterest-workspace .primary-button, .pinterest-workspace .secondary-button, .pinterest-detail .primary-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px; padding: 6px 12px; border: 1px solid #62515f; border-radius: 7px; background: #42303b; color: #f2e8ed; }
 .pinterest-workspace .secondary-button { background: #29242e; border-color: #4d4353; color: #d6cfdc; }
 .pinterest-workspace button:disabled, .pinterest-detail button:disabled { opacity: .45; cursor: default; }
 .pinterest-hint { color: var(--text-muted, #aca4b0); font-size: 14px; line-height: 1.65; margin: 0 0 18px; }
@@ -68,7 +68,6 @@
 .pinterest-removed .pinterest-card:hover, .pinterest-removed .pinterest-card:focus-within, .pinterest-removed .pinterest-card.is-selected { opacity: 1; }
 .pinterest-removed > footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding-top: 12px; font-size: 14px; color: var(--text-muted, #aca4b0); }
 .pinterest-removed > footer > button { width: 152px; flex: 0 0 152px; justify-content: center; }
-.pinterest-removed > footer .pinterest-pagination { margin: 0; }
 .pinterest-removed.is-private .pinterest-card .pinterest-image, .pinterest-removed.is-private .pinterest-card-copy { filter: blur(18px); user-select: none; }
 .pinterest-bookmark, .pinterest-check { position: absolute; top: 8px; width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid rgb(255 255 255 / 20%); border-radius: 6px; background: rgb(18 16 22 / 75%); color: white; }
 .pinterest-bookmark { right: 8px; padding: 0; opacity: 0; transition: opacity .15s; }
@@ -76,9 +75,6 @@
 .pinterest-bookmark.is-saved, .pinterest-detail .is-saved { color: #f0b358; }
 .pinterest-check { left: 8px; pointer-events: none; }
 .pinterest-check.is-checked { background: #644452; }
-.pinterest-segment { display: inline-flex; border: 1px solid #49424d; border-radius: 7px; padding: 3px; }
-.pinterest-segment button { width: 80px; border: 0; background: none; color: #bdb6c1; padding: 7px; border-radius: 4px; }
-.pinterest-segment button[aria-pressed=true] { background: #37303e; color: white; }
 .pinterest-empty { display: grid; place-content: center; justify-items: center; gap: 10px; min-height: 240px; color: var(--text-muted, #aca4b0); text-align: center; }
 .pinterest-empty h2 { margin: 0; font-size: 20px; font-weight: 500; color: var(--text-primary, #ebe9ec); }
 .pinterest-empty p { font-size: 14px; margin: 0; }
@@ -109,7 +105,7 @@
 .pinterest-detail-media:hover .pinterest-preview-open, .pinterest-preview-open:focus-visible { opacity: 1; }
 .pinterest-page-count { position: absolute; bottom: 9px; left: 50%; transform: translateX(-50%); font-size: var(--font-size-min); padding: 3px 8px; border-radius: 5px; color: white; background: #0008; }
 .pinterest-pages { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 18px; }
-.pinterest-pages button { border: 1px solid #4f4657; background: #302737; color: #e8dce9; width: 36px; height: 34px; border-radius: 5px; }
+.pinterest-pages button { display: grid; place-items: center; padding: 0; border: 1px solid #4f4657; background: #302737; color: #e8dce9; width: 36px; height: 34px; border-radius: 5px; }
 .pinterest-pages button[aria-pressed=true] { border-color: #d89aae; }
 .pinterest-detail.is-preview { width: min(1400px, 100%); position: relative; }
 .pinterest-detail.is-preview .pinterest-detail-body { display: flex; }
@@ -135,13 +131,8 @@
 .pinterest-detail.is-preview > footer { padding-bottom: 34px; }
 .pinterest-controls-pin { position: absolute; bottom: 10px; left: 10px; z-index: 3; display: grid; place-items: center; height: 34px; width: 34px; padding: 0; border: 1px solid #ffffff30; border-radius: 6px; background: #18131d9e; color: #eee; opacity: .45; }
 .pinterest-controls-pin:hover, .pinterest-controls-pin:focus-visible, .pinterest-controls-pin.is-saved { opacity: 1; }
-.pinterest-pagination { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 18px 0 0; color: #bdb5c2; font-size: 14px; }
-.pinterest-pagination button { display: grid; place-items: center; width: 34px; height: 34px; background: #28232d; border: 1px solid #49424d; border-radius: 6px; color: inherit; padding: 0; }
 .pinterest-workspace.is-private .pinterest-card .pinterest-image, .pinterest-workspace.is-private .pinterest-card-copy, .pinterest-detail.is-private .pinterest-image, .pinterest-detail.is-private h2, .pinterest-detail.is-private aside, .pinterest-detail.is-private .pinterest-detail-tabs { filter: blur(18px); user-select: none; }
 @keyframes pinterest-fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes pinterest-open { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
-@media (max-width: 720px) { .pinterest-workspace { padding: 14px 12px 56px; } .pinterest-detail-backdrop { padding: 10px; } .pinterest-detail-body { grid-template-columns: minmax(0, 1fr); } .pinterest-detail aside { display: none; } .pinterest-detail { height: 92vh; } .pinterest-toolbar { flex-wrap: wrap; } }
+@media (max-width: 720px) { .pinterest-workspace { padding-bottom: 56px; } .pinterest-detail-backdrop { padding: 10px; } .pinterest-detail-body { grid-template-columns: minmax(0, 1fr); } .pinterest-detail aside { display: none; } .pinterest-detail { height: 92vh; } .pinterest-toolbar { flex-wrap: wrap; } }
 @media (prefers-reduced-motion: reduce) { .pinterest-detail, .pinterest-detail-backdrop, .pinterest-removed { animation: none; } .pinterest-workspace *, .pinterest-detail * { transition: none !important; } }
-
-.pinterest-load-more { display: flex; justify-content: center; padding: 12px; }
-.pinterest-load-more > button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; }

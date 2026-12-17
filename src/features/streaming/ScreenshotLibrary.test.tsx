@@ -19,6 +19,20 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 describe('screenshot library', () => {
+  it('targets the right-clicked screenshot and keeps the root folder distinct', async () => {
+    await act(async () => root.render(<ScreenshotLibrary runtime="tauri" api={api} />));
+    const folder = container.querySelector<HTMLButtonElement>('.library-actions button:last-child')!;
+    expect(folder).toHaveTextContent('저장 폴더 열기');
+    await act(async () => { cards()[1]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 35, clientY: 45 })); });
+    expect(folder).toHaveTextContent('선택한 파일 위치 열기');
+    const menu = document.querySelector('[role=menu]')!;
+    const actions = [...menu.querySelectorAll<HTMLButtonElement>('[role=menuitem]')];
+    expect(actions).toHaveLength(3);
+    expect(actions[1]).toHaveTextContent('파일 위치 열기');
+    await act(async () => actions[1]!.click());
+    expect(api.folder).toHaveBeenCalledWith(item(2).id);
+    expect(api.delete).not.toHaveBeenCalled();
+  });
   it('uses recording-card selection gestures and requires confirmation to delete', async () => {
     await render(); expect(cards()).toHaveLength(3); expect(api.delete).not.toHaveBeenCalled();
     await click(0); expect(cards()[0]).toHaveAttribute('aria-pressed', 'true'); expect(container.querySelector('input[type=checkbox]')).toBeNull();

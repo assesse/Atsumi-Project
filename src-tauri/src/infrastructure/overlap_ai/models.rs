@@ -38,15 +38,32 @@ pub(super) struct Preset {
     // Standard USD / 1M tokens, small requests, 2026-12-16. Estimates only.
     pub input_rate: f64,
     pub output_rate: f64,
-    // Approximate portrait-page budget at 512px or selected Gemini resolution.
+    // Fallback estimates for one portrait page until matching usage is available.
     pub image_tokens: u32,
-    // Per-request output allowance including reasoning, plus the page budget.
+    pub reading_image_tokens: u32,
+    // The output safety budget belongs to the native request builder only.
+    #[serde(skip_serializing)]
     pub output_base: usize,
+    #[serde(skip_serializing)]
     pub output_per_image: usize,
 }
 
+// Historical evidence keys and findings with no recorded model use this ID.
 pub(super) const LEGACY_MODEL: &str = "gpt-5.4-mini";
+pub(super) const DEFAULT_MODEL: &str = "gpt-6.1-terra";
 pub(super) const MODELS: &[Preset] = &[
+    Preset {
+        id: DEFAULT_MODEL,
+        provider: Provider::OpenAI,
+        name: "GPT-6.1 Terra",
+        tier: "정밀",
+        input_rate: 1.0,
+        output_rate: 5.0,
+        image_tokens: 760,
+        reading_image_tokens: 3000,
+        output_base: 128,
+        output_per_image: 128,
+    },
     Preset {
         id: "gpt-6-luna",
         provider: Provider::OpenAI,
@@ -54,29 +71,8 @@ pub(super) const MODELS: &[Preset] = &[
         tier: "가성비",
         input_rate: 0.10,
         output_rate: 0.50,
-        image_tokens: 230,
-        output_base: 128,
-        output_per_image: 128,
-    },
-    Preset {
-        id: "gpt-6.1-terra",
-        provider: Provider::OpenAI,
-        name: "GPT-6.1 Terra",
-        tier: "정밀",
-        input_rate: 1.0,
-        output_rate: 5.0,
-        image_tokens: 230,
-        output_base: 128,
-        output_per_image: 128,
-    },
-    Preset {
-        id: LEGACY_MODEL,
-        provider: Provider::OpenAI,
-        name: "GPT-5.4 mini",
-        tier: "기존",
-        input_rate: 0.75,
-        output_rate: 4.50,
-        image_tokens: 230,
+        image_tokens: 760,
+        reading_image_tokens: 3000,
         output_base: 128,
         output_per_image: 128,
     },
@@ -87,7 +83,8 @@ pub(super) const MODELS: &[Preset] = &[
         tier: "가성비",
         input_rate: 0.30,
         output_rate: 2.50,
-        image_tokens: 280,
+        image_tokens: 1120,
+        reading_image_tokens: 2240,
         output_base: 384,
         output_per_image: 128,
     },
@@ -98,7 +95,8 @@ pub(super) const MODELS: &[Preset] = &[
         tier: "정밀",
         input_rate: 4.0,
         output_rate: 20.0,
-        image_tokens: 560,
+        image_tokens: 1120,
+        reading_image_tokens: 2240,
         output_base: 1152,
         output_per_image: 128,
     },
@@ -109,7 +107,8 @@ pub(super) const MODELS: &[Preset] = &[
         tier: "가성비",
         input_rate: 0.10,
         output_rate: 0.50,
-        image_tokens: 250,
+        image_tokens: 990,
+        reading_image_tokens: 1568,
         output_base: 128,
         output_per_image: 128,
     },
@@ -120,7 +119,8 @@ pub(super) const MODELS: &[Preset] = &[
         tier: "정밀",
         input_rate: 4.0,
         output_rate: 20.0,
-        image_tokens: 250,
+        image_tokens: 990,
+        reading_image_tokens: 3950,
         output_base: 1152,
         output_per_image: 128,
     },

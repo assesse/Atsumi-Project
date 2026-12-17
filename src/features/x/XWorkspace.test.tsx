@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { XOfficialWorkspace as XWorkspace, XWorkspace as ApplicationXWorkspace } from "./XWorkspace";
 import { createXSurfaceApi, type XSurfaceApi, type XSurfaceSnapshot, type XSnapshot } from "./api";
-import { observeNativePlayerGeometry } from "../platforms/nativePlayerGeometry";
+import { measureNativePlayerGeometry, observeNativePlayerGeometry } from "../platforms/nativePlayerGeometry";
 import type { XArchiveApi } from "./xArchiveApi";
 import * as supportedNavigation from "../../app/supportedLinkNavigation";
 vi.mock("../platforms/nativePlayerGeometry",()=>({
@@ -28,6 +28,46 @@ const render=(api:XSurfaceApi,active=true,privacyMode=false,view:View="explore",
 const button=(label:string)=>[...host.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent===label||b.getAttribute("aria-label")===label)!;
 const click=(label:string)=>act(async()=>button(label).click());
 const deferred=<T,>()=>{let resolve!:(value:T)=>void;let reject!:(cause:unknown)=>void;const promise=new Promise<T>((yes,no)=>{resolve=yes;reject=no;});return{promise,resolve,reject};};
+it("measures the feed on a direct launch with a remembered card view", async () => {
+  const api = mock();
+  api.collectionView = vi.fn().mockResolvedValue(undefined);
+  localStorage.setItem("atsumi.x.collection-view.v1.bookmarks", JSON.stringify({ cards:true, basis:"posts", width:220 }));
+  const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(960);
+  try {
+    await render(api,true,false,"bookmarks");
+    expect(host.querySelector(".x-card-measure")).toHaveTextContent("약 4열");
+    expect(host.querySelector(".x-resizable-body")).toHaveAttribute("data-expanded", "true");
+  } finally { width.mockRestore(); localStorage.clear(); }
+});
+it("restores the stored split on preview open and releases the empty side when the last tab closes", async () => {
+  const api = mock(); let changed = () => {};
+  api.collectionView = vi.fn().mockResolvedValue(undefined);
+  api.subscribe = vi.fn(async cb => { changed = cb; return () => {}; });
+  localStorage.clear();
+  localStorage.setItem("atsumi.x.feed-preview-ratio.v1", "0.65");
+  try {
+    await render(api, true, false, "likes");
+    const feed = host.querySelector(".x-native-feed");
+    const pane = host.querySelector(".x-resizable-body")!;
+    expect(pane).toHaveAttribute("data-expanded", "false");
+    await click("게시물 카드");
+    expect(pane).toHaveAttribute("data-expanded", "true");
+    expect(vi.mocked(measureNativePlayerGeometry).mock.calls.at(-1)?.[1]).toBeNull();
+    vi.mocked(api.surfaceStatus).mockResolvedValueOnce(surface("likes",{generation:2,preview:true,previewState:"ready"}));
+    await act(async () => changed());
+    expect(pane).toHaveAttribute("data-expanded", "false");
+    expect(host.querySelector('[role=separator]')).toHaveAttribute("aria-valuenow", "65");
+    vi.mocked(api.closePreview).mockResolvedValueOnce(surface("likes",{generation:3}));
+    await click("미리보기 닫기");
+    expect(pane).toHaveAttribute("data-expanded", "true");
+    await click("분할 고정");
+    expect(pane).toHaveAttribute("data-expanded", "false");
+    expect(host.querySelector(".x-native-feed")).toBe(feed);
+    expect(api.surface).toHaveBeenCalledOnce();
+    await render(api,true,true,"likes");
+    expect(host.querySelector(".x-collection-view-controls")).toBeNull();
+  } finally { localStorage.clear(); }
+});
 it("exports the official split as the real application workspace",()=>{expect(ApplicationXWorkspace).toBe(XWorkspace);});
 it("waits for a current native surface before opening an exact native-retained result ID",async()=>{
   const opened=vi.spyOn(supportedNavigation,"openSupportedXTarget").mockResolvedValue(undefined),api=mock(),waiting=deferred<XSurfaceSnapshot>();

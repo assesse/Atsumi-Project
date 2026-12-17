@@ -47,6 +47,8 @@ describe("personal library app navigation", () => {
       await act(async () => { await settle(); });
       await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true })); });
       expect(document.activeElement).toBe(host.querySelector("#personal-library-search input"));
+      expect(host.querySelector('.favorites-heading h1')).toHaveTextContent('내 즐겨찾기');
+      expect([...host.querySelectorAll('.personal-library-controls .workspace-segments button')].map(node => node.textContent)).toEqual(['앨범 1', '페이지 1']);
       expect(host.querySelectorAll("#gallery-search-form")).toHaveLength(1);
       await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('.personal-library-controls button')].find((node) => node.textContent === "페이지 1")!.click(); await settle(); });
       expect(host.querySelectorAll(".saved-card")).toHaveLength(1);

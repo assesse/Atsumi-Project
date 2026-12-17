@@ -1,3 +1,4 @@
+param([switch]$NoWatch)
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot 'development_port.ps1')
 $previousPort = $env:ATSUMI_DEV_PORT
@@ -20,7 +21,9 @@ Write-Output "Development endpoint: http://127.0.0.1:$port (Windows exclusions a
 # rather than passing them through another powershell.exe -File boundary.
 $frontendRunner = Join-Path $PSScriptRoot "run_frontend.ps1"
 try {
-  & $frontendRunner -Action tauri -ExtraArgs @("dev", "--config", $configPath, "--", "--", "/prefetch:2")
+  $argsList = @("dev", "--config", $configPath)
+  if ($NoWatch) { $argsList += "--no-watch" }
+  & $frontendRunner -Action tauri -ExtraArgs ($argsList + @("--", "--", "/prefetch:2"))
   $result = $LASTEXITCODE
 } finally { $env:ATSUMI_DEV_PORT = $previousPort }
 exit $result

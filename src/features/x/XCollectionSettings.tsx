@@ -1,3 +1,4 @@
+import { SettingRange } from "../../components/SettingRange";
 import { useState } from "react";
 import { saveXCollectionCardWidth, useXCollectionCardWidth, X_CARD_WIDTH } from "./collectionPreferences";
 
@@ -8,7 +9,7 @@ export function XCollectionSettings() {
   return <div className="x-collection-settings"><div className="setting-row">
     <label htmlFor={id}><strong>카드 크기</strong></label>
     <div className="range-wrap">
-      <input id={id} type="range" aria-label="카드 크기" min={X_CARD_WIDTH.min} max={X_CARD_WIDTH.max}
+      <SettingRange id={id} aria-label="카드 크기" min={X_CARD_WIDTH.min} max={X_CARD_WIDTH.max}
         step={X_CARD_WIDTH.step} value={width} onChange={event => setFailed(!saveXCollectionCardWidth(Number(event.target.value)))} />
       <output htmlFor={id}>{width}px</output>
     </div>

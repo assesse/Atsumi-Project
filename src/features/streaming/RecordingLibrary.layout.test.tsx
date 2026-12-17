@@ -6,6 +6,7 @@ import { recoveryRevision, saveRetryBatch } from "./recordingRecovery";
 import { groupRecordings } from "./recordingGroups";
 import type { BrowserRecording } from "../../api/officialBrowser";
 import { auditLayouts, layoutBrowser, type LayoutScene } from "../../test/offlineLayoutBrowser";
+import searchCss from "../../components/WorkspaceSearch.css?raw";
 import baseCss from "../../styles.css?raw";
 import css from "./RecordingLibrary.css?raw";
 import channelCss from "./RecordedChannel.css?raw";
@@ -36,7 +37,7 @@ describe.skipIf(!layoutBrowser)('recording broadcast layout in an isolated brows
   it.each([[1280,720],[1920,1080],[960,640],[736,900]])('keeps collapsed boxes aligned and overlay expansion out of grid flow at %ix%i',async(width,height)=>{
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);
     try{
-      const scenes=await frames(),results=await auditLayouts(scenes,baseCss+'\n'+channelCss+'\n'+css,width,height,'recording-collections');
+      const scenes=await frames(),results=await auditLayouts(scenes,baseCss+'\n'+searchCss+'\n'+channelCss+'\n'+css,width,height,'recording-collections');
       expect(results.flatMap(r=>r.issues.map(i=>r.name+': '+i))).toEqual([]);
       const probes=(n:number)=>(results[n]!.geometry as {probes:Record<string,Box>}).probes;
       const baseline=probes(0),groups=Object.entries(baseline).filter(([key])=>key.startsWith('group-'));

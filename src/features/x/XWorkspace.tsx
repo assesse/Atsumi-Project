@@ -71,6 +71,9 @@ export function XOfficialWorkspace({active,runtime,privacyMode,onNotice,api:prov
   const [authError,setAuthError]=useState<string|null>(null);
   const [pending,setPending]=useState(false),[busy,setBusy]=useState<"login"|"switch"|null>(null);
   const [menu,setMenu]=useState(false),[reload,setReload]=useState(0);
+  const [expandCards, setExpandCards] = useState(false);
+  const expanded = (feed === "likes" || feed === "bookmarks") && expandCards &&
+    surface?.feed === feed && !surface.preview && !surface.previews.length;
   const [previewBusy,setPreviewBusy]=useState(false);
   const previewOperation=useRef<symbol|null>(null);
   const handledSupportedLink=useRef<string|null>(null);
@@ -189,13 +192,13 @@ export function XOfficialWorkspace({active,runtime,privacyMode,onNotice,api:prov
     const generation=surface.generation,request=epoch.current;
     lastViewport.current={api,generation};
     let disposed=false;
-    const update=()=>{if(disposed)return;const viewport=measureNativePlayerGeometry(left.current,right.current,{sequence:nextOrder(),visible:active&&!privacyMode&&!local&&!busy&&!pending&&surface.feed===feed,muted:false});
+    const update=()=>{if(disposed)return;const viewport=measureNativePlayerGeometry(left.current,expanded ? null : right.current,{sequence:nextOrder(),visible:active&&!privacyMode&&!local&&!busy&&!pending&&surface.feed===feed,muted:false});
       void api.viewport(generation,viewport).catch(cause=>{if(!disposed&&request===epoch.current)notice.current(xError(cause));});};
     update();const stop=observeNativePlayerGeometry([left.current,right.current],update);
     // Replacing/loading the right pane is only a remeasurement. Concealing both
     // native documents here would pause an unrelated manually playing feed.
     return()=>{disposed=true;stop();};
-  },[api,surface?.generation,surface?.preview,surface?.state,surface?.previewState,active,privacyMode,local,feed,busy,pending]);
+  },[api,surface?.generation,surface?.preview,surface?.state,surface?.previewState,active,privacyMode,local,feed,busy,pending,expanded]);
   useLayoutEffect(()=>()=>{
     const last=lastViewport.current;
     if(last?.api===api)void api.viewport(last.generation,{sequence:nextOrder(),player:null,chat:null,visible:false,muted:true,occlusions:[]}).catch(()=>{});
@@ -268,10 +271,12 @@ export function XOfficialWorkspace({active,runtime,privacyMode,onNotice,api:prov
     {privacyMode?<p className="x-notice">프라이버시 모드</p>:<>
       {message?<p className="x-notice" role="alert">{message}</p>:null}
       {busy&&!local?<p className="x-notice" role="status">{busy==="login"?"공식 X 창에서 로그인해 주세요. 완료되면 자동으로 돌아옵니다.":"계정 전환 중"}</p>:null}
-      {local?<ArchiveSearchContext.Provider value={localSearchContext?searchArchive:null}><XArchiveLibrary runtime={runtime} api={archiveApi} active={active} privacyMode={privacyMode} accounts={account?.accounts??[]} onScopeChange={()=>setArchiveSearchScope(value=>value+1)}/></ArchiveSearchContext.Provider>:<XSplitPane>
+      {!local && (feed === "likes" || feed === "bookmarks") &&
+        <XCollectionControls key={feed} api={api} feed={feed} generation={surface?.generation ?? null}
+          feedPane={left} onExpandChange={setExpandCards} onError={onNotice}
+          enabled={active && !privacyMode && !busy && !pending && surface?.feed === feed && surface.state === "ready"} />}
+      {local?<ArchiveSearchContext.Provider value={localSearchContext?searchArchive:null}><XArchiveLibrary runtime={runtime} api={archiveApi} active={active} privacyMode={privacyMode} accounts={account?.accounts??[]} onScopeChange={()=>setArchiveSearchScope(value=>value+1)}/></ArchiveSearchContext.Provider>:<XSplitPane expanded={expanded}>
         <div className="x-feed-pane">
-          {feed==="likes"||feed==="bookmarks"?<XCollectionControls key={feed} api={api} feed={feed} generation={surface?.generation??null}
-            enabled={active&&!privacyMode&&!busy&&!pending&&surface?.feed===feed&&surface.state==="ready"} onError={onNotice}/>:null}
         <div className="x-native-feed" ref={left} aria-label="X 공식 타임라인" aria-busy={pending||surface?.state==="loading"}>
           {active&&!busy&&(pending||surface?.state==="loading")?<Skeleton label="피드 불러오는 중"/>:null}
         </div></div>

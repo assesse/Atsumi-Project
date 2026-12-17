@@ -1,3 +1,4 @@
+import { LoadMoreButton } from "../../components/ListNavigation";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { isXArchiveChooseRequest, xError, type XArchiveChooseRequest } from "./api";
@@ -232,7 +233,7 @@ export function XArchiveLibrary({runtime,active=true,privacyMode=false,api:provi
         {pending==="list"?<p className="x-archive-empty" role="status">보관 데이터 불러오는 중</p>:null}
         {!pending&&!scopedItems.length&&!error?<p className="x-archive-empty">{tab==="media"?"다운로드한 미디어가 없습니다.":"보관된 항목이 없습니다."}</p>:null}
         {tab==="media"&&!pending&&scopedItems.length>0&&!scopedItems.slice(0,visibleCount).some(item=>captures.get(item.id)?.record?.assets.some(asset=>["image","poster","video","video_hls"].includes(asset.kind)))?<p className="x-archive-empty">불러온 항목에 저장된 미디어가 없습니다.</p>:null}
-        {visibleCount<scopedItems.length?<button className="x-archive-more" type="button" disabled={!!pending} onClick={()=>void loadMore()}>더 보기</button>:null}
+        {visibleCount<scopedItems.length?<LoadMoreButton busy={pending==="hydrate"} disabled={!!pending} onClick={()=>void loadMore()} />:null}
       </div>
     </div>
     <aside className="x-archive-preview" aria-label="로컬 게시물 미리보기">
@@ -263,17 +264,38 @@ function useStableProgressText(text:string,key:string,coalesce:boolean) {
   },[text,key,coalesce,display]);
   return display.key!==key||!coalesce?text:display.text;
 }
+function savePercent(value: XArchiveProgress | null) {
+  if (value?.stage === "complete") return 100;
+  if (value?.stage === "failed" || value?.stage === "cancelled") return 0;
+  return value?.totalBytes ? Math.min(99, 100 * value.downloadedBytes / value.totalBytes) : undefined;
+}
+
+function saveActionLabel(progress: XArchiveProgress | null, cancelling: boolean) {
+  if (progress?.stage === "failed") return "저장 실패";
+  if (progress?.stage === "cancelled") return "취소됨";
+  if (progress?.stage === "complete") return "결과 확인 중";
+  if (cancelling) return "취소 중…";
+  if (progress?.stage === "queued") return "대기 중";
+  if (progress?.stage === "writing") return "검증·보관 중";
+  if (progress?.stage === "downloading") {
+    const percent = savePercent(progress);
+    return percent === undefined ? "다운로드 중" : "다운로드 " + Math.floor(percent) + "%";
+  }
+  return "저장 중…";
+}
+
 function ArchiveSaveProgress({value,cancelling}:{value:XArchiveProgress|null;cancelling:boolean}) {
   const stage=value?.stage??"preparing";
   const terminal=["complete","failed","cancelled"].includes(stage),waitingCancel=cancelling&&!terminal;
   const bytes=`받은 ${((value?.downloadedBytes??0)/1048576).toFixed(1)} MB`;
-  const label=waitingCancel?"취소 결과를 기다리는 중":stage==="queued"?"대기 중":stage==="preparing"?"저장 준비 중":stage==="downloading"?`${value!.processedMedia}/${value!.totalMedia} · ${bytes}`:stage==="writing"?"파일 검증·보관 중":stage==="complete"?(value?.partial?"일부 보관 완료":"저장 완료"):stage==="cancelled"?"저장 취소됨":"저장 실패";
+  const label=waitingCancel?"취소 결과를 기다리는 중":stage==="queued"?"대기 중":stage==="preparing"?"저장 준비 중":stage==="downloading"?`${value!.processedMedia}/${value!.totalMedia} · ${bytes}`:stage==="writing"?"파일 검증·보관 중":stage==="complete"?(value?.partial?"누락 항목 확인 중":"저장 결과 확인 중"):stage==="cancelled"?"저장 취소됨":"저장 실패";
   const display=useStableProgressText(label,`${value?.requestId??"pending"}:${waitingCancel?"cancelling":stage}:${!!value?.partial}`,stage==="downloading"&&!waitingCancel);
-  const percent=stage==="complete"?100:value?.totalBytes&&value.totalBytes>0?Math.min(99,100*value.downloadedBytes/value.totalBytes):stage==="failed"||stage==="cancelled"?0:undefined;
+  const percent=savePercent(value);
   return <div className="x-archive-save-progress"><span role="status">{display}</span><progress aria-label="보관 진행" aria-valuetext={display} max={100} value={percent}/></div>;
 }
 export function XArchiveTools({runtime,pane,generation,contextKey,active=true,privacyMode=false,disabled=false,showLibrary=true,showControls=true,chooseRequest,onChooseDone,api:provided,onNotice}:ToolsProps) {
   const api=useMemo(()=>provided??createXArchiveApi(runtime),[provided,runtime]);
+  const [receipt, setReceipt] = useState<XArchiveRecord | null>(null);
   const [mode,setMode]=useState<"select"|"library"|null>(null),[intent,setIntent]=useState<XArchiveIntent>("archive");
   const [draft,setDraft]=useState<XArchiveDraft|null>(null),[selected,setSelected]=useState<Set<string>>(new Set()),[includeMedia,setIncludeMedia]=useState(true);
   const [items,setItems]=useState<XArchiveSummary[]>([]),[record,setRecord]=useState<XArchiveRecord|null>(null);
@@ -295,7 +317,7 @@ export function XArchiveTools({runtime,pane,generation,contextKey,active=true,pr
   const live=useRef({active,privacyMode,disabled,generation});live.current={active,privacyMode,disabled,generation};
   const notice=useRef(onNotice);notice.current=onNotice;
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;epoch.current++;releaseDraft();releaseChoice();};},[]);
-  useEffect(()=>{releaseDraft();releaseChoice();epoch.current++;flight.current=false;saveRequest.current=null;progressOwner.current=null;setProgress(null);cancelling.current=false;setCancelPending(false);setMode(null);setDraft(null);setRecord(null);setSelected(new Set());setPending(null);setError("");},[api,active,privacyMode,contextKey]);
+  useEffect(()=>{releaseDraft();releaseChoice();epoch.current++;flight.current=false;saveRequest.current=null;progressOwner.current=null;setProgress(null);setReceipt(null);cancelling.current=false;setCancelPending(false);setMode(null);setDraft(null);setRecord(null);setSelected(new Set());setPending(null);setError("");},[api,active,privacyMode,contextKey]);
   const current=(request:number)=>alive.current&&request===epoch.current&&live.current.active&&!live.current.privacyMode;
   useEffect(()=>{
     if(!api.subscribeProgress)return;
@@ -310,26 +332,40 @@ export function XArchiveTools({runtime,pane,generation,contextKey,active=true,pr
   },[api]);
   const start=(operation:NonNullable<typeof pending>)=>{if(flight.current||!live.current.active||live.current.privacyMode)return null;flight.current=true;setPending(operation);setError("");return ++epoch.current;};
   const finish=(request:number)=>{if(current(request)){flight.current=false;setPending(null);}};
-  const inspect=async(nextIntent:XArchiveIntent,choice?:XArchiveChooseRequest)=>{
+  const inspect=async(nextIntent:XArchiveIntent,choice?:XArchiveChooseRequest,retry?:XArchiveRecord)=>{
     if(live.current.disabled||live.current.generation===null)return;
     if(choice&&(!isXArchiveChooseRequest(choice)||choice.pane!==pane||choice.generation!==live.current.generation))return;
     const request=start("inspect");if(request===null){if(choice)releaseChoice(choice.id);return;}
     let opened=false,lease:DraftLease|null=null;
     try{
       const requestedGeneration=live.current.generation;
+      if (retry) {
+        // Release the modal occlusion before the native visible-pane check.
+        // A committed capture cannot be replayed. Read a fresh selection.
+        setMode(null);
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        if (!current(request) || live.current.disabled || live.current.generation !== requestedGeneration) return;
+      }
       const value=await readDeadline(api.inspect(pane,requestedGeneration),late=>releaseDraft({draft:late,api,released:false}));
       lease={draft:value,api,released:false};
       if(!current(request)||live.current.disabled||requestedGeneration!==live.current.generation)return;
       const chosen=choice?value.document.records.find(post=>post.url===`https://x.com${choice.path}`):undefined;
       if(choice&&(value.accountId!==choice.accountId||value.document.sourceUrl!==choice.sourceUrl||!chosen))
         throw new Error("선택한 게시물이나 화면이 변경되었습니다. 다시 시도해 주세요.");
-      releaseDraft();draftLease.current=lease;setDraft(value);setIntent(nextIntent);setIncludeMedia(true);setRecord(null);
+      const missing = new Set(retry?.issues.map(issue => issue.postId));
+      const retryIds = retry?.document.records.filter(post => !missing.size || missing.has(post.id)).map(post => post.id) ?? [];
+      if (retry && (value.accountId !== retry.accountId || value.document.sourceUrl !== retry.document.sourceUrl ||
+        !retryIds.length || retryIds.some(id => !value.document.records.some(post => post.id === id && (nextIntent === "archive" || hasMedia(post)))))) {
+        throw new Error("원래 화면이나 누락된 항목을 찾지 못했습니다. 원본을 열고 다시 선택해 주세요.");
+      }
+      setReceipt(null);
+      releaseDraft();draftLease.current=lease;setDraft(value);setIntent(nextIntent);setIncludeMedia(retry?.mediaRequested ?? true);setRecord(null);
       const root=statusId(value.document.sourceUrl),first=chosen??value.document.records.find(post=>post.id===root&&(nextIntent==="archive"||hasMedia(post)))??value.document.records.find(post=>nextIntent==="archive"||hasMedia(post));
       const provenRoot=first&&first.id===root&&first.presentation?.relation==="root"&&first.presentation.conversationId===root;
-      setSelected(new Set(first?[first.id,...(nextIntent==="archive"&&provenRoot?value.document.records.filter(post=>post.id!==first.id&&post.presentation?.relation==="reply"&&post.presentation.conversationId===first.id).map(post=>post.id):[])]:[]));
+      setSelected(new Set(retry ? retryIds : first?[first.id,...(nextIntent==="archive"&&provenRoot?value.document.records.filter(post=>post.id!==first.id&&post.presentation?.relation==="reply"&&post.presentation.conversationId===first.id).map(post=>post.id):[])]:[]));
       // Do not conceal the native pane until its frozen DOM read is complete.
       opened=true;setMode("select");
-    }catch(cause){if(current(request)){setError(xError(cause));notice.current?.(xError(cause));}}
+    }catch(cause){if(current(request)){if(retry)setMode("library");setError(xError(cause));notice.current?.(xError(cause));}}
     finally{if(!opened)releaseDraft(lease);finish(request);if(choice&&!opened)releaseChoice(choice.id);}
   };
   useEffect(()=>{
@@ -347,7 +383,7 @@ export function XArchiveTools({runtime,pane,generation,contextKey,active=true,pr
     void inspect("archive",chooseRequest);
   },[chooseRequest,active,privacyMode,disabled,generation,pane,contextKey]);
   const loadList=async()=>{
-    const request=start("list");if(request===null)return;setMode("library");setRecord(null);
+    const request=start("list");if(request===null)return;setReceipt(null);setMode("library");setRecord(null);
     try{const value=await readDeadline(api.list());if(current(request))setItems(value);}
     catch(cause){if(current(request))setError(xError(cause));}
     finally{finish(request);}
@@ -370,7 +406,7 @@ export function XArchiveTools({runtime,pane,generation,contextKey,active=true,pr
       const value=await api.save({requestId,captureId:draft.captureId,selectedIds,intent,includeMedia:intent==="media"||includeMedia||draft.document.records.some(post=>post.photoOnly&&selected.has(post.id))});
       if(value.captureId!==draft.captureId||value.accountId!==draft.accountId||value.document.sourceUrl!==draft.document.sourceUrl||value.document.records.length!==selectedIds.length||value.document.records.some(post=>!selectedIds.includes(post.id)))throw new Error("저장 결과가 선택한 보관 내용과 일치하지 않습니다. 보관함을 확인해 주세요.");
       releaseDraft(lease);
-      if(current(request)){setDraft(null);setRecord(value);setMode("library");notice.current?.(value.selectedContentComplete?(value.document.records.every(post=>post.photoOnly)?"선택한 사진을 보관했습니다. 본문·댓글은 포함하지 않습니다.":"선택한 내용을 보관했습니다."):"일부 내용만 보관됐습니다. 누락 항목을 확인해 주세요.");}
+      if(current(request)){setDraft(null);setRecord(value);setReceipt(value);setMode("library");notice.current?.(value.selectedContentComplete?(value.document.records.every(post=>post.photoOnly)?"선택한 사진을 보관했습니다. 본문·댓글은 포함하지 않습니다.":"선택한 내용을 보관했습니다."):"일부 내용만 보관됐습니다. 누락 항목을 확인해 주세요.");}
     }catch(cause){if(current(request))setError(xError(cause));}
     finally{if(progressOwner.current?.epoch===request)progressOwner.current=null;if(current(request)){saveRequest.current=null;cancelling.current=false;setCancelPending(false);}finish(request);}
   };
@@ -389,7 +425,7 @@ export function XArchiveTools({runtime,pane,generation,contextKey,active=true,pr
     catch(cause){if(current(request))setError(xError(cause));}
     finally{finish(request);}
   };
-  const close=()=>{if(pending==="save")return;epoch.current++;flight.current=false;releaseDraft();setMode(null);setDraft(null);setRecord(null);setPending(null);setError("");releaseChoice();};
+  const close=()=>{if(pending==="save")return;epoch.current++;flight.current=false;releaseDraft();setMode(null);setReceipt(null);setDraft(null);setRecord(null);setPending(null);setError("");releaseChoice();};
   if(!active||privacyMode)return null;
   const root=draft?statusId(draft.document.sourceUrl):undefined;
   const selectedPhotoOnly=!!draft?.document.records.some(post=>post.photoOnly&&selected.has(post.id));
@@ -412,9 +448,22 @@ export function XArchiveTools({runtime,pane,generation,contextKey,active=true,pr
             <span><strong>{post.photoOnly?"현재 사진":`${post.id===root?"본문 · ":""}${authorLabel(post.author)}`}</strong>{!post.photoOnly?<time>{date(post.timestamp)}</time>:null}<span className="x-archive-choice-body">{post.photoOnly?"현재 사진만 보관 · 본문·댓글 미포함":post.body||"미디어 게시물"}</span>{post.truncated?<small>접힌 본문 · 현재 보이는 내용만</small>:null}{!selectable?<small>다운로드할 이미지·영상 없음</small>:null}</span>
           </label>;
         })}</div>
-        <footer>{intent==="archive"?<label className="x-archive-include"><input type="checkbox" checked={includeMedia||selectedPhotoOnly} disabled={pending==="save"||selectedPhotoOnly} onChange={event=>setIncludeMedia(event.currentTarget.checked)}/>미디어 포함</label>:null}<span>{selected.size}개 선택</span><button type="button" disabled={!selected.size||!!pending} onClick={()=>void save()}>{pending==="save"?"저장 중…":intent==="media"?"다운로드":"보관"}</button></footer>
+        <footer>{intent==="archive"?<label className="x-archive-include"><input type="checkbox" checked={includeMedia||selectedPhotoOnly} disabled={pending==="save"||selectedPhotoOnly} onChange={event=>setIncludeMedia(event.currentTarget.checked)}/>미디어 포함</label>:null}<span>{selected.size}개 선택</span><button type="button" className="archive-save-action" disabled={!selected.size||!!pending} onClick={()=>void save()}
+          aria-busy={pending==="save"} data-stage={pending==="save" ? progress?.stage ?? "preparing" : undefined}>
+          {pending==="save" && <i aria-hidden="true" style={{ width: (savePercent(progress) ?? 0) + "%" }} />}
+          <span>{pending==="save" ? saveActionLabel(progress,cancelPending) : intent==="media" ? "다운로드" : "보관"}</span>
+        </button></footer>
         {pending==="save"?<div className="x-archive-saving"><ArchiveSaveProgress value={progress} cancelling={cancelPending}/><button type="button" disabled={cancelPending} onClick={()=>void cancel()}>저장 취소</button></div>:null}
       </>:null}
+      {mode === "library" && receipt && receipt === record &&
+        <div className="archive-receipt" data-partial={!receipt.selectedContentComplete}>
+          <span role="status">{receipt.selectedContentComplete ? <>
+            <svg className="ink-receipt-check" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>
+            보관 완료 · {receipt.document.records.length}개 항목
+          </> : <>일부만 보관됨{receipt.issues.length > 0 && " · 누락 " + receipt.issues.length + "건"}</>}</span>
+          {!receipt.selectedContentComplete && <button type="button" disabled={!!pending || disabled || generation === null}
+            title="현재 원본에서 다시 읽어 보관할 항목을 확인합니다" onClick={() => void inspect(receipt.intent, undefined, receipt)}>다시 선택</button>}
+        </div>}
       {mode==="library"?<ArchiveLibraryContent record={record} items={items} pending={!!pending} error={error} api={api} onList={()=>void loadList()} onRead={id=>void read(id)} onFolder={()=>void openFolder()}/>:null}
     </ArchiveDialog>:null}
   </>;

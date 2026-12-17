@@ -1,0 +1,23 @@
+.app-toast-stack {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 201;
+  max-width: calc(100vw - 44px);
+  pointer-events: none;
+}
+.app-toast-stack, .app-toast-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+.app-toast-actions:empty { display: none; }
+.app-toast-stack :is(.toast, .hitomi-pending-toast) {
+  position: static;
+  max-width: min(420px, calc(100vw - 44px));
+}
+.app-toast-stack .reading-notice { pointer-events: auto; }
+@media (min-width: 850px) {
+  body:has(.activity-panel) .app-toast-stack:has(.reading-notice) { right: 442px; }
+}

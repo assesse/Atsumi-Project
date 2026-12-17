@@ -7,7 +7,7 @@ type GalleryDisplayModeControlProps = {
 
 export function GalleryDisplayModeControl({ value, onChange }: GalleryDisplayModeControlProps) {
   return (
-    <div className="segmented gallery-display-mode-control" role="group" aria-label="앨범 카드 표시 방식">
+    <div className="segmented gallery-display-mode-control ink-switch" role="group" aria-label="앨범 카드 표시 방식">
       <button
         type="button"
         aria-pressed={value === "detail"}

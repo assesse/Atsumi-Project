@@ -815,7 +815,13 @@ export type DownloadOverlapDisplayMatchRequest = { reviewId: string; expectedRev
 export type DownloadOverlapDisplayMatches = { reviewId: string; revision: number; candidateId: string; incomingFingerprint: string; existingFingerprint: string; additionalPairs: DownloadOverlapPagePair[] };
 
 export type DownloadOverlapCandidate = {
+  aiFinding?: import("../downloadOverlap/ai").AiFinding;
   trustedMatch?: boolean;
+  personalScene?: boolean;
+  editionChoice?: {
+    incoming: boolean; reason: "uncensored" | "page_count" | "readability" | "latest";
+    matchedBodyPages: number; existingExtras: number; incomingExtras: number;
+  };
   aiPairs?: [existingPage: number, incomingPage: number][];
   candidateId: string;
   existing: DownloadOverlapGalleryRef;

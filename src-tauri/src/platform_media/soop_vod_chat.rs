@@ -1,5 +1,5 @@
 //! Public SOOP replay chat, bound to the same VOD and its ordered media files.
-//! Official ChatCore requests hourly ChatLoadSplit parts with startTime seconds.
+//! SOOP supplies the ChatLoadSplit interval in seconds in the VOD metadata.
 use super::{chat_assets, chat_parts::{Stream, Writer}, chat_status::{self, Reason}, MediaJob};
 use quick_xml::{events::Event, Reader};
 use reqwest::{blocking::{Client, Response}, redirect::Policy, Url};
@@ -8,9 +8,18 @@ use std::{collections::HashSet, io::Read, path::Path, sync::atomic::{AtomicBool,
 
 const ERROR: &str = "SOOP 다시보기 채팅을 모두 받지 못했습니다. 영상과 받은 채팅은 보존합니다.";
 const BODY: usize = 8 * 1024 * 1024;
-const MAX_REQUESTS: usize = 96;
+const MAX_PARTS: usize = 32;
+const MAX_DURATION_MS: u64 = 86_400_000;
+const LEGACY_PAGE_SECONDS: usize = 3600;
+// A full day of five-minute pages, with a separately rounded last page per file.
+const MAX_REQUESTS: usize = (MAX_DURATION_MS / 300_000) as usize + MAX_PARTS - 1;
 const MAX_EVENTS: usize = 100_000;
-struct Part { url: Url, duration_ms: u64, offset_ms: u64 }
+struct Part { url: Url, duration_ms: u64, offset_ms: u64, page_seconds: usize }
+impl Part {
+    fn page_starts(&self) -> impl Iterator<Item = u64> {
+        (0..self.duration_ms.div_ceil(1000)).step_by(self.page_seconds)
+    }
+}
 fn positive(value: &Value) -> Option<u64> { value.as_u64().or_else(|| value.as_str()?.parse().ok()).filter(|v| *v > 0) }
 fn url(raw: &str, key: &str) -> Result<Url, String> {
     let url = Url::parse(raw).map_err(|_| ERROR)?;
@@ -26,17 +35,21 @@ fn parts(value: &Value, id: &str) -> Result<Vec<Part>, String> {
     let data = &value["data"];
     if value["result"].as_i64() != Some(1) || positive(&data["title_no"]).map(|v| v.to_string()).as_deref() != Some(id)
         || data["show_chat"].as_str() != Some("Y") { return Err(ERROR.into()); }
-    let files = data["files"].as_array().filter(|v| !v.is_empty() && v.len() <= 32).ok_or(ERROR)?;
+    let page_seconds = match data.get("chat_duration") {
+        None | Some(Value::Null) => LEGACY_PAGE_SECONDS,
+        Some(value) => positive(value).filter(|&n| n <= MAX_DURATION_MS / 1000).ok_or(ERROR)? as usize,
+    };
+    let files = data["files"].as_array().filter(|v| !v.is_empty() && v.len() <= MAX_PARTS).ok_or(ERROR)?;
     let mut offset = 0u64;
     let mut keys = HashSet::new();
     let mut result = Vec::new();
     for file in files {
-        let duration = positive(&file["duration"]).filter(|v| *v <= 86_400_000).ok_or(ERROR)?;
+        let duration = positive(&file["duration"]).filter(|v| *v <= MAX_DURATION_MS).ok_or(ERROR)?;
         let key = file["file_info_key"].as_str().ok_or(ERROR)?;
         if !keys.insert(key) { return Err(ERROR.into()); }
         let url = url(file["chat"].as_str().ok_or(ERROR)?, key)?;
-        result.push(Part { url, duration_ms: duration, offset_ms: offset });
-        offset = offset.checked_add(duration).filter(|n| *n <= 86_400_000).ok_or(ERROR)?;
+        result.push(Part { url, duration_ms: duration, offset_ms: offset, page_seconds });
+        offset = offset.checked_add(duration).filter(|n| *n <= MAX_DURATION_MS).ok_or(ERROR)?;
     }
     if positive(&data["total_file_duration"]).is_none_or(|total| total.abs_diff(offset) > 1000) { return Err(ERROR.into()); }
     Ok(result)
@@ -65,6 +78,40 @@ fn text_append(fields: &mut Map<String, Value>, stack: &[String], text: &str) ->
     let previous = entry.as_str().ok_or(ERROR)?;
     if previous.len() + text.len() > 16_384 { return Err(ERROR.into()); }
     let mut value = previous.to_owned(); value.push_str(text); fields.insert(key.into(), json!(value)); Ok(())
+}
+fn replay_event(tag: &str, fields: &Map<String, Value>, part: &Part, start: u64, highlight: f64) -> Result<(Option<Value>, bool), String> {
+    if !matches!(tag, "chat" | "balloon" | "adballoon") {
+        return Ok((None, !matches!(tag, "version" | "highlight_start")));
+    }
+    let field = |key: &str| fields.get(key).and_then(Value::as_str).unwrap_or("");
+    let Some(raw_time) = field("t").parse::<f64>().ok().filter(|v| v.is_finite()) else {
+        return if tag == "chat" { Err(ERROR.into()) } else { Ok((None, true)) };
+    };
+    let seconds = raw_time - highlight;
+    if seconds < start as f64 || seconds >= (start + part.page_seconds as u64) as f64 {
+        return Err(ERROR.into());
+    }
+    // SOOP can keep writing the last chat page past this file's media edit.
+    // Retain its original XML without displaying it on top of the next file.
+    if seconds * 1000.0 >= part.duration_ms as f64 { return Ok((None, false)); }
+    let offset = ((seconds * 1000.0).round() as u64).min(part.duration_ms - 1);
+    let mut event = json!({"format":"atsumi-chat-v1","receivedAtMs":0,"sourceTimestampMs":null,
+        "videoOffsetMs":part.offset_ms+offset,"kind":"chat","author":field("n"),"text":field("m"),
+        "parts":[],"amount":null,"badges":[],"color":null});
+    if tag != "chat" {
+        let Some(count) = field("c").parse::<u32>().ok().filter(|v| *v > 0) else { return Ok((None, true)); };
+        event["kind"] = json!("donation");
+        if tag == "adballoon" {
+            event["amount"] = json!(format!("애드벌룬 {count}개"));
+        } else {
+            event["amount"] = json!(format!("별풍선 {count}개"));
+            if matches!(field("def"), "" | "0" | "1") {
+                event["soopGift"] = json!({"kind":"balloon","count":count,"relay":false,
+                    "isDefault":field("def") == "1" || field("fn").is_empty()});
+            } else { return Ok((Some(event), true)); }
+        }
+    }
+    Ok((Some(event), false))
 }
 /// Streaming XML tokenizer; no DTD, entity expansion, arbitrary URLs or HTML rendering.
 fn parse(bytes: &[u8], part: &Part, start: u64, mut sink: impl FnMut(Value, Option<Value>) -> Result<(), String>) -> Result<(usize, bool), String> {
@@ -97,21 +144,12 @@ fn parse(bytes: &[u8], part: &Part, start: u64, mut sink: impl FnMut(Value, Opti
                 if tag == "version" {
                     if version || !fields.get("value").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty() && s.len() <= 64) { return Err(ERROR.into()); }
                     version = true;
-                } else if tag != "chat" && tag != "highlight_start" { unsupported = true; }
+                }
                 if tag == "highlight_start" {
                     highlight = fields.get("value").and_then(Value::as_str).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0 && *v < 86_400.0).ok_or(ERROR)?;
                 }
-                let normalized = if tag == "chat" {
-                    let seconds = fields.get("t").and_then(Value::as_str).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).ok_or(ERROR)? - highlight;
-                    if seconds < 0.0 || seconds * 1000.0 > part.duration_ms as f64 + 1000.0 { return Err(ERROR.into()); }
-                    // A repeated/ignored startTime page is not proof of the
-                    // requested interval. Do not silently drop it as "empty".
-                    if seconds < start as f64 || seconds >= (start + 3600) as f64 { return Err(ERROR.into()); }
-                    let offset = (seconds * 1000.0).round() as u64;
-                        Some(json!({"format":"atsumi-chat-v1","receivedAtMs":0,"sourceTimestampMs":null,"videoOffsetMs":part.offset_ms+offset,
-                            "kind":"chat","author":fields.get("n").and_then(Value::as_str).unwrap_or(""),
-                            "text":fields.get("m").and_then(Value::as_str).unwrap_or(""),"parts":[],"amount":null,"badges":[],"color":null}))
-                } else { None };
+                let (normalized, partial) = replay_event(tag, &fields, part, start, highlight)?;
+                unsupported |= partial;
                 // Preserve exact XML, including nested and duplicate fields;
                 // the normalized display map is not the archival source.
                 let raw = std::str::from_utf8(bytes.get(raw_start..reader.buffer_position() as usize).ok_or(ERROR)?).map_err(|_| ERROR)?;
@@ -132,7 +170,7 @@ fn acquire(job: &MediaJob, metadata: &Value, cancel: &AtomicBool, writer: &mut W
     if job.reference.external_id.is_empty() || job.reference.external_id.len() > 20 || !job.reference.external_id.bytes().all(|b| b.is_ascii_digit()) { return Err(ERROR.into()); }
     let parts = parts(metadata, &job.reference.external_id)?;
     let client = client("videoimg.sooplive.com")?; let began = Instant::now(); let mut requests = 0usize; let mut unsupported = false;
-    for part in parts { for start in (0..part.duration_ms.div_ceil(1000)).step_by(3600) {
+    for part in parts { for start in part.page_starts() {
         if cancel.load(Ordering::Acquire) { return Err("cancelled".into()); }
         requests += 1; if requests > MAX_REQUESTS || began.elapsed() > Duration::from_secs(1800) { return Err(ERROR.into()); }
         let mut url = part.url.clone(); url.query_pairs_mut().append_pair("startTime", &start.to_string());
@@ -162,7 +200,7 @@ pub(super) fn download_with_metadata(job: &MediaJob, directory: &Path, cancel: &
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn part() -> Part { Part { url: url("https://videoimg.sooplive.com/php/ChatLoadSplit.php?rowKey=fixture_c", "fixture").unwrap(), duration_ms:9500, offset_ms:10000 } }
+    fn part() -> Part { Part { url: url("https://videoimg.sooplive.com/php/ChatLoadSplit.php?rowKey=fixture_c", "fixture").unwrap(), duration_ms:9500, offset_ms:10000, page_seconds:LEGACY_PAGE_SECONDS } }
     #[test]
     fn exact_public_part_urls_only() {
         for bad in ["http://videoimg.sooplive.com/php/ChatLoadSplit.php?rowKey=fixture_c", "https://videoimg.sooplive.com.evil.invalid/php/ChatLoadSplit.php?rowKey=fixture_c", "https://videoimg.sooplive.com/php/ChatLoadSplit.php?rowKey=other_c", "https://videoimg.sooplive.com/php/ChatLoadSplit.php?rowKey=fixture_c&startTime=0"] { assert!(url(bad,"fixture").is_err()); }
@@ -177,6 +215,23 @@ mod tests {
     fn malformed_and_external_entities_do_not_claim_empty_success() {
         for bytes in [b"<root><chat>".as_slice(), b"<!DOCTYPE root [<!ENTITY e SYSTEM 'file:///secret'>]><root>&e;</root>", b"<html></html>", b"<root><chat><t>NaN</t></chat></root>"] {assert!(parse(bytes,&part(),0,|_,_|Ok(())).is_err());}
         assert!(parse(b"<root><version>2</version></root>",&part(),0,|_,_|Ok(())).is_ok());
+    }
+    #[test]
+    fn chat_past_the_video_edit_keeps_source_and_following_parts_reachable() {
+        let xml = b"<root><version>2</version><chat><t>9.4999</t><m>last</m></chat><chat><t>12.97</t><m>past edit</m></chat></root>";
+        let mut raw_count = 0;
+        let mut rows = Vec::new();
+        let (_, partial) = parse(xml, &part(), 0, |_, row| { raw_count += 1; rows.extend(row); Ok(()) }).unwrap();
+        assert!(!partial);
+        assert_eq!(raw_count, 3);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["videoOffsetMs"], 19_499);
+        let gifts = b"<root><version>2</version><balloon><n>A</n><c>33</c><def>1</def><t>1</t></balloon><adballoon><n>B</n><c>29</c><m>gift</m><t>2</t></adballoon></root>";
+        let (_, partial) = parse(gifts, &part(), 0, |_, row| { rows.extend(row); Ok(()) }).unwrap();
+        assert!(!partial);
+        assert_eq!(rows[1]["soopGift"]["count"], 33);
+        assert_eq!(rows[1]["videoOffsetMs"], 11_000);
+        assert_eq!(rows[2]["amount"], "애드벌룬 29개");
     }
     #[test]
     fn metadata_parts_are_exact_ordered_and_not_arbitrary_targets() {
@@ -207,5 +262,93 @@ mod tests {
         let bytes=b"<root><version>2</version><chat><t>3599.9999</t><n>A</n><m>fixture</m></chat></root>";
         let mut rows=Vec::new(); parse(bytes,&part,0,|_,row|{if let Some(row)=row{rows.push(row)} Ok(())}).unwrap();
         assert_eq!(rows.len(),1); assert!(parse(bytes,&part,3600,|_,_|Ok(())).is_err());
+    }
+    #[test]
+    fn declared_page_size_covers_every_part_and_keeps_boundaries_separate() {
+        let file = |key: &str, ms: u64| json!({"file_info_key":key, "duration":ms,
+            "chat":format!("https://videoimg.sooplive.com/php/ChatLoadSplit.php?rowKey={key}_c")});
+        let mut meta = json!({"result":1,"data":{"title_no":123,"show_chat":"Y","chat_duration":"300",
+            "total_file_duration":1_200_001,"files":[file("one",600_000),file("two",600_001)]}});
+        let parsed = parts(&meta, "123").unwrap();
+        assert_eq!(parsed[0].page_starts().collect::<Vec<_>>(), [0, 300]);
+        assert_eq!(parsed[1].page_starts().collect::<Vec<_>>(), [0, 300, 600]);
+        let message = b"<root><version>2</version><chat><t>300</t><n>a</n><m>b</m></chat></root>";
+        assert!(parse(message, &parsed[1], 0, |_,_| Ok(())).is_err());
+        let mut times = Vec::new();
+        parse(message, &parsed[1], 300, |_,row| {
+            if let Some(row) = row { times.push(row["videoOffsetMs"].as_u64().unwrap()); }
+            Ok(())
+        }).unwrap();
+        assert_eq!(times, [900_000]);
+        meta["data"]["chat_duration"] = json!(0);
+        assert!(parts(&meta, "123").is_err());
+        meta["data"].as_object_mut().unwrap().remove("chat_duration");
+        assert_eq!(parts(&meta,"123").unwrap()[0].page_seconds, LEGACY_PAGE_SECONDS);
+        let full_day = Part { duration_ms:MAX_DURATION_MS, page_seconds:300, ..part() };
+        assert_eq!(full_day.page_starts().count(), 288);
+        assert!(full_day.page_starts().count() + MAX_PARTS - 1 <= MAX_REQUESTS);
+    }
+
+    #[test]
+    #[ignore = "reads the selected public SOOP replay over the network"]
+    fn actual_selected_vod_chat_page_coverage() {
+        use super::super::{chat_parts, replay_chat, soop_vod, MediaRef};
+        use std::io::{BufRead, BufReader};
+
+        assert_eq!(std::env::var("ATSUMI_SOOP_VOD_CHAT_PAGE_QA").as_deref(), Ok("selected-public-chat"));
+        let cancel = AtomicBool::new(false);
+        let id = "214252909";
+        let metadata = soop_vod::fetch(id, &cancel).unwrap();
+        let data = &metadata["data"];
+        assert_eq!(positive(&data["broad_no"]), Some(299021247));
+        assert_eq!(data["is_public"], 1);
+        assert_eq!(data["is_paid"], false);
+        assert_eq!(data["is_ppv"], false);
+        let expected = parts(&metadata, id).unwrap().iter().map(|part| part.page_starts().count()).sum::<usize>();
+        assert_eq!(expected, 99);
+
+        let dir = tempfile::tempdir().unwrap();
+        let job = MediaJob {
+            broadcast_id: None, job_id: uuid::Uuid::new_v4().to_string(), request_id: uuid::Uuid::new_v4().to_string(),
+            reference: MediaRef { provider: "soop".into(), kind: "video".into(), external_id: id.into() },
+            revision: 1, state: "finalizing".into(), title: String::new(), channel_name: String::new(),
+            created_at: 0, started_at_ms: None, received_bytes: 0, total_bytes: None, error: None,
+            library: None, download_root: dir.path().into(),
+        };
+        download_with_metadata(&job, dir.path(), &cancel, &metadata).unwrap();
+        let catalog = chat_parts::load_catalog(dir.path()).unwrap();
+        chat_parts::verify_catalog(dir.path(), &catalog, &cancel).unwrap();
+        let sealed = chat_parts::replay_source(dir.path(), "soop", &job.job_id).unwrap().unwrap();
+        let mut pages = 0;
+        let mut ordinary = 0;
+        let mut other_events = 0;
+        for index in 0..sealed.source.len() {
+            let part = chat_parts::open_replay_source_part(&sealed, index).unwrap();
+            for line in BufReader::new(part.file).lines() {
+                let row: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                match row["tag"].as_str().unwrap() {
+                    "version" => pages += 1,
+                    "chat" => ordinary += 1,
+                    "highlight_start" => (),
+                    _ => other_events += 1,
+                }
+            }
+        }
+        eprintln!("sealed pages={pages}/{expected} ordinary={ordinary} other_events={other_events} complete={}", sealed.complete);
+        assert_eq!(pages, expected);
+        // The official XML page at second 10,500 in the second media file
+        // contains these two independently matched messages from the live trial.
+        let times = [28_758_034, 28_772_400];
+        let began = Instant::now();
+        let page = loop {
+            let page = replay_chat::read_page_for_job(dir.path(), "soop", &job.job_id, times[1], None, 100).unwrap();
+            if page.preparation.is_none() { break page; }
+            assert!(began.elapsed() < Duration::from_secs(120), "replay index did not finish");
+        };
+        for position in times {
+            assert_eq!(page.items.iter().filter(|item| item.time_ms == Some(position)).count(), 1);
+        }
+        eprintln!("replay positions={times:?} total={} playback_state={}", page.total, page.state);
+        replay_chat::release_directory(dir.path());
     }
 }

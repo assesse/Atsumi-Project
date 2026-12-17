@@ -228,6 +228,33 @@ describe('YouTube app discovery', () => {
     await click(button('전체 탐색'));expect(container.querySelector<HTMLInputElement>('input')?.value).toBe('preserved');
     expect(container.querySelectorAll('.youtube-card')).toHaveLength(2);expect(api.search).toHaveBeenCalledTimes(1);
   });
+  it('filters saved titles and authors locally with separate video and channel drafts', async () => {
+    saveYouTubeFavorites(localStorage, [{ ...video, savedAt: 3 }, { ...second, savedAt: 2 }, { ...channel, savedAt: 1 }]);
+    await render();
+    await click(button('즐겨찾기'));
+    const field = () => container.querySelector<HTMLInputElement>('[aria-label="YouTube 즐겨찾기 검색"]')!;
+    const type = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(), value);
+      field().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const cards = () => container.querySelectorAll('.youtube-card');
+    await type(' gOOgle ');
+    expect(cards()).toHaveLength(1);
+    expect(cards()[0]).toHaveTextContent('공개 영상');
+    await type('두 번째');
+    expect(cards()).toHaveLength(1);
+    expect(cards()[0]).toHaveTextContent('두 번째 영상');
+    await click(button('채널'));
+    expect(field().value).toBe('');
+    expect(cards()).toHaveLength(1);
+    await type('no-match');
+    expect(cards()).toHaveLength(0);
+    await click(button('영상'));
+    expect(field().value).toBe('두 번째');
+    await type('');
+    expect(cards()).toHaveLength(2);
+    expect(api.search).not.toHaveBeenCalled();
+  });
   it('sizes previews independently from mounted live players and requests actual channel portraits',async()=>{
     const discovered={...channel,id:'channel/UCLA_DiR1FfKNvjuUpBHmylQ',url:'https://www.youtube.com/channel/UCLA_DiR1FfKNvjuUpBHmylQ'};
     vi.mocked(api.search!).mockResolvedValue({items:[{...video,isLive:true},discovered]});

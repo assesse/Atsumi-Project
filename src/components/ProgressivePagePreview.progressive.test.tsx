@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendClient } from "../api/backend";
@@ -193,6 +193,36 @@ describe("progressive page presentation", () => {
     const calls = dimension.mock.calls.length;
     await act(async () => thumbnail.resolve({ kind: "image", url: "https://preview.test/late.webp", width: 200, height: 300 }));
     expect(dimension).toHaveBeenCalledTimes(calls);
+  });
+
+  it("moves a decoded neighbor straight into view and releases it when the reader closes", async () => {
+    const f = fixture();
+    const warmed: HTMLImageElement[] = [];
+    vi.stubGlobal("Image", class {
+      constructor() {
+        const node = document.createElement("img");
+        node.decode = async () => { warmed.push(node); };
+        return node;
+      }
+    });
+    const show = (page: number) => f.root.render(
+      <StrictMode><OriginalPageWindow gallery={remoteGallery} pages={[page]} count={31} backend={f.backend}>
+        <ProgressivePagePreview key={page} gallery={remoteGallery} page={page} client={f.client} backend={f.backend} />
+      </OriginalPageWindow></StrictMode>);
+    try {
+      await act(async () => show(11));
+      expect(f.pending.map(p => p.request.sourcePage)).toEqual([11,12]);
+      const next = f.pending[1]!;
+      await act(async () => next.resolve({ ok:true, data:{...next.request, width:720, height:1080,
+        mediaUrl:"http://fixture/page12", contentType:"image/png"} }));
+      expect(warmed).toHaveLength(1);
+      await act(async () => show(12));
+      expect(f.host.querySelector(".page-preview-original.is-ready")).toBe(warmed[0]);
+      expect(f.host.querySelector(".page-preview-media")).toHaveAttribute("data-original-state", "displayed");
+      expect(f.pending.filter(p => p.request.sourcePage === 12)).toHaveLength(1);
+      await act(async () => f.root.render(null));
+      expect(warmed[0]).not.toHaveAttribute("src");
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("shows both cached pages in the real original-window path while preserving two concurrent original reads", async () => {

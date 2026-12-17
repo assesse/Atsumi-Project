@@ -21,7 +21,18 @@ export function saveDetailPosition(id: number, value: Partial<DetailPosition>): 
   try { sessionStorage.setItem(key, JSON.stringify(Array.from(positions).slice(-limit))); } catch { /* Session storage may be unavailable. */ }
 }
 
-/** Exactly two neighbours on each side; the displayed spread is never duplicated. */
-export function adjacentPreviewPages(first: number, last: number, total: number): number[] {
-  return [first - 2, first - 1, last + 1, last + 2].filter((page) => page >= 1 && page <= total);
+/** The displayed page(s) always have separate, critical subscriptions. */
+export function adjacentPreviewPages(
+  first: number, last: number, total: number, radius = 12, backwards = false,
+): number[] {
+  if (first < 1 || last < first || last > total) return [];
+  const pages: number[] = [];
+  for (let distance = 1; distance <= radius; distance++) {
+    const before = first - distance;
+    const after = last + distance;
+    if (backwards && before > 0) pages.push(before);
+    if (after <= total) pages.push(after);
+    if (!backwards && before > 0) pages.push(before);
+  }
+  return pages;
 }

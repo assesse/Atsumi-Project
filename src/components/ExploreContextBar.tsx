@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { FluentIcon } from "./FluentIcon";
 import { MovingTabs } from "./WindowMotion";
 
@@ -24,12 +24,39 @@ export function ExploreContextBar({
   onClose,
 }: ExploreContextBarProps) {
   const tabList = useRef<HTMLDivElement>(null);
+  const present = tabs.some(tab => tab.id === activeId);
+  useLayoutEffect(() => {
+    const strip = tabList.current;
+    const active = strip?.querySelector<HTMLElement>(".window-motion:not([inert]) > .explore-context-tab-shell.is-active");
+    if (!strip || !active) return;
+    const reveal = () => {
+      // The positioned strip is the offset parent. Use the full tab width,
+      // including close, independent of the entrance animation's transform.
+      const left = active.offsetLeft;
+      const right = left + active.offsetWidth;
+      if (left < strip.scrollLeft) strip.scrollLeft = left;
+      else if (right > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = right - strip.clientWidth;
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    observer.observe(active);
+    return () => observer.disconnect();
+  }, [activeId, present]);
   useEffect(() => {
-    [...(tabList.current?.querySelectorAll<HTMLElement>('[aria-selected="true"]') ?? [])]
-      .find((tab) => !tab.closest("[inert]"))?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [activeId]);
-  const activeIndex = tabs.findIndex((tab) => tab.id === activeId);
-  if (activeIndex < 0) return null;
+    const strip = tabList.current;
+    if (!strip) return;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.shiftKey || event.deltaX || !event.deltaY || strip.scrollWidth <= strip.clientWidth) return;
+      const before = strip.scrollLeft;
+      strip.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? strip.clientWidth : 1);
+      if (strip.scrollLeft !== before) event.preventDefault();
+    };
+    strip.addEventListener("wheel", onWheel, { passive: false });
+    return () => strip.removeEventListener("wheel", onWheel);
+  }, [present]);
+  if (!present) return null;
 
   return (
     <section className="explore-context-bar" aria-label="열린 탐색">

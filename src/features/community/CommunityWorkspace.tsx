@@ -1,3 +1,4 @@
+import { LoadMoreButton } from "../../components/ListNavigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ContentSource, WorkspaceViewId } from "../../app/workspaceRegistry";
 import { workspaceRegistry } from "../../app/workspaceRegistry";
@@ -62,7 +63,7 @@ function CommunityFeed({ source, order, expanded, hidden, revision, api, privacy
     <div className={gridClass}>{page.items.filter(review => review.source === source).slice(0, expanded ? undefined : 6).map(review =>
       <ReviewCard key={review.id} review={review} privacyMode={privacyMode} onReport={async reason => { await api.report(review.id, reason); setNotice("신고가 접수되었습니다. 운영자가 확인합니다."); }} />
     )}</div>
-    {expanded && page.nextCursor ? <button type="button" className="text-button community-more" disabled={loading} onClick={() => { if (!pending.current) void load(page.nextCursor); }}>{loading ? "불러오는 중…" : "후기 더 보기"}</button> : null}
+    {expanded && page.nextCursor ? <LoadMoreButton busy={loading} label="후기 더 보기" onClick={() => { if (!pending.current) void load(page.nextCursor); }} /> : null}
   </section>;
 }
 

@@ -378,7 +378,10 @@ it("keeps chooser cumulative transfer wording stable across file boundaries with
   await act(async()=>notify({...value,sequence:4,stage:"writing",processedMedia:1,downloadedBytes:4194304,totalBytes:4194304}));
   expect(document.querySelector('progress')).toHaveAttribute("value","99");
   await act(async()=>notify({...value,sequence:5,stage:"complete",processedMedia:1,downloadedBytes:4194304}));
-  expect(document.querySelector('progress')).toHaveAttribute("value","100");await act(async()=>work.resolve(record()));
+  expect(document.querySelector('progress')).toHaveAttribute("value","100");
+  expect(document.querySelector(".archive-receipt")).toBeNull();
+  expect(document.querySelector(".x-archive-save-progress")).toHaveTextContent("저장 결과 확인 중");
+  await act(async()=>work.resolve(record()));
 });
 it("trails chooser numeric bursts at 750ms while real progress stays current and phases stay immediate",async()=>{
   vi.useFakeTimers();vi.setSystemTime(0);const api=mock(),work=deferred<XArchiveRecord>();let notify!:(value:XArchiveProgress)=>void;
@@ -389,6 +392,7 @@ it("trails chooser numeric bursts at 750ms while real progress stays current and
   for(let n=2;n<=7;n++){
     await act(async()=>{await vi.advanceTimersByTimeAsync(100);notify({...value,sequence:n,downloadedBytes:n*1048576,currentTransfer:n%2?null:{receivedBytes:1048576,totalBytes:2097152}});});
     expect(document.querySelector('.x-archive-save-progress [role="status"]')!.textContent).toContain('받은 1.0 MB');
+    expect(document.querySelector(".archive-save-action")).toHaveTextContent("다운로드 "+n*10+"%");
     expect(document.querySelector('progress')).toHaveAttribute('value',String(n*10));expect(document.querySelector('progress')).toHaveAttribute('aria-valuetext','0/1 · 받은 1.0 MB');
     expect(vi.getTimerCount()).toBeLessThanOrEqual(2); // One text timer plus the existing UI/test scheduling timer.
   }
@@ -477,7 +481,11 @@ it("hydrates only four timeline captures at a time with at most two concurrent l
   const first=deferred<XArchiveRecord>(),second=deferred<XArchiveRecord>();
   vi.mocked(api.list).mockResolvedValue(ids.map(summary));
   vi.mocked(api.read).mockImplementation(async id=>record({id})).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
-  await renderLibrary(api);expect(api.read).toHaveBeenCalledTimes(2);expect(host.querySelectorAll('.x-archive-card-skeleton')).toHaveLength(4);expect(button("더 보기")).toBeDisabled();
+  await renderLibrary(api);expect(api.read).toHaveBeenCalledTimes(2);expect(host.querySelectorAll('.x-archive-card-skeleton')).toHaveLength(4);
+  const loading=host.querySelector<HTMLButtonElement>('.x-archive-timeline .list-more');
+  expect(loading).toHaveAccessibleName("불러오는 중");
+  expect(loading).toHaveAttribute("aria-busy","true");
+  expect(loading).toBeDisabled();
   await act(async()=>{first.resolve(record({id:ids[0]}));second.resolve(record({id:ids[1]}));});
   expect(api.read).toHaveBeenCalledTimes(4);expect(host.querySelectorAll('[data-archive-id]')).toHaveLength(4);
   expect(vi.mocked(api.read).mock.calls.map(([id])=>id)).toEqual(ids.slice(0,4));
@@ -862,6 +870,31 @@ it("sends only selected frozen post IDs, not new HTML or URLs",async()=>{
   const api=mock();await render(api);await click("현재 화면 보관");await act(async()=>{checkbox("10").click();checkbox("20").click();});await click("보관");
   expect(api.save).toHaveBeenCalledExactlyOnceWith({requestId:expect.stringMatching(/^[a-f0-9-]{36}$/),captureId:CAPTURE,selectedIds:["20"],intent:"archive",includeMedia:true});
 });
+it("offers a fresh manual selection for missing posts, without replaying the saved result", async () => {
+  const api = mock();
+  vi.mocked(api.save).mockResolvedValueOnce(record({ selectedContentComplete:false,
+    document:{...draft().document, records:[post(),post("20")]}, issues:[{postId:"20",kind:"image",reason:"download_failed"}] }));
+  await render(api); await click("현재 화면 보관"); await act(async()=>checkbox("20").click()); await click("보관");
+  expect(document.querySelector(".archive-receipt")).toHaveTextContent("누락 1건");
+  expect(document.querySelector(".ink-receipt-check")).toBeNull();
+  await click("다시 선택");
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,100));});
+  expect(api.inspect).toHaveBeenCalledTimes(2);
+  expect(checkbox("10")).not.toBeChecked();expect(checkbox("20")).toBeChecked();
+  expect(api.save).toHaveBeenCalledOnce();
+});
+it("rejects partial-save reselection on a different source and keeps the original receipt", async () => {
+  const api = mock();
+  vi.mocked(api.save).mockResolvedValueOnce(record({ selectedContentComplete:false, issues:[{postId:"10",kind:"image",reason:"missing"}] }));
+  await render(api); await click("현재 화면 보관"); await click("보관");
+  vi.mocked(api.inspect).mockResolvedValueOnce({...draft(),accountId:"another-account",captureId:ID2});
+  await click("다시 선택");
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,100));});
+  expect(document.querySelector(".archive-receipt")).toHaveTextContent("누락 1건");
+  expect(document.querySelector(".x-archive-error")).toHaveTextContent("원래 화면");
+  expect(document.querySelector(".x-archive-selection")).toBeNull();
+  expect(api.save).toHaveBeenCalledOnce();
+});
 it("retains all selections after a save failure and does not retry automatically",async()=>{
   const api=mock();vi.mocked(api.save).mockRejectedValueOnce(new Error("파일 저장 실패"));await render(api);await click("현재 화면 보관");await act(async()=>checkbox("20").click());await click("보관");
   expect(checkbox("10")).toBeChecked();expect(checkbox("20")).toBeChecked();expect(document.body.textContent).toContain("파일 저장 실패");expect(api.save).toHaveBeenCalledOnce();
@@ -883,6 +916,7 @@ it("sends explicit cancellation with the active request UUID and waits for final
 it("reports committed save success if cancellation lost the publication race",async()=>{
   const api=mock(),pending=deferred<XArchiveRecord>();vi.mocked(api.save).mockReturnValueOnce(pending.promise);vi.mocked(api.cancel).mockResolvedValueOnce(false);await render(api);await click("현재 화면 보관");await click("보관");await click("저장 취소");await act(async()=>pending.resolve(record()));
   expect(document.body.textContent).toContain("선택한 내용 보관됨");expect(document.body.textContent).not.toContain("취소 완료");
+  expect(document.querySelector(".archive-receipt")).toHaveTextContent("보관 완료 · 1개 항목");
 });
 it("distinguishes media download and disables posts with no downloadable media",async()=>{
   const api=mock();await render(api);await click("미디어 다운로드");expect(checkbox("30")).toBeDisabled();await click("다운로드");expect(api.save).toHaveBeenCalledWith(expect.objectContaining({intent:"media",includeMedia:true,selectedIds:["10"]}));

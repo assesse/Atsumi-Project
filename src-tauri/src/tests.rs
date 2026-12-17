@@ -363,7 +363,7 @@ fn settings_constraint_migration_clamps_legacy_values() {
         vec![
             2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
             26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-            48, 49, 50, 51, 52, 53,
+            48, 49, 50, 51, 52, 53, 54, 55,
         ]
     );
     let tightened: (i64, i64, i64, i64, i64, i64, i64) = connection
@@ -778,7 +778,12 @@ fn settings_validation_matches_the_approved_ui_ranges() {
         search_exclude_tags: Vec::new(),
     };
     assert!(limits.validate().is_ok());
-    for width in [160, 190, 220, 250, 280, 320, 360] {
+    for width in (180..=480).step_by(20) {
+        let mut preset = limits.clone();
+        preset.related_preview_width = width;
+        assert!(preset.validate().is_ok(), "related {width}");
+    }
+    for width in [160, 190, 220, 250, 280, 320, 360, 400, 440, 480] {
         let mut preset = limits.clone();
         preset.preview_width = width;
         assert!(preset.validate().is_ok(), "preset {width}");
@@ -801,6 +806,12 @@ fn settings_validation_matches_the_approved_ui_ranges() {
     assert!(invalid.validate().is_err());
     invalid = limits.clone();
     invalid.preview_width = 305;
+    assert!(invalid.validate().is_err());
+    invalid = limits.clone();
+    invalid.danbooru_preview_width = 400;
+    assert!(invalid.validate().is_err());
+    invalid = limits.clone();
+    invalid.related_preview_width = 500;
     assert!(invalid.validate().is_err());
     invalid = limits.clone();
     invalid.danbooru_preview_width = 205;

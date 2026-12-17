@@ -161,6 +161,61 @@ const pageMergeFixture = (): DownloadOverlapReview => {
 };
 
 describe("DownloadOverlapReviewDialog", () => {
+  it("keeps the viewport fixed at the end and preserves selection without a page cursor", async () => {
+    const review = pageMergeFixture();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const client = new ThumbnailClient({ resolve: () => ({ kind: "missing" }) });
+    const root = createRoot(host), onDecision = vi.fn(), onMergePages = vi.fn();
+    try {
+      await act(async () => root.render(<DownloadOverlapReviewDialog open={false} review={review} previewWidth={220}
+        thumbnailClient={client} onClose={vi.fn()} onRetry={vi.fn()} onDecision={onDecision} onMergePages={onMergePages} />));
+      const pane = host.querySelector<HTMLDivElement>(".overlap-group-grid-scroll")!;
+      Object.defineProperty(pane, "clientWidth", { value: 900 });
+      const next = host.querySelector<HTMLButtonElement>('[aria-label="다음 차이"]')!;
+      const matches = host.querySelector<HTMLButtonElement>(".difference-filters .filter-matched")!;
+      const selected = () => host.querySelector<HTMLElement>('[aria-label*="1페이지"][data-merge-state="source"]');
+      const first = host.querySelector<HTMLElement>('.overlap-group-grid-cell [aria-label*=" 1페이지"]')!;
+      await act(async () => first.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true, button: 0 })));
+      expect(selected()).toBeTruthy();
+      await act(async () => next.click());
+      expect(pane.scrollLeft).toBeGreaterThan(0);
+      const overview = host.querySelector<HTMLElement>(".difference-window")!;
+      const outer = host.querySelector<HTMLElement>(".review-scroll")!;
+      const bar = host.querySelector<HTMLElement>(".difference-nav")!;
+      const track = host.querySelector<HTMLButtonElement>(".difference-track")!;
+      const rect = (top: number, height: number) => new DOMRect(0, top, 600, height);
+      vi.spyOn(outer, "getBoundingClientRect").mockReturnValue(rect(120,480));
+      vi.spyOn(bar, "getBoundingClientRect").mockReturnValue(rect(350,40));
+      vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(rect(390,386));
+      vi.spyOn(track, "getBoundingClientRect").mockReturnValue(rect(356,28));
+      await act(async () => track.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, clientX: 599 })));
+      expect(outer.scrollTop).toBe(176);
+      expect(host.querySelector(".difference-track b, [data-located], .difference-label")).toBeNull();
+      const end = pane.scrollLeft;
+      const last = overview.dataset.range;
+      expect(last).toMatch(/-12$/);
+      for (const clientX of [476, 526, 599]) {
+        await act(async () => track.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, clientX })));
+        expect(overview.dataset.range).toBe(last);
+        expect(pane.scrollLeft).toBe(end);
+      }
+      await act(async () => matches.click());
+      expect(matches).toHaveAttribute("aria-pressed", "false");
+      expect(overview.dataset.range).toBe("1-2");
+      expect(host.querySelectorAll(".overlap-group-grid-cell")).toHaveLength(4);
+      await act(async () => next.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
+      expect(pane.scrollLeft).toBe(0);
+      await act(async () => matches.click());
+      expect(overview.dataset.range).toBe(last);
+      await act(async () => next.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })));
+      expect(overview.dataset.range).toBe(last);
+      await act(async () => { pane.scrollLeft = 0; pane.dispatchEvent(new Event("scroll")); });
+      expect(selected()).toBeTruthy();
+      expect(onDecision).not.toHaveBeenCalled();
+      expect(onMergePages).not.toHaveBeenCalled();
+    } finally { await act(async () => root.unmount()); client.dispose(); host.remove(); }
+  });
   it("keeps horizontal virtualization, covers, selection and sizing independent", async()=>{
     const review=pageMergeFixture(),first=review.candidates[0]!;
     review.incoming={...review.incoming,pageCount:1000};
@@ -173,9 +228,10 @@ describe("DownloadOverlapReviewDialog", () => {
     try{
       await act(async()=>root.render(<DownloadOverlapReviewDialog open={false} review={review} previewWidth={220} thumbnailClient={client} onClose={vi.fn()} onRetry={vi.fn()} onDecision={vi.fn()} onMergePages={vi.fn()}/>));
       const scroll=container.querySelector<HTMLDivElement>(".overlap-group-grid-scroll")!;
+      expect(container.querySelectorAll(".difference-track i").length).toBeLessThanOrEqual(120);
       const covers=[...container.querySelectorAll(".overlap-group-cover img")];
       const selected=()=>container.querySelector<HTMLElement>('[aria-label^="#100 1페이지"]')!;
-      expect([...container.querySelectorAll(".download-overlap-page-filter")].map(b=>b.textContent)).toEqual(["일치 보기","누락·추가 보기"]);
+      expect([...container.querySelectorAll(".download-overlap-page-filter")].map(b=>b.textContent)).toEqual(["동일함","추가됨","AI판별"]);
       expect(container.querySelector(".is-filtered")).toBeNull();
       expect(container.querySelector('input[type="checkbox"]')).toBeNull();
       await act(async()=>selected().dispatchEvent(new MouseEvent("click",{bubbles:true,ctrlKey:true,button:0})));
@@ -193,6 +249,8 @@ describe("DownloadOverlapReviewDialog", () => {
       await act(async()=>{scroll.scrollLeft=0;scroll.dispatchEvent(new Event("scroll",{bubbles:true}));});
       expect(selected()).toHaveAttribute("data-merge-state","source");
       const height=parseFloat(scroll.style.getPropertyValue("--comparison-height"));
+      const rows=scroll.querySelectorAll<HTMLElement>(".overlap-group-grid-row");
+      expect(height).toBe(rows.length * parseFloat(rows[0]!.style.getPropertyValue("--comparison-row-height")));
       await click("#102 비교");
       expect(container.querySelectorAll(".overlap-group-row-head")).toHaveLength(4);
       expect(parseFloat(scroll.style.getPropertyValue("--comparison-height"))).toBeGreaterThan(height);
@@ -244,6 +302,20 @@ describe("DownloadOverlapReviewDialog", () => {
     const decide = vi.fn();
     await act(async () => root.render(<DownloadOverlapReviewDialog open={false} review={review} previewWidth={220} thumbnailClient={client} onClose={vi.fn()} onRetry={vi.fn()} onDecision={decide} />));
     expect(container).toHaveTextContent("격리·제외된 원본도 복원 없이 비교합니다");
+    const map = container.querySelector<HTMLElement>(".download-overlap-page-map")!;
+    const filter = map.querySelector<HTMLButtonElement>(".download-overlap-page-filter.is-gap")!;
+    await act(async () => filter.click());
+    const matches = map.querySelector<HTMLButtonElement>(".download-overlap-page-filter.is-matched")!;
+    const next = map.querySelector<HTMLButtonElement>('[aria-label="다음 차이"]')!;
+    await act(async () => next.click());
+    expect(filter).toHaveAttribute("aria-pressed", "false");
+    const range = map.querySelector<HTMLElement>(".difference-window")!.dataset.range;
+    await act(async () => matches.click());
+    expect(filter).toHaveAttribute("aria-pressed", "false");
+    expect(map.querySelector("[data-located]")).toBeNull();
+    await act(async () => matches.click());
+    expect(filter).toHaveAttribute("aria-pressed", "false");
+    expect(map.querySelector<HTMLElement>(".difference-window")!.dataset.range).toBe(range);
     expect(container).toHaveTextContent("판정 당시 원본 변경됨");
     expect(container).toHaveTextContent("판정 당시 원본 없음");
     expect(requests.every((request) => request.key.kind === "overlap-review-page")).toBe(true);

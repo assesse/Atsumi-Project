@@ -15,6 +15,7 @@
 .pixiv-reader-backdrop{position:fixed;inset:0;z-index:4700;display:flex;align-items:center;justify-content:center;background:#000c;animation:pixiv-reader-in 140ms ease-out}
 .pixiv-reader{position:relative;box-sizing:border-box;min-width:0;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow:hidden;outline:none;background:#000;border:1px solid #39363c;border-radius:5px;box-shadow:0 16px 60px #0009;color:#f6f3f6;container-type:inline-size}
 .pixiv-reader button{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;flex:none;min-width:0;width:34px;height:34px;margin:0;padding:6px;background:#16131ac2;color:#f6f3f6;border:1px solid transparent;border-radius:5px;cursor:pointer}
+.pixiv-reader .pixiv-discovery-issues button{width:auto;min-width:80px;padding-inline:12px;white-space:nowrap}
 .pixiv-reader button svg{width:22px;height:22px;flex:none}
 .pixiv-reader button:focus-visible{outline:2px solid var(--accent,#d98199);outline-offset:-2px}
 .pixiv-reader button:hover{background:#302832e6}
@@ -39,7 +40,7 @@
 .pixiv-reader button.pixiv-reader-pin{opacity:.55}
 .pixiv-reader button.pixiv-reader-pin:hover,.pixiv-reader[data-controls-visible=true] .pixiv-reader-pin{opacity:1}
 .pixiv-reader button.pixiv-reader-arrow{position:absolute;top:50%;transform:translateY(-50%);width:60px;height:104px;border:0;border-radius:0;padding:4px;background:transparent;color:#fff;filter:drop-shadow(0 1px 3px #000)}
-.pixiv-reader-arrow svg{width:42px!important;height:64px!important}
+.pixiv-reader-arrow svg{display:block;width:42px!important;height:64px!important}
 .pixiv-reader-arrow.is-left{left:0}.pixiv-reader-arrow.is-right{right:0}
 .pixiv-reader-arrow .is-turning{animation:pixiv-reader-right 280ms ease-out}
 .pixiv-reader-arrow.is-left .is-turning{animation-name:pixiv-reader-left}

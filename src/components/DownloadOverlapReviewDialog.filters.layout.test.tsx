@@ -11,6 +11,7 @@ import inkCss from "../atsumi-ink.css?raw";
 import dialogCss from "./DownloadOverlapReviewDialog.css?raw";
 import mergeCss from "./OverlapMergeControls.css?raw";
 import groupCss from "./OverlapGroupReview.css?raw";
+import navigatorCss from "./DifferenceNavigator.css?raw";
 
 const review: DownloadOverlapReview = {
   reviewId: "filter-layout-review", entryId: "incoming", revision: 1, state: "pending",
@@ -46,15 +47,21 @@ async function filterScenes(): Promise<LayoutScene[]> {
       [...container.querySelectorAll<HTMLButtonElement>(".download-overlap-page-filter")].find(b => b.textContent === label)!.click());
     expect(container.querySelector(".download-overlap-sequence-work")!.closest(".dialog-header")).not.toBeNull();
     const scenes = [scene("all-on")];
+    const next = container.querySelector<HTMLButtonElement>('[aria-label="다음 차이"]')!;
+    expect(container.querySelector(".difference-window")).not.toBeNull();
+    await act(async () => next.click());
+    await toggle("동일함");
+    scenes.push(scene("at-difference"));
+    await toggle("동일함");
     const firstPage = container.querySelector<HTMLElement>('.download-overlap-page-cell[aria-label^="#1 1페이지"]')!;
     await act(async () => firstPage.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })));
-    await toggle("일치 보기");
+    await toggle("동일함");
     expect(container.querySelector(".overlap-group-selection-count[role=status]")).toHaveTextContent("1장 선택");
     scenes.push(scene("differences-hidden-selection"));
     expect(container.querySelectorAll('.is-gap')).toHaveLength(3);
-    await toggle('누락·추가 보기');
+    await toggle('추가됨');
     scenes.push(scene('all-off-selection-preserved'));
-    await toggle('일치 보기');
+    await toggle('동일함');
     scenes.push(scene('matches-only'));
     await act(async () => root.render(<DownloadOverlapReviewDialog open={false} review={review} previewWidth={220}
       completedPair thumbnailClient={client} onClose={vi.fn()} onRetry={vi.fn()} onRescan={vi.fn()} onDecision={vi.fn()} onMergePages={vi.fn()} />));
@@ -68,7 +75,7 @@ async function filterScenes(): Promise<LayoutScene[]> {
       const fragment = document.createElement("div");
       fragment.innerHTML = item.html;
       const map = fragment.querySelector(".overlap-group-comparison")!;
-      return [item, { name: `${item.name}-page-map`, html: `<div style="width:min(1180px,calc(100vw - 32px));margin:32px auto">${map.outerHTML}</div>` }];
+      return [item, { name: `${item.name}-page-map`, html: `<div class="overlap-group" style="width:min(1180px,calc(100vw - 32px));margin:32px auto">${map.outerHTML}</div>` }];
     });
   } finally {
     await act(async () => root.unmount());
@@ -78,8 +85,8 @@ async function filterScenes(): Promise<LayoutScene[]> {
 }
 
 describe.skipIf(!layoutBrowser)("duplicate review visibility filter layout", () => {
-  it.each([[1920, 1080], [1280, 720]])("keeps controls and hidden-selection feedback reachable at %ix%i", async (width, height) => {
-    const results = await auditLayouts(await filterScenes(), appCss + inkCss + dialogCss + mergeCss + groupCss,
+  it.each([[1920, 1080], [1280, 720], [960, 640]])("keeps controls and hidden-selection feedback reachable at %ix%i", async (width, height) => {
+    const results = await auditLayouts(await filterScenes(), appCss + inkCss + dialogCss + mergeCss + groupCss + navigatorCss,
       width, height, "overlap-page-filters");
     expect(results.flatMap(result => result.issues.map(issue => `${result.name}: ${issue}`))).toEqual([]);
   }, 60000);

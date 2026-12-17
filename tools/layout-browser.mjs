@@ -56,6 +56,32 @@ const script = `
       for(const el of document.querySelectorAll('.gallery-viewport')){
         if(!modal&&visible(el)&&bounds(el).height<100)issues.push('results viewport collapsed: '+Math.round(bounds(el).height));
       }
+      for (const pane of document.querySelectorAll('[data-check-danbooru-pager]')) {
+        const pager = pane.querySelector('.list-pager');
+        const mode = pane.dataset.checkDanbooruPager;
+        if (mode === "single") {
+          if (pager) issues.push('single page rendered navigation');
+          continue;
+        }
+        if (!pager) { issues.push('missing list navigation'); continue; }
+        const grid = pane.querySelector('.danbooru-grid');
+        const start = bounds(pager).top;
+        if (pane.scrollHeight > pane.clientHeight + 1) {
+          pane.scrollTop = pane.scrollHeight;
+          if (bounds(pager).top >= start - 1) issues.push('pager must scroll with the cards');
+        }
+        const r = bounds(pager), base = bounds(pane);
+        if (grid && bounds(grid).bottom > r.top + 1) issues.push('last card behind pager');
+        if (r.bottom > base.bottom + 1 || pane.scrollWidth > pane.clientWidth + 1) issues.push('navigation outside list');
+        if (getComputedStyle(pager).position === 'sticky') issues.push('unexpected floating dock');
+        const controls = [...pager.querySelectorAll('button,input')];
+        for (const b of controls) {
+          const rect = bounds(b);
+          if (rect.height !== 32 || Math.abs(rect.top + rect.height/2 - (r.top + r.height/2))>1) issues.push('misaligned pager control');
+          if (!b.contains(document.elementFromPoint(rect.left + rect.width/2, rect.top + rect.height/2))) issues.push('pager control covered');
+        }
+        if (Math.abs(bounds(controls[0]).left + bounds(controls.at(-1)).right - r.left - r.right)>2) issues.push('uncentered pager');
+      }
       for(const card of document.querySelectorAll('.download-artist-folder-card')){
         const button=card.querySelector('.download-artist-folder-button'),stack=card.querySelector('.download-artist-folder-preview-stack'),cover=card.querySelector('.download-artist-folder-preview');
         if(!button||!visible(card))continue;
@@ -106,12 +132,14 @@ const script = `
         if(!el.contains(hit))issues.push('covered live edge control: '+label(el));
       }
       for(const toolbar of scope.querySelectorAll('.pixiv-toolbar')){
-        const form=toolbar.querySelector('.pixiv-search'),account=toolbar.querySelector('.pixiv-account-controls'),input=form?.querySelector('input');
+        const form=toolbar.querySelector('.pixiv-search'),account=toolbar.closest('.pixiv-workspace')?.querySelector('.pixiv-account-controls'),input=form?.querySelector('input');
         if(!form||!input||!visible(toolbar))continue;
         const r=bounds(toolbar),s=bounds(form);
         if(toolbar.firstElementChild!==form||Math.abs(s.top-r.top)>1)issues.push('Pixiv search must be first at toolbar top');
         if(bounds(input).width<64)issues.push('Pixiv search input too narrow');
-        if(account){const a=bounds(account);if(a.top<s.top-1)issues.push('Pixiv account controls above search');if(a.top<s.bottom-1&&a.left<s.right-1)issues.push('Pixiv account controls overlap search');}
+        if(account && bounds(account).top<s.bottom-1)issues.push('Pixiv account controls must be below search');
+        const kinds=toolbar.closest('.pixiv-workspace')?.querySelector('.pixiv-segments');
+        if(kinds && (Math.abs(bounds(kinds).left-s.left)>1 || bounds(kinds).top<s.bottom))issues.push('Pixiv favorite filters must align below search');
       }
       let xSidebarGeometry;
       if(document.querySelector('[data-x-sidebar-audit]')){
@@ -119,6 +147,35 @@ const script = `
         const xSidebarFooter=Object.fromEntries([...document.querySelectorAll('[data-x-sidebar-audit] .sidebar-foot>.nav-item')].map(el=>[label(el),rect(el)]));
         const blackSurfaces=Object.fromEntries(['.x-official-workspace','.x-body','.x-native-feed','.x-native-preview','.x-preview','.x-skeleton','.x-archive-library-view'].map(selector=>[selector,document.querySelector(selector)]).filter(([,el])=>el).map(([selector,el])=>[selector,getComputedStyle(el).backgroundColor]));
         xSidebarGeometry={xSidebarFooter,account:rect(document.querySelector('[data-x-sidebar-audit] .x-account-anchor')),blackSurfaces};
+      }
+      // Opt in only centered actions. Row actions, navigation labels and counters have their own axes.
+      for (const button of document.querySelectorAll('button[data-check-center]')) {
+        if (!visible(button)) continue;
+        const rect = bounds(button), expected = Number(button.dataset.checkCenter);
+        const issue = message => issues.push('button ' + label(button) + ' ' + message);
+        if (expected && Math.abs(rect.height - expected) > 1) issue('height ' + rect.height + ', expected ' + expected);
+        if (button.scrollWidth > button.clientWidth + 1 || button.scrollHeight > button.clientHeight + 1) issue('content overflows');
+        const parts = [];
+        for (const node of button.childNodes) {
+          if (node.nodeType === Node.TEXT_NODE && node.textContent.trim()) {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            parts.push(range.getBoundingClientRect());
+          } else if (node.nodeType === Node.ELEMENT_NODE && visible(node) &&
+                     !node.matches('.sr-only') && !['absolute','fixed'].includes(getComputedStyle(node).position)) {
+            const r = bounds(node);
+            if (r.width && r.height) parts.push(r);
+          }
+        }
+        if (!parts.length) { issue('missing content'); continue; }
+        const offset = (low, high) => (Math.min(...parts.map(p => p[low])) + Math.max(...parts.map(p => p[high])) - rect[low] - rect[high]) / 2;
+        const dx = offset('left', 'right'), dy = offset('top', 'bottom');
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) issue('center offset ' + dx + ', ' + dy);
+        for (const icon of button.querySelectorAll('svg,.fluent,.spinner,.page-preview-spread-icon')) {
+          if (!visible(icon)) continue;
+          const r = bounds(icon);
+          if (Math.abs(r.top + r.bottom - rect.top - rect.bottom) > 2) issue('icon off center');
+        }
       }
       const probes=Object.fromEntries([...document.querySelectorAll('[data-layout-probe]')].map(el=>{const r=bounds(el),style=getComputedStyle(el);return[el.dataset.layoutProbe,{x:r.x,y:r.y,width:r.width,height:r.height,scrollWidth:el.scrollWidth,clientWidth:el.clientWidth,position:style.position,fontSize:parseFloat(style.fontSize)}];}));
       const geometry={...(xSidebarGeometry||{}),...(Object.keys(probes).length?{probes}:{})};

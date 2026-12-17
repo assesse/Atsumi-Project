@@ -39,7 +39,7 @@ it('uses local stored metadata, lazy thumbnails and Korean-first titles without 
   expect(cards()).toHaveLength(2); expect(cards()[0]!.querySelector('.platform-shot-card-caption strong')).toHaveAttribute('title', '저장 화면 a'); expect(cards()[0]).toHaveTextContent('보관된 채널');
   expect(cards()[0]).not.toHaveTextContent('Original'); expect(cards()[0]).toHaveTextContent('1920×1080');
   expect(api.image).toHaveBeenCalledWith('youtube', 'a', false); expect(container.querySelectorAll('img')).toHaveLength(2);
-  expect(button('저장 폴더 열기')).toBeDisabled(); expect(api.folder).not.toHaveBeenCalled();
+  expect(button('선택한 파일 위치 열기')).toBeDisabled(); expect(api.folder).not.toHaveBeenCalled();
 });
 it('does not select by checkbox on the first click and uses independent additive Ctrl/Shift selection', async () => {
   api.list = vi.fn().mockResolvedValue({ items: ['a', 'b', 'c', 'd', 'e'].map(id => item(id)), cursor: null }); await render();
@@ -91,7 +91,7 @@ it('keeps context selection on a member of the existing batch and deletes no unr
   expect(api.delete).toHaveBeenCalledWith('youtube', ['a', 'b']); expect(cards()[0]).toHaveAttribute('data-screenshot-id', 'c');
 });
 it('uses the context target for folder action and a right-click outside the batch replaces selection', async () => {
-  await render(); await click(cards()[0]!); await context(cards()[1]!); await click(button('폴더 열기', document.querySelector('[role=menu]')!));
+  await render(); await click(cards()[0]!); await context(cards()[1]!); await click(button('파일 위치 열기', document.querySelector('[role=menu]')!));
   expect(api.folder).toHaveBeenCalledWith('youtube', 'b'); expect(cards()[0]).not.toHaveClass('is-focused'); expect(cards()[1]).toHaveClass('is-focused');
 });
 it('supports keyboard selection, deselection, open and delete without stealing foreign modal keys', async () => {

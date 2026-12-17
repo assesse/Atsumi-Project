@@ -3,6 +3,12 @@
   overscroll-behavior-y: contain;
 }
 
+/* Leave the title and actions usable when a large cover meets a narrow detail pane. */
+.related-section .related-card {
+  grid-template-columns: minmax(112px, min(var(--related-preview-width, 240px), 100% - 144px)) minmax(0, 1fr);
+}
+.related-section .related-card .related-cover { width: 100%; min-width: 0; }
+
 .detail-hero-trigger {
   display: block;
   flex: 0 0 auto;

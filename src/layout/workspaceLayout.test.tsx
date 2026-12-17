@@ -50,19 +50,21 @@ describe("workspace result viewport layout", () => {
         await act(async () => root.render(
           <main className="workspace">
             <header className="view-header">검색</header>
-            <section className="page-heading"><h1>갤러리</h1></section>
+            <section className={view === "explore" ? "page-heading is-explore" : "page-heading"}>
+              <div><h1>갤러리</h1></div>
+              {view === "explore" ? (
+                <ExploreContextBar
+                  tabs={tabs}
+                  activeId={extraPanel ? "artist" : "root"}
+                  onActivate={vi.fn()}
+                  onClose={vi.fn()}
+                />
+              ) : null}
+            </section>
             {view === "downloads" && extraPanel ? (
               <section className="pair-compare-panel" aria-label="두 앨범 직접 대조">
                 <form><label>앨범 A ID<input defaultValue="101" /></label></form>
               </section>
-            ) : null}
-            {view === "explore" ? (
-              <ExploreContextBar
-                tabs={tabs}
-                activeId={extraPanel ? "artist" : "root"}
-                onActivate={vi.fn()}
-                onClose={vi.fn()}
-              />
             ) : null}
             <section className="context-row">2개 결과</section>
             <SelectionToolbar
@@ -85,8 +87,8 @@ describe("workspace result viewport layout", () => {
         const children = [...workspace.children];
         expect(children.map((child) => child.className)).toEqual([
           "view-header",
-          "page-heading",
-          ...(view === "explore" ? ["explore-context-bar"] : extraPanel ? ["pair-compare-panel"] : []),
+          view === "explore" ? "page-heading is-explore" : "page-heading",
+          ...(view === "downloads" && extraPanel ? ["pair-compare-panel"] : []),
           "context-row",
           "selection-slot",
           "gallery-viewport",

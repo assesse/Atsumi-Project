@@ -17,11 +17,12 @@ function setup(html=post("123456"),feed="bookmarks"){
     return node;
   }) as typeof doc.createElement);
   const open=vi.fn(),pause=vi.fn();
-  const win={top:null as unknown,__atsumiXCollection:undefined as Adapter|undefined,__atsumiXSurface:{collectionOpen:open,pause},__atsumiXAds:{blocked:(node:Element)=>node.hasAttribute('data-ad')}};
+  const events=new EventTarget();
+  const win={addEventListener:events.addEventListener.bind(events),top:null as unknown,__atsumiXCollection:undefined as Adapter|undefined,__atsumiXSurface:{collectionOpen:open,pause},__atsumiXAds:{blocked:(node:Element)=>node.hasAttribute('data-ad')}};
   win.top=win;
   const loc={protocol:"https:",hostname:"x.com",origin:"https://x.com",pathname:feed==="likes"?"/alice/likes":"/i/bookmarks"};
   new Function("window","document","location",script.replace("__ATSUMI_X_COLLECTION__",JSON.stringify({feed,owner:"alice"})).replace("__ATSUMI_X_COLLECTION_CSS__",JSON.stringify(css)))(win,doc,loc);
-  return {doc,win,loc,open,pause,adapter:win.__atsumiXCollection!,
+  return {events,doc,win,loc,open,pause,adapter:win.__atsumiXCollection!,
     click:(node:Element)=>calls.get(node)?.click?.({isTrusted:true,preventDefault:vi.fn(),stopPropagation:vi.fn()} as unknown as Event),
     cards:()=>[...doc.querySelectorAll<HTMLButtonElement>(".atsumi-x-collection-card")]};
 }
@@ -178,4 +179,28 @@ it("resizes existing cards without clearing source, card nodes or native scroll"
  expect(a.cards()[0]).toBe(first);expect(a.doc.querySelector('article')).toBe(source);expect(a.doc.documentElement.scrollTop).toBe(900);
  for(const width of [159,361,NaN,220.5])a.adapter.mode("posts",width);
  expect(root.style.getPropertyValue('--atsumi-x-card-width')).toBe('360px');
+});
+
+it("anchors the opened post across preview reflow, card sizing and returning to the full grid",()=>{
+ const a=setup(Array.from({length:24},(_,i)=>post(String(123456+i))).join(""));
+ a.adapter.mode("posts");a.adapter.update(true);
+ const root=a.doc.querySelector<HTMLElement>(".atsumi-x-collection")!;
+ let width=960;
+ Object.defineProperties(root,{clientWidth:{get:()=>width},clientHeight:{value:720},scrollHeight:{value:5000}});
+ const cards=a.cards();
+ cards.forEach((button,index)=>vi.spyOn(button.parentElement!,"getBoundingClientRect").mockImplementation(()=>{
+   const size=parseInt(root.style.getPropertyValue("--atsumi-x-card-width"));
+   const top=12+Math.floor(index/Math.floor((width-12)/(size+12)))*(size+12)-root.scrollTop;
+   return {top,height:size,bottom:top+size} as DOMRect;
+ }));
+ root.scrollTop=232;root.dispatchEvent(new Event("scroll"));a.click(cards[10]!);
+ const target=cards[10]!.parentElement!,top=()=>target.getBoundingClientRect().top;
+ expect(top()).toBe(244);
+ width=520;a.events.dispatchEvent(new Event("resize"));expect(top()).toBe(244);
+ a.adapter.mode("posts",260);expect(top()).toBe(244);
+ width=960;a.events.dispatchEvent(new Event("resize"));expect(top()).toBe(244);
+ root.scrollTop=560;root.dispatchEvent(new Event("scroll"));
+ const first=cards[6]!.parentElement!,before=first.getBoundingClientRect().top;
+ width=520;a.events.dispatchEvent(new Event("resize"));
+ expect(first.getBoundingClientRect().top).toBe(before);
 });

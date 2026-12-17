@@ -1,3 +1,5 @@
+import { CardContextMenu, useCardContextMenu } from "../../components/CardContextMenu";
+import { LoadMoreButton } from "../../components/ListNavigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createScreenshotsApi, type ScreenshotItem, type ScreenshotsApi } from "../../api/screenshots";
 import { createLiveChannelsApi } from "../../api/liveChannels";
@@ -90,9 +92,9 @@ export function ScreenshotLibrary({ runtime, privacy = false, api: providedApi }
     if (confirm && !confirmDialog.current?.open) confirmDialog.current?.showModal();
     else if (!confirm && confirmDialog.current?.open) { confirmDialog.current.close(); root.current?.focus(); }
   }, [confirm]);
-  const folder = async () => {
+  const folder = async (id?: string) => {
     if (openingFolder) return; setOpeningFolder(true); setError("");
-    try { await api.folder(selection.ids.length === 1 ? selection.ids[0] : undefined); }
+    try { await api.folder(id); }
     catch (cause) { if (mounted.current) setError(message(cause)); }
     finally { if (mounted.current) setOpeningFolder(false); }
   };
@@ -108,23 +110,34 @@ export function ScreenshotLibrary({ runtime, privacy = false, api: providedApi }
     } catch (cause) { if (mounted.current) setError(message(cause)); }
     finally { deletePending.current = false; if (mounted.current) setDeleting(false); }
   };
+  const menu = useCardContextMenu();
+  const menuItem = visible.find(item => item.id === menu.anchor?.owner.dataset.screenshotId);
+  const fileId = selection.ids.length === 1 ? selection.ids[0] : undefined;
+  const selectForMenu = (id: string) => {
+    if (!selection.ids.includes(id)) setSelection({ ids: [id], anchorId: id });
+  };
   const viewed = items.find(item => item.id === viewing);
   return <section ref={root} className="recording-library screenshot-library" aria-label="스크린샷 목록" tabIndex={-1} onKeyDown={event => {
-    if (viewing || confirm || deleting || (event.target as Element).closest("input,textarea,select")) return;
+    if (viewing || confirm || deleting || menu.anchor || event.defaultPrevented || event.nativeEvent.isComposing || (event.target as Element).closest("input,textarea,select")) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") { event.preventDefault(); setSelection(event.shiftKey ? emptyRecordingSelection() : { ids, anchorId: ids[0] ?? null }); }
     else if (event.key === "Escape") setSelection(emptyRecordingSelection());
     else if (event.key === "Delete" && selection.ids.length) { event.preventDefault(); setConfirm([...selection.ids]); }
   }}>
-    <header className="recording-library-heading"><div><h2>스크린샷</h2><p>{items.length}개</p></div><div className="recording-library-heading-actions">
+    <header className="recording-library-heading library-toolbar"><div><h2>스크린샷</h2><p>{items.length}개</p></div><div className="recording-library-heading-actions library-actions">
       <button type="button" disabled={loading || deleting} aria-busy={loading} onClick={() => void refresh()}>{loading ? "불러오는 중…" : "새로고침"}</button>
-      <button type="button" disabled={openingFolder || runtime !== "tauri"} aria-busy={openingFolder} onClick={() => void folder()}>저장 폴더 열기</button>
+      <button type="button" disabled={openingFolder || runtime !== "tauri"} aria-busy={openingFolder} onClick={() => void folder(fileId)}>{fileId ? "선택한 파일 위치 열기" : "저장 폴더 열기"}</button>
     </div></header>
     {error ? <p role="alert" className="recording-library-delete-errors">{error}</p> : null}
     {selecting ? <div className="recording-library-selection"><span>{selection.ids.length}개 선택</span><button type="button" disabled={deleting} onClick={() => setSelection(emptyRecordingSelection())}>선택 해제</button><button type="button" disabled={deleting} className="recording-library-delete" onClick={() => setConfirm([...selection.ids])}>선택 삭제</button></div> : selection.ids.length === 1 ? <div className="recording-library-single-actions"><span>1개 선택</span><div><button type="button" disabled={privacy || deleting} onClick={() => setViewing(selection.ids[0] ?? null)}>열기</button> <button type="button" disabled={deleting} className="recording-library-delete" onClick={() => setConfirm([...selection.ids])}>삭제</button></div></div> : null}
     {!loading && !items.length ? <div className="recording-library-empty"><strong>저장된 스크린샷이 없습니다.</strong><p>라이브 플레이어의 카메라 버튼으로 저장할 수 있습니다.</p></div> : null}
     <div className="recording-library-grid screenshot-grid">
       {visible.map(item => <div key={item.id} className={`recording-library-card-wrap${selecting ? " is-selecting" : ""}`}>
-        <button type="button" className="recording-library-card screenshot-card" aria-pressed={selection.ids.includes(item.id)} disabled={deleting}
+        <button type="button" className="recording-library-card screenshot-card" data-screenshot-id={item.id}
+          onContextMenu={event => {
+            if (privacy || deleting) { event.preventDefault(); return; }
+            selectForMenu(item.id);
+            menu.open(event);
+          }} aria-pressed={selection.ids.includes(item.id)} disabled={deleting}
           aria-label={privacy ? "스크린샷" : `${names[item.channelId] || "스크린샷"} · ${date(item.createdAt)}`} onClick={event => {
             if (event.detail > 1) return;
             if (event.ctrlKey || event.metaKey || event.shiftKey) event.preventDefault();
@@ -132,7 +145,8 @@ export function ScreenshotLibrary({ runtime, privacy = false, api: providedApi }
             if (!event.shiftKey && selection.ids.includes(item.id) && (event.ctrlKey || event.metaKey || selection.ids.length === 1)) event.currentTarget.blur();
           }} onDoubleClick={event => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !privacy) setViewing(item.id); }}
           onKeyDown={event => {
-            if (event.key === "Enter" && !privacy) { event.preventDefault(); setViewing(item.id); }
+            if (!privacy && menu.onKeyDown(event)) { selectForMenu(item.id); return; }
+          if (event.key === "Enter" && !privacy) { event.preventDefault(); setViewing(item.id); }
             else if (event.key === " ") { event.preventDefault(); setSelection(previous => selectRecording(previous, item.id, ids, { ctrl: true, shift: event.shiftKey })); }
           }}>
           <Thumbnail item={item} api={api} privacy={privacy} />
@@ -141,7 +155,12 @@ export function ScreenshotLibrary({ runtime, privacy = false, api: providedApi }
         {selecting ? <input className="recording-library-check" type="checkbox" aria-label={`${privacy ? "스크린샷" : date(item.createdAt)} 선택`} checked={selection.ids.includes(item.id)} disabled={deleting} onChange={() => setSelection(previous => selectRecording(previous, item.id, ids, { ctrl: true, shift: false }))} /> : null}
       </div>)}
     </div>
-    {limit < items.length ? <button type="button" className="recording-library-more" onClick={() => setLimit(value => value + 24)}>더 보기</button> : null}
+    {limit < items.length ? <LoadMoreButton onClick={() => setLimit(value => value + 24)} /> : null}
+    {menuItem && !privacy && !deleting && <CardContextMenu anchor={menu.anchor} close={menu.close} label="스크린샷 작업" items={[
+      { id: "open", label: "열기", action: () => setViewing(menuItem.id) },
+      { id: "folder", label: "파일 위치 열기", disabled: openingFolder || runtime !== "tauri", action: () => void folder(menuItem.id) },
+      { id: "remove", label: "삭제", danger: true, action: () => setConfirm(selection.ids.includes(menuItem.id) ? [...selection.ids] : [menuItem.id]) },
+    ]} />}
     <dialog ref={confirmDialog} className="recording-library-delete-dialog" aria-labelledby="screenshot-delete-heading" onCancel={event => { event.preventDefault(); if (!deleting) setConfirm(null); }}>
       <h3 id="screenshot-delete-heading">스크린샷 {confirm?.length ?? 0}개를 삭제할까요?</h3><p>선택한 이미지 파일을 삭제합니다. 되돌릴 수 없습니다.</p>
       {error ? <p role="alert">{error}</p> : null}

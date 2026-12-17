@@ -14,6 +14,7 @@ import { usePreferenceQueue } from "./usePreferenceQueue";
 import type { ContentSource } from "./workspaceRegistry";
 import { useRecordingNotifications } from "./useRecordingNotifications";
 import { useStartup } from "./useStartup";
+import { ToastStack } from "./ToastStack";
 import { FeedbackDialog } from "../features/feedback/FeedbackDialog";
 import { OPEN_FEEDBACK } from "../features/feedback/api";
 
@@ -158,7 +159,9 @@ export function AppShell({ api, children, updateGuard }: { api: AppShellApi; chi
 
   return (
     <AppShellContext.Provider value={value}>
-      {children}
+      <ToastStack feedback={toast ? <div key={toast.id} className="toast" role="status">{toast.message}</div> : null}>
+        {children}
+      </ToastStack>
       {feedbackSource ? <FeedbackDialog source={feedbackSource} onClose={() => setFeedbackSource(null)} /> : null}
       {startup.phase !== "ready" ? <aside className={`startup-status is-${startup.phase === "failed" ? "error" : startup.statusError ? "warning" : "loading"}`} role={startup.phase === "failed" || startup.statusError ? "alert" : "status"}>
         <i className="startup-status-icon" aria-hidden="true">{startup.phase === "failed" ? "×" : startup.statusError ? "!" : ""}</i>
@@ -178,7 +181,6 @@ export function AppShell({ api, children, updateGuard }: { api: AppShellApi; chi
         onInstall={() => void updater.installUpdate()}
       />
       <ExitConfirmDialog {...exit.dialogProps} />
-      {toast ? <div key={toast.id} className="toast" role="status">{toast.message}</div> : null}
     </AppShellContext.Provider>
   );
 }

@@ -4,6 +4,30 @@
   const config = __ATSUMI_X_SURFACE__;
   if (window !== window.top || location.protocol !== 'https:' || !['x.com','www.x.com'].includes(location.hostname)) return;
   if (window.__atsumiXSurface) return;
+  const web = __ATSUMI_X_WEB_FRAME__;
+  let seenWebFrame = false, verifiedFrame = null;
+  const currentFrame = () => {
+    const frame = web.read();
+    // The native x-web viewer swaps the entire frame for its own <main>.
+    // Carry this document's verified identity only through our exact entry
+    // and its return. Never infer the owner from an author or deep link.
+    if (verifiedFrame && verifiedOwner === config.owner && !document.querySelector(photoSecurity)) {
+      const phase = window.__atsumiXWebVideo?.boundary?.();
+      if (!frame && phase === 'viewer') return null;
+      if (frame?.compact && phase === 'return' && frame.primary && !verifiedFrame.frame.isConnected) {
+        verifiedFrame = {frame:frame.frame,nav:frame.nav};
+      }
+    }
+    if (frame?.compact && verifiedFrame?.frame === frame.frame &&
+        verifiedFrame.nav === frame.nav && verifiedOwner === config.owner) {
+      return {...frame, handle:verifiedOwner};
+    }
+    return frame || (seenWebFrame ? {} : null);
+  };
+  const frameOwnerCurrent = () => {
+    const frame = currentFrame();
+    return !frame || !!frame.handle && frame.handle === config.owner;
+  };
   let visible = false, pending = 0, lastStatus = '', menu = null, applied = false, verifiedOwner = null;
   let automaticPlayback = true, mediaIntent = null, mediaIntentUntil = 0, scrollMediaIntent = null;
   let videoTransition = null, readyPublished = false, videoDeferrals = 0, sourceViewerAvailable = false;
@@ -88,8 +112,16 @@
     const viewer=(mediaViewerPath(location.href) || /\/video\/[1-4]$/.test(postPath(location.href)||'')) && target.closest('[role="dialog"],[data-testid="modalContainer"],[data-testid="primaryColumn"]');
     const link=target.closest('a[href]'),destination=link && navigationPath(link.getAttribute('href'));
     if(viewer && viewer.querySelector('video') && link && destination && !/\/(?:photo|video)\//.test(destination) && recoveryPresented(link,true)) return link;
+    const mobilePath = window.__atsumiXWebVideo?.previewPath?.(target);
+    if (mobilePath && navigationPath(mobilePath) === mobilePath) return link || target.closest('[role="link"][data-navigation-stop]');
+    const webPlayer = link && link.closest('[data-atsumi-x-web-video]');
+    if (webPlayer && destination && !/\/(?:photo|video)\//.test(destination)
+      && !link.closest('[role="menu"],[data-atsumi-media-rail]') && recoveryPresented(link)) {
+      const player = window.__atsumiXWebVideo;
+      if (player?.active()?.root === webPlayer || player?.inline?.(link)?.root === webPlayer) return link;
+    }
     if(target.closest('[role="button"]'))return null;
-    const component=target.closest('[data-testid="videoComponent"]'),article=target.closest('article[data-testid="tweet"]');
+    const component=target.closest('[data-testid="videoComponent"]'),article=target.closest('article[data-testid="tweet"],article[data-atsumi-x-web-post]');
     if (!component || (!article && !viewer) || article && component.closest('article')!==article
       || !component.closest('[data-testid="videoPlayer"]') || !recoveryPresented(component)) return null;
     const anchor=target.closest('a[href]'),path=anchor && navigationPath(anchor.getAttribute('href'));
@@ -113,7 +145,9 @@
     root.textContent,[...root.querySelectorAll('img')].map(node=>node.getAttribute('src')),
   ]);
   const articlePath = element => {
-    const article = element?.closest('article[data-testid="tweet"]');
+    const inner = element?.closest('[role="article"][data-href] > article[role="none"]');
+    if (inner && !nestedRoot(element,inner) && frameOwnerCurrent()) return web.post(inner)?.path || null;
+    const article = element?.closest('article[data-testid="tweet"],article[data-atsumi-x-web-post]');
     if (!article) return null;
     const root = nestedRoot(element, article) || article;
     const user = [...root.querySelectorAll('[data-testid="User-Name"]')].find(node => node.closest('article') === article && !nestedRoot(node, root));
@@ -140,7 +174,7 @@
     signal('routeIntent','cancel');
   };
   const routeOwnerCurrent = () => {
-    if (verifiedOwner!==config.owner || document.querySelector(photoSecurity)) return false;
+    if (verifiedOwner!==config.owner || !frameOwnerCurrent() || document.querySelector(photoSecurity)) return false;
     const profiles=[...document.querySelectorAll('[data-testid="AppTabBar_Profile_Link"]')];
     return profiles.length<=8 && profiles.every(node =>
       /^\/([A-Za-z0-9_]{1,15})\/?$/.exec(local(node.getAttribute('href'))?.pathname || '')?.[1]?.toLowerCase()===config.owner);
@@ -178,15 +212,15 @@
     if(recovery.viewer) return !!mediaViewerPath(location.href) && nativeVideoReady();
     // Recreated source nodes are acceptable only when the original outer post
     // is observed again as its own article, not as the destination's quote.
-    const roots = [...document.querySelectorAll('[data-testid="primaryColumn"]')];
+    const roots = [...document.querySelectorAll('[data-testid="primaryColumn"],[data-app-frame] main')];
     if (roots.length !== 1) return false;
     const primary = roots[0];
-    const own = article => article.closest('[data-testid="primaryColumn"]') === primary
+    const own = article => article.closest('[data-testid="primaryColumn"],[data-app-frame] main') === primary
       && !article.parentElement?.closest('article') && recoveryPresented(article);
     if (recovery.article.isConnected && own(recovery.article)
       && (!recovery.post || articlePath(recovery.article) === recovery.post)) return true;
     if (!recovery.post) return false;
-    const articles = [...primary.querySelectorAll('article[data-testid="tweet"]')];
+    const articles = [...primary.querySelectorAll('article[data-testid="tweet"],article[data-atsumi-x-web-post]')];
     return articles.length <= 64 && articles.some(article => own(article) && articlePath(article) === recovery.post);
   };
   const recoverSourceRoute = (intent,onRestored) => {
@@ -242,7 +276,7 @@
   const armRouteIntent = (target,background=false) => {
     if (!window.history || config.feed === 'preview' && !background || !routeOwnerCurrent()
       || window.getSelection()?.toString()) return;
-    const article = target.closest('article[data-testid="tweet"]');
+    const article = target.closest('article[data-testid="tweet"],article[data-atsumi-x-web-post]');
     const root = article && nestedRoot(target,article);
     if (!root || !root.isConnected || target.closest('a[href]')) return;
     const users = [...root.querySelectorAll('[data-testid="User-Name"]')];
@@ -263,7 +297,7 @@
   };
   const armVideoSourceIntent = (target,root,background) => {
     if (!window.history || document.hidden || !routeOwnerCurrent() || window.getSelection()?.toString()) return;
-    const intent={root,article:target.closest('article[data-testid="tweet"]'),activation:target,
+    const intent={root,article:target.closest('article[data-testid="tweet"],article[data-atsumi-x-web-post]'),activation:target,
       videoSource:true,evidence:videoSourceEvidence(root),background,path:location.pathname,epoch:visibilityEpoch,until:performance.now()+1000};
     routeIntent=intent;if(background)signal('focus');signal('routeIntent',background?'armBackground':'armVideoSource');
     setTimeout(()=>{if(routeIntent===intent)cancelRouteIntent();},1000);
@@ -338,7 +372,7 @@
     return local||actions;
   };
   const pause = () => document.querySelectorAll('video,audio').forEach(media => media.pause());
-  const scrollScope = element => element?.closest('[role="dialog"],[aria-modal="true"]') || element?.closest('[data-testid="primaryColumn"]');
+  const scrollScope = element => element?.closest('[role="dialog"],[aria-modal="true"]') || element?.closest('[data-testid="primaryColumn"],[data-app-frame] main');
   const editing = () => document.activeElement instanceof Element && !!document.activeElement.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])');
   const scrollMediaPresented = media => {
     const box = media.getBoundingClientRect();
@@ -385,7 +419,7 @@
     lastWheelClaim = now;
     signal('wheel');
   }, {capture:true,passive:true});
-  const mediaRoot = element => element?.closest('video,audio,[data-testid="videoPlayer"]');
+  const mediaRoot = element => element?.closest('video,audio,[data-testid="videoPlayer"],[data-atsumi-x-web-video]');
   const samePostIdentity = (left, right) => {
     const a = left.toLowerCase(), b = right.toLowerCase();
     if (a === b) return true;
@@ -398,7 +432,7 @@
     if (path) return path;
     // The main detail post places its own timestamp below the media. This
     // fallback is for the bounded player handoff only, not general routing.
-    const detail = postPath(location.pathname), article = root.closest('article[data-testid="tweet"]');
+    const detail = postPath(location.pathname), article = root.closest('article[data-testid="tweet"],article[data-atsumi-x-web-post]');
     if (!detail || /\/(?:photo|video)\/[1-4]$/.test(detail) || !article || nestedRoot(root,article)
       || window.__atsumiXAds?.blocked(root)) return null;
     const times = [...article.querySelectorAll('time')];
@@ -414,8 +448,8 @@
     return samePostIdentity(found, detail) ? found : null;
   };
   const paneBackControl = target => {
-    const button = target?.closest('button[data-testid="app-bar-back"],[role="button"][data-testid="app-bar-back"]');
-    if (!button || !button.closest('[data-testid="primaryColumn"]')
+    const button = target?.closest('button[data-testid="app-bar-back"],[role="button"][data-testid="app-bar-back"],[data-app-frame] main header[data-page-header] button:has(svg[data-icon="icon-chevron-left-md"])');
+    if (!button || !button.closest('[data-testid="primaryColumn"],[data-app-frame] main')
       || button.closest('article,[role="dialog"],[aria-modal="true"],[data-testid="videoPlayer"]')
       || document.fullscreenElement || /\/(?:photo|video)\/[1-4]$/.test(postPath(location.pathname) || '')) return null;
     const scoped = config.feed === 'preview' && !!navigationPath(location.pathname)
@@ -449,7 +483,7 @@
   const focusedMediaFrame = () => {
     const frame = document.activeElement;
     if (!(frame instanceof Element) || frame.tagName !== 'IFRAME' || !frame.isConnected
-      || !frame.closest('article[data-testid="tweet"],[data-testid="videoPlayer"]')
+      || !frame.closest('article[data-testid="tweet"],article[data-atsumi-x-web-post],[data-testid="videoPlayer"]')
       || frame.closest('[hidden],[aria-hidden="true"],[inert]') || frame.hasAttribute('srcdoc')) return null;
     try {
       const url = new URL(frame.getAttribute('src'), location.origin);
@@ -494,9 +528,18 @@
   });
   window.__atsumiXSurface = Object.freeze({
     feedVideoMode:true,
+    webColumn() {
+      const frame = currentFrame();
+      return frame?.handle === config.owner && verifiedOwner === config.owner && !document.querySelector(photoSecurity)
+        ? frame?.primary : null;
+    },
+    webPost: web.post,
+    webOwner() {
+      return visible && this.webColumn() ? verifiedOwner : '';
+    },
     sourceMediaViewerAvailable:()=>sourceViewerAvailable,
     registerSourceMediaViewer(nonce,available=true) { if(nonce===config.nonce)sourceViewerAvailable=available===true; },
-    visibility(value) { const next = value === true, resumed = next && !visible; if (next !== visible) { visibilityEpoch++; cancelRouteIntent(); cancelRouteRecovery(); dismissMenus(); } else if (!next) { cancelRouteRecovery(); dismissMenus(); } visible = next; if(!visible)window.__atsumiXCollection?.update(false); window.__atsumiXInput?.visibility(visible); window.__atsumiXActions?.visibility(visible); if (!visible) { videoTransition = null; lastWheelClaim = -Infinity; scrollMediaIntent = null; window.__atsumiXAds?.clear(); stopPhotoProbe(); mediaIntent = null; pointerRoot = null; pause(); } else { if (resumed) window.__atsumiXAds?.update(verifiedOwner === config.owner); schedule(); } },
+    visibility(value) { const next = value === true, resumed = next && !visible; if (next !== visible) { visibilityEpoch++; cancelRouteIntent(); cancelRouteRecovery(); dismissMenus(); } else if (!next) { cancelRouteRecovery(); dismissMenus(); } visible = next; if(!visible)window.__atsumiXCollection?.update(false); window.__atsumiXInput?.visibility(visible); window.__atsumiXActions?.visibility(visible); if (!visible) { window.__atsumiXWebVideo?.update(false); videoTransition = null; lastWheelClaim = -Infinity; scrollMediaIntent = null; window.__atsumiXAds?.clear(); stopPhotoProbe(); mediaIntent = null; pointerRoot = null; pause(); } else { if (resumed) window.__atsumiXAds?.update(verifiedOwner === config.owner); schedule(); } },
     refresh() { lastStatus = ''; schedule(); },
     collectionOpen(event,path) {
       if(!event?.isTrusted || !visible || !readyPublished || document.hidden || !routeOwnerCurrent() || !postPath(path)
@@ -511,6 +554,8 @@
     archivePhotoOwner,
     videoLayerReady:nativeVideoReady,
     videoPostPath:videoTransitionPost,
+    webVideoResource: video => video instanceof HTMLMediaElement && video.tagName === 'VIDEO'
+      && video.isConnected && nativeVideoResource(video.currentSrc || video.src),
     videoSourceTarget:videoSourceRoot,
     videoInput(event, video) {
       if(!event?.isTrusted || !visible || !readyPublished || document.hidden || !routeOwnerCurrent()
@@ -602,9 +647,10 @@
     // Native photo/modal/media Back controls remain entirely source-owned.
     if (paneBackControl(target)) { event.preventDefault(); event.stopImmediatePropagation(); return; }
     const sourceRoot=target && videoSourceRoot(target);
-    if (sourceRoot) {
+    const fullPath=target && window.__atsumiXWebVideo?.previewPath?.(target);
+    if (sourceRoot || fullPath && navigationPath(fullPath)===fullPath) {
       if (document.hidden || !routeOwnerCurrent() || window.getSelection()?.toString()) return;
-      const anchor=target.closest('a[href]'),path=anchor && navigationPath(anchor.getAttribute('href'));
+      const anchor=target.closest('a[href]'),path=fullPath || anchor && navigationPath(anchor.getAttribute('href'));
       if (path) {
         event.preventDefault();event.stopImmediatePropagation();if(background)signal('focus');
         const open=()=>{if(visible && !document.hidden && routeOwnerCurrent())signal(background?'previewBackground':'videoSourcePreview',path);};
@@ -614,7 +660,7 @@
       return;
     }
     if (config.feed === 'preview' && !background) return;
-    if (!target || target.closest('button,input,textarea,[contenteditable="true"],video,audio,[data-testid="videoPlayer"],[data-testid="tweetPhoto"],[role="dialog"],[aria-modal="true"]')) return;
+    if (!target || target.closest('button,input,textarea,[contenteditable="true"],video,audio,[data-testid="videoPlayer"],[data-testid="tweetPhoto"],[data-atsumi-x-web-photo],[data-atsumi-x-web-video],[role="dialog"],[aria-modal="true"]')) return;
     const anchor = target.closest('a[href]');
     const scoped = articlePath(target);
     // Some native quote cards are button-role containers. Permit only their
@@ -655,7 +701,7 @@
     if (!target || target.closest('input,textarea,[contenteditable="true"]')) return;
     const anchor = target.closest('a[href]');
     const external = anchor ? externalLink(anchor.getAttribute('href')) : null;
-    const path = anchor ? navigationPath(anchor.getAttribute('href')) : target.closest('article[data-testid="tweet"]') ? articlePath(target) : navigationPath(location.href);
+    const path = anchor ? navigationPath(anchor.getAttribute('href')) : target.closest('article[data-testid="tweet"],article[data-atsumi-x-web-post]') ? articlePath(target) : navigationPath(location.href);
     if (!path && !external) return;
     if (external && (document.hidden || !routeOwnerCurrent() || !target.isConnected || target.ownerDocument !== document
       || target.closest('[hidden],[aria-hidden="true"],[inert]'))) return;
@@ -688,7 +734,7 @@
         return;
       }
       const currentPath=currentAnchor?navigationPath(currentAnchor.getAttribute('href')):
-        target.closest('article[data-testid="tweet"]')?articlePath(target):navigationPath(location.href);
+        target.closest('article[data-testid="tweet"],article[data-atsumi-x-web-post]')?articlePath(target):navigationPath(location.href);
       if(currentPath===path)signal('external',path);
     });
     menu.append(button); document.body.append(menu);
@@ -847,7 +893,7 @@
   function nativeVideoReady() {
     // X's immersive player replaces primaryColumn and navigation. Keep only
     // this document's earlier account proof, never infer an owner from media.
-    if (verifiedOwner !== config.owner || document.querySelector(photoSecurity)
+    if (verifiedOwner !== config.owner || !frameOwnerCurrent() || document.querySelector(photoSecurity)
       || !/^\/(?:[A-Za-z0-9_]{1,15}|i\/web)\/status\/[1-9]\d{4,24}\/video\/[1-4]$/.test(location.pathname)&&!mediaViewerPath(location.href)) return false;
     const profiles = [...document.querySelectorAll('[data-testid="AppTabBar_Profile_Link"]')];
     if (profiles.length > 8 || profiles.some(node => {
@@ -903,7 +949,7 @@
   function archivePhotoOwner() {
     // Supplement the native current-account/URL/generation checks with this
     // document's already observed owner. A photo author is not an account proof.
-    if (!visible || !verifiedOwner || verifiedOwner !== config.owner
+    if (!visible || !verifiedOwner || verifiedOwner !== config.owner || !frameOwnerCurrent()
       || !/^\/[A-Za-z0-9_]{1,15}\/status\/[1-9]\d{4,24}\/photo\/[1-4]$/.test(location.pathname)
       || document.querySelector(photoSecurity)) return '';
     // Recheck every present profile now, before the asynchronous observer can
@@ -987,6 +1033,8 @@
       const kinds = tabs.map(tab => {
         const anchors = tab.matches('a[href]') ? [tab] : [...tab.querySelectorAll('a[href]')];
         if (anchors.length) return anchors.length === 1 ? collectionKind(local(anchors[0].getAttribute('href'))?.pathname) : null;
+        if (list.closest('[data-app-frame] header[data-page-header]') && tab.matches('button[aria-haspopup="menu"]') &&
+            tabs.some(t=>t.matches('a[href="/i/history/likes"]'))) return 'bookmarks';
         const label = tab.textContent.trim();
         return /^(bookmarks|북마크|ブックマーク)$/i.test(label) ? 'bookmarks' : /^(likes|마음에\s*들어요|いいね)$/i.test(label) ? 'likes' : null;
       });
@@ -995,29 +1043,35 @@
   }
   function trimPaneBack(primary) {
     for (const marked of document.querySelectorAll('[data-atsumi-x-pane-back]')) marked.removeAttribute('data-atsumi-x-pane-back');
-    for (const button of [...primary.querySelectorAll('[data-testid="app-bar-back"]')].slice(0,16)) {
+    for (const button of [...primary.querySelectorAll('[data-testid="app-bar-back"],[data-app-frame] header[data-page-header] button:has(svg[data-icon="icon-chevron-left-md"])')].slice(0,16)) {
       paneBackControl(button)?.setAttribute('data-atsumi-x-pane-back','true');
     }
   }
   function update() {
-    const profile = local(document.querySelector('a[data-testid="AppTabBar_Profile_Link"]')?.getAttribute('href'));
+    const frame = currentFrame();
+    if (frame) seenWebFrame = true;
+    watchNav(frame ? document.querySelector('[data-app-frame-nav]') : null);
+    const profile = local((frame ? frame.profile : document.querySelector('a[data-testid="AppTabBar_Profile_Link"]'))?.getAttribute('href'));
     const observedOwner = /^\/([A-Za-z0-9_]{1,15})\/?$/.exec(profile?.pathname || '')?.[1]?.toLowerCase();
-    const account = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    const account = frame ? frame.account : document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
     const accountImage=account?.querySelector('img');
-    const nameParts=account?[...account.querySelectorAll('[dir="auto"]')].filter(n=>!n.querySelector('[dir="auto"]')).map(n=>(n.textContent||'').trim()).filter(t=>t&&t.length<=120&&!t.startsWith('@')):[];
+    const nameParts=account?[...account.querySelectorAll(frame?'span':'[dir="auto"]')].filter(n=>frame?!n.childElementCount:!n.querySelector('[dir="auto"]')).map(n=>(n.textContent||'').trim()).filter(t=>t&&t.length<=120&&!t.startsWith('@')):[];
     const avatarCandidates=accountAvatarCandidates(observedOwner===config.owner?accountImage:null);
     const accountPresentation=observedOwner===config.owner&&account?{handle:observedOwner,name:nameParts[0]||'',avatar:accountImage?.currentSrc||accountImage?.src||null,...(avatarCandidates.length?{avatarCandidates}:{} )}:null;
-    const login = location.pathname==='/login'||location.pathname.startsWith('/i/flow/')||!observedOwner&&!!document.querySelector('a[href="/i/flow/login"],a[href="/login"]');
-    const ownerConflict=!!observedOwner&&!!config.owner&&observedOwner!==config.owner;
+    const login = location.pathname==='/login'||location.pathname.startsWith('/i/flow/')||!!frame&&!!document.querySelector(photoSecurity)||!observedOwner&&!!document.querySelector('a[href="/i/flow/login"],a[href="/login"]');
+    const ownerConflict=!!frame?.conflict||!!observedOwner&&!!config.owner&&observedOwner!==config.owner;
     watchAccountPresentation(account,!!account&&observedOwner===config.owner&&!login);
-    if(login||ownerConflict){verifiedOwner=null;videoTransition=null;readyPublished=false;scrollMediaIntent=null;cancelRouteIntent();cancelRouteRecovery();dismissMenus();}
+    if (frame && !frame.compact && frame.handle === config.owner && account && !login) {
+      verifiedFrame = {frame:frame.frame, nav:frame.nav};
+    }
+    if(login||ownerConflict||frame&&!frame.handle){verifiedFrame=null;verifiedOwner=null;videoTransition=null;readyPublished=false;scrollMediaIntent=null;cancelRouteIntent();cancelRouteRecovery();dismissMenus();}
     else if(observedOwner&&account)verifiedOwner=observedOwner;
     // Responsive X can remove desktop navigation after the pane is resized.
     // Keep only this document's earlier proof, never infer identity from posts.
     const owner=observedOwner&&account?observedOwner:verifiedOwner;
     let state = login ? 'loginRequired' : 'loading';
     if(!login&&ownerConflict)state='ownerChanged';
-    const primary = document.querySelector('[data-testid="primaryColumn"]');
+    const primary = frame ? frame.primary : document.querySelector('[data-testid="primaryColumn"]');
     const photo = nativePhotoReady(!primary && owner === config.owner && verifiedOwner === config.owner && !ownerConflict && !login);
     const unavailable=owner===config.owner&&!ownerConflict&&!login&&sourcePageUnavailable();
     const video = !unavailable && !primary && owner === config.owner && nativeVideoReady();
@@ -1030,8 +1084,29 @@
         const style=document.createElement('style');style.dataset.atsumiX='surface';
         style.textContent='header[role="banner"],[data-testid="sidebarColumn"],[data-testid="BottomBar"],[data-testid="SideNav_NewTweet_Button"],[data-testid="FloatingActionButton_Tweet"],[data-atsumi-x-composer="true"],[data-atsumi-x-collection-tabs="true"],[data-atsumi-x-pane-back="true"]{display:none!important}html,body,#react-root{min-width:0!important;background-color:#000!important}main[role="main"]{width:100%!important;max-width:none!important;min-width:0!important;flex:1!important;background-color:#000!important}main[role="main"]>div{width:100%!important;max-width:none!important}[data-testid="primaryColumn"]{width:100%!important;max-width:600px!important;min-width:0!important;margin:0 auto!important;border-left:0!important;border-right:0!important;background-color:#000!important}';
         style.textContent+='body[data-atsumi-x-video-viewer] [data-testid="primaryColumn"]{max-width:none!important}';
+        // x-web has two nested grid tracks. Hiding only the navigation still
+        // leaves the main column in the narrow track reserved for the nav.
+        style.textContent+=`
+          [data-app-frame] > div:has(> [data-app-frame-nav]),
+          [data-app-frame] > div > div:has(> main) {
+            display:block!important;width:100%!important;min-width:0!important;max-width:none!important
+          }
+          [data-app-frame] [data-app-frame-nav],
+          [data-app-frame] main ~ aside,
+          [data-app-frame] > div:has(nav[data-bottom-bar]):not(:has(main)),
+          [data-app-frame] nav[data-bottom-bar],
+          [data-app-frame] main > div > [data-media-upload-dropzone]:has(> form [data-composer]),
+          [data-app-frame] main header[data-page-header] > div:has(> a[href="/home"] [data-icon="icon-logo-x"]) {
+            display:none!important
+          }
+          [data-app-frame] > div > div > main {
+            width:100%!important;min-width:0!important;max-width:600px!important;margin-inline:auto!important;border-inline:0!important
+          }
+          body[data-atsumi-x-video-viewer] [data-app-frame] main {max-width:none!important}
+        `;
         document.head.append(style);applied=true;
       }
+      if (frame) web.annotate(primary);
       if(primary){trimHomeComposer(primary);trimCollectionTabs(primary);trimPaneBack(primary);}
       window.__atsumiXAds?.update(visible && owner === config.owner);
       if (visible && automaticPlayback) for (const media of [...document.querySelectorAll('video')].slice(0,64)) {
@@ -1040,7 +1115,9 @@
       window.__atsumiXActions?.update();
       if(primary&&(config.feed==='foryou'||config.feed==='following')&&location.pathname==='/home') {
         const tabs=[...primary.querySelectorAll('[role="tablist"] [role="tab"]')];
-        const wanted=tabs.find(tab=>(config.feed==='following'?/^(following|팔로잉|フォロー中)$/i:/^(for you|추천|おすすめ)$/i).test(tab.textContent.trim()));
+        const label=config.feed==='following'?/^(following|팔로잉|フォロー中)$/i:/^(for you|추천|おすすめ)$/i;
+        const wanted=tabs.find(tab=>label.test(tab.textContent.trim()) || frame && tab.closest('header[data-page-header]')
+          && [...tab.querySelectorAll('span')].some(n=>label.test(n.textContent.trim())));
         // Select the requested official home tab once per document. Afterwards
         // the user's own X tab selection is respected.
         if(!config.homeSelected&&wanted){config.homeSelected=true;if(wanted.getAttribute('aria-selected')!=='true')wanted.click();}
@@ -1056,7 +1133,10 @@
       }
     }
     document.body?.toggleAttribute('data-atsumi-x-video-viewer',state==='ready'&&owner===config.owner&&!!mediaViewerPath(location.href));
-    if(state!=='ready')window.__atsumiXAds?.clear();
+    if(state!=='ready'){
+      if (frame) web.annotate(null);
+      window.__atsumiXAds?.clear();
+    }
     schedulePhotoProbe(state);
     readyPublished = state === 'ready';
     const statusValue={state,owner:owner||null,path:location.pathname,accountPresentation,proof:{profile:!!observedOwner,account:!!account,primary:!!primary,photo,video,login:!!login,...(config.diagnostics===true?{photoShape:photoDiagnosticShape(),accountShape:accountDiagnosticShape(account),adShape:window.__atsumiXAds?.diagnostic()||null,...(/\/video\/[1-4]$/.test(postPath(location.pathname)||'')?{videoShape:videoDiagnosticShape()}:{} )}:{})}};
@@ -1074,7 +1154,18 @@
     if(status!==lastStatus){lastStatus=status;signal('status',status);}
     window.__atsumiXCollection?.update(visible && state==='ready' && owner===config.owner, state==='ownerChanged'||state==='loginRequired');
     window.__atsumiXPresentation?.update(visible && state==='ready' && owner===config.owner);
+    window.__atsumiXWebVideo?.update(visible && state==='ready' && owner===config.owner);
     window.__atsumiXVideo?.update(visible && state==='ready' && owner===config.owner);
+  }
+  // Hydration may replace just the href or the text of the signed-in handle.
+  // Watch those changes on the navigation only, never every feed attribute.
+  let navWatch = null;
+  const identityObserver = new MutationObserver(schedule);
+  function watchNav(nav) {
+    if (nav === navWatch) return;
+    identityObserver.disconnect();
+    navWatch = nav;
+    if (nav) identityObserver.observe(nav,{subtree:true,characterData:true,attributes:true,attributeFilter:['href','aria-haspopup','data-icon','data-slot']});
   }
   const observer=new MutationObserver(schedule);
   const observe=()=>{if(document.documentElement)observer.observe(document.documentElement,{childList:true,subtree:true});schedule();};

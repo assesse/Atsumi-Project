@@ -1,7 +1,7 @@
 use image::{codecs::jpeg::JpegEncoder, ImageFormat, ImageReader, Limits};
 use std::io::Cursor;
 
-use super::{catalog::Pair, OverlapAi, MAX_DIFF};
+use super::{catalog::Pair, OverlapAi};
 use crate::{
     application::{image_work_budget, recover_unordered_pairs, DownloadOverlapRepository},
     domain::{
@@ -33,14 +33,18 @@ pub(super) struct Evidence {
 // difference. Missing or truncated alignments are not evidence of new pages.
 fn unmatched(pair: &Pair, anchors: &[(u32, u32)]) -> Option<Vec<(Side, u32)>> {
     if pair.a == pair.b
-        || !(1..=MAX_DIFF).contains(&pair.count())
+        || pair.count() == 0
         || pair.matches == 0
         || pair.matches as usize > DOWNLOAD_OVERLAP_MAX_STORED_PAGE_PAIRS
         || anchors.len() != pair.matches as usize
     {
         return None;
     }
-    let (a, b) = (pair.matches + pair.a_unique, pair.matches + pair.b_unique);
+    let (a, b) = (
+        pair.matches.checked_add(pair.a_unique)?,
+        pair.matches.checked_add(pair.b_unique)?,
+    );
+    pair.a_unique.checked_add(pair.b_unique)?;
     let (mut last_a, mut last_b) = (0, 0);
     let mut result = Vec::new();
     for &(x, y) in anchors {
@@ -57,7 +61,18 @@ fn unmatched(pair: &Pair, anchors: &[(u32, u32)]) -> Option<Vec<(Side, u32)>> {
     (result.len() == pair.count() as usize).then_some(result)
 }
 
-fn thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(super) const DIFFERENCE_EDGE: u32 = 1024;
+pub(super) const READING_EDGE: u32 = 2048;
+pub(super) fn edge(reading: bool) -> u32 {
+    if reading {
+        READING_EDGE
+    } else {
+        DIFFERENCE_EDGE
+    }
+}
+
+fn thumbnail(bytes: &[u8], reading: bool) -> Option<Vec<u8>> {
+    let limit = edge(reading);
     let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::WebP);
     let mut limits = Limits::default();
     limits.max_image_width = Some(16_384);
@@ -65,8 +80,8 @@ fn thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
     limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
     let image = reader.decode().ok()?;
-    let image = if image.width().max(image.height()) > 512 {
-        image.thumbnail(512, 512)
+    let image = if image.width().max(image.height()) > limit {
+        image.thumbnail(limit, limit)
     } else {
         image
     };
@@ -74,7 +89,8 @@ fn thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
     JpegEncoder::new_with_quality(&mut bytes, 78)
         .encode_image(&image.to_rgb8())
         .ok()?;
-    (bytes.len() <= 512 * 1024).then_some(bytes)
+    // Keep a byte guard for noisy scans, sized for the full pixel budget.
+    (bytes.len() <= (limit * limit) as usize).then_some(bytes)
 }
 
 impl OverlapAi {
@@ -115,7 +131,20 @@ impl OverlapAi {
                 .ok()?;
             rows.collect::<Result<Vec<(u32, u32)>, _>>().ok()?
         };
-        let mut diff = unmatched(pair, &anchors)?;
+        let reading = !pair.samples.is_empty();
+        let mut diff = if reading {
+            if anchors.len() != pair.matches as usize
+                || !pair.samples.iter().all(|p| anchors.contains(p))
+            {
+                return None;
+            }
+            pair.samples
+                .iter()
+                .flat_map(|&(a, b)| [(Side::Existing, a), (Side::Incoming, b)])
+                .collect()
+        } else {
+            unmatched(pair, &anchors)?
+        };
         let differences = diff.len();
         // Verify BOTH album fingerprints even for a one-sided extra. Only the
         // descriptors of the common witnesses are read, never their files.
@@ -159,7 +188,7 @@ impl OverlapAi {
         // check on the handful of unmatched hashes, never on the entire album.
         let candidates = &pages[..differences];
         let mut common = vec![];
-        if pair.a_unique > 0 && pair.b_unique > 0 {
+        if !reading && pair.a_unique > 0 && pair.b_unique > 0 {
             if pair.profile != DUPLICATE_HASH_PROFILE_VERSION {
                 return None;
             }
@@ -205,7 +234,7 @@ impl OverlapAi {
             images.push(Image {
                 side: if p.side == Side::Existing { 'A' } else { 'B' },
                 number: p.number,
-                jpeg: thumbnail(&bytes)?,
+                jpeg: thumbnail(&bytes, reading)?,
             });
         }
         Some(Evidence { pages, images })
@@ -215,6 +244,29 @@ impl OverlapAi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn jpeg_sizes_preserve_small_pages_and_shrink_the_long_edge_only() {
+        use image::{codecs::webp::WebPEncoder, ExtendedColorType, ImageEncoder};
+        for (w, h, reading, expected) in [
+            (1000, 500, false, (1000, 500)),
+            (500, 1000, true, (500, 1000)),
+            (1000, 1500, false, (683, 1024)),
+            (2304, 1152, true, (2048, 1024)),
+        ] {
+            let mut bytes = Vec::new();
+            WebPEncoder::new_lossless(&mut bytes)
+                .write_image(
+                    &[128u8, 10, 50].repeat((w * h) as usize),
+                    w,
+                    h,
+                    ExtendedColorType::Rgb8,
+                )
+                .unwrap();
+            let data = thumbnail(&bytes, reading).unwrap();
+            let jpeg = ImageReader::with_format(Cursor::new(data), ImageFormat::Jpeg);
+            assert_eq!(jpeg.into_dimensions().unwrap(), expected);
+        }
+    }
     #[test]
     fn equal_page_counts_can_still_require_both_images() {
         let mut pair = super::super::tests::pair();
@@ -226,7 +278,9 @@ mod tests {
         assert!(unmatched(&pair, &anchors[..2]).is_none());
         assert!(unmatched(&pair, &[(1, 1), (2, 1), (3, 2)]).is_none());
         assert!(unmatched(&pair, &[(1, 1), (2, 2), (3, 5)]).is_none());
-        pair.b_unique = MAX_DIFF;
+        pair.b_unique = 15;
+        assert_eq!(unmatched(&pair, &anchors).unwrap().len(), 16);
+        pair.b_unique = u32::MAX;
         assert!(unmatched(&pair, &anchors).is_none());
         pair.a_unique = 0;
         pair.b_unique = 1;

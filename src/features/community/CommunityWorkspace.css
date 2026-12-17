@@ -11,6 +11,7 @@
 .community-feed { min-width: 0; }
 .community-feed[hidden] { display: none; }
 .community-feed + .community-feed { margin-top: 28px; }
+.community-feed-actions .icon-button { width: 38px; height: 38px; }
 .community-feed-actions, .community-dedicated-toolbar { display: flex; align-items: center; gap: 8px; }
 .community-dedicated-toolbar { justify-content: space-between; margin-bottom: 18px; }
 .community-dedicated-toolbar select { color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 6px; padding: 8px 12px; font: inherit; }
@@ -70,7 +71,6 @@
 .community-notice { color: var(--success); background: color-mix(in srgb, var(--success) 10%, transparent); }
 .community-report { display: grid; gap: 8px; margin-top: 12px; }
 .community-report input { width: 100%; box-sizing: border-box; }
-.community-more { width: 100%; margin-top: 8px; }
 .community-help { margin-top: 30px; color: var(--muted); font-size: var(--font-size-min); line-height: 1.8; max-width: 850px; }
 .community-help summary { cursor: pointer; color: var(--text-soft); }
 .nav-item.community-nav { margin-top: 14px; }

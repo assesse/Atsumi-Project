@@ -1637,7 +1637,7 @@ describe("App Phase 3A backend flow", () => {
       expect(card).toHaveClass("is-selected");
       await act(async () => { card.querySelector(".byline")!.dispatchEvent(new MouseEvent("click",{bubbles:true,ctrlKey:true,detail:1})); await settle(); });
       expect(search).toHaveBeenCalledTimes(2);
-      expect(container.querySelector('.explore-context-bar [aria-selected="true"]')).toHaveTextContent("전체 탐색");
+      expect(container.querySelector('.page-heading > .explore-context-bar [aria-selected="true"]')).toHaveTextContent("전체 탐색");
       expect(viewport.scrollTop).toBe(345);
       expect(container.querySelector('[data-gallery-id="4051038"]')).not.toBeNull();
       expect(container.querySelector(".detail-workspace")).toBeNull();

@@ -1,4 +1,3 @@
-import { GalleryVisibilityControls, type GalleryVisibilityControlsProps } from "./GalleryVisibilityControls";
 import {
   useCallback,
   useEffect,
@@ -14,15 +13,16 @@ import type { Gallery, GalleryId } from "../core/types";
 import { runningDownloadStates } from "../state/downloadCancellation";
 import {
   galleryCoverThumbnailKey,
-  sourcePageThumbnailKey,
   type ThumbnailClient,
 } from "../thumbnail";
 import { FluentIcon } from "./FluentIcon";
 import { CommunityReviewButton } from "../features/community/CommunityReviewButton";
 import { BookmarkButton } from "../features/personalLibrary/BookmarkButton";
 import { GalleryProcessingBadge, GalleryProcessingSurface } from "./GalleryProcessingBadge";
-import type { BackgroundOpenOptions } from "../state/downloadStatus";
+import { downloadStatus, type BackgroundOpenOptions } from "../state/downloadStatus";
+import { useGalleryDownload } from "../state/downloadProgress";
 import { adjacentPreviewPages, readDetailPositions, saveDetailPosition } from "../state/detailPositions";
+import { detailPageKey, prefetchDetailPages } from "../thumbnail/detailPagePrefetch";
 import { useThumbnailClient } from "../thumbnail/ThumbnailProvider";
 import { GalleryThumbnail } from "./GalleryThumbnail";
 import { orderGalleryArtists } from "./GalleryArtists";
@@ -75,8 +75,6 @@ type DetailWorkspaceProps = {
   duplicateExcludedGalleryIds?: ReadonlySet<GalleryId>;
   explorationExcludedGalleryIds?: ReadonlySet<GalleryId>;
   duplicateCandidateCounts?: ReadonlyMap<GalleryId, number>;
-  visibilityControls?: GalleryVisibilityControlsProps;
-  omittedExploreIds?: ReadonlySet<GalleryId>;
   previewWidth?: number;
   relatedPreviewWidth?: number;
   thumbnailClient?: ThumbnailClient;
@@ -177,6 +175,30 @@ function MetadataBox({ label, values, type, favorite, favoriteMetadata, onSearch
   );
 }
 
+// Keep the cancel target and accessible name stable during progress-only updates.
+function DownloadCancelIndicator({ gallery }: { gallery: Gallery }) {
+  const download = useGalleryDownload(gallery.id, gallery.download);
+  const progress = download?.state === "downloading" ? download.progress : undefined;
+  const percent = progress !== undefined && Number.isFinite(progress) ? Math.min(100, Math.max(0, progress)) : null;
+  return <>
+    {percent !== null && <svg aria-hidden="true" className="detail-download-ring" viewBox="0 0 32 32">
+      <circle cx="16" cy="16" r="14" pathLength="100" strokeDasharray={percent + " 100"} />
+    </svg>}
+    <FluentIcon glyph="\uE71A" />
+  </>;
+}
+
+function DetailDownloadState({ gallery }: { gallery: Gallery }) {
+  const download = useGalleryDownload(gallery.id, gallery.download);
+  if (!download || download.state === "completed") return null;
+  const progress = download.state === "downloading" ? download.progress : undefined;
+  return <span className="detail-download-state" data-tone={downloadStatus[download.state].tone}>
+    <GalleryProcessingBadge gallery={gallery} />
+    {downloadStatus[download.state].label}
+    {progress !== undefined && Number.isFinite(progress) && " " + Math.floor(Math.min(100, Math.max(0, progress))) + "%"}
+  </span>;
+}
+
 export function DetailWorkspace(props: DetailWorkspaceProps) {
   const {
     tabs,
@@ -191,8 +213,6 @@ export function DetailWorkspace(props: DetailWorkspaceProps) {
     duplicateExcludedGalleryIds,
     explorationExcludedGalleryIds,
     duplicateCandidateCounts,
-    visibilityControls,
-    omittedExploreIds,
     previewWidth = 220,
     relatedPreviewWidth = 240,
     thumbnailClient,
@@ -215,8 +235,8 @@ export function DetailWorkspace(props: DetailWorkspaceProps) {
   const gallery = activeId === null ? undefined : galleries.get(activeId);
   const visibleRelated = useMemo(() => (gallery?.relatedIds ?? []).flatMap(id => {
     const item = galleries.get(id);
-    return item && !omittedExploreIds?.has(id) ? [item] : [];
-  }), [gallery?.relatedIds, galleries, omittedExploreIds]);
+    return item ? [item] : [];
+  }), [gallery?.relatedIds, galleries]);
   const totalPageCount = gallery ? galleryPageCount(gallery.pages) : 0;
   const sharedThumbnailClient = useThumbnailClient(thumbnailClient);
   const relatedMenu = useCardContextMenu();
@@ -488,13 +508,24 @@ export function DetailWorkspace(props: DetailWorkspaceProps) {
     ? pagePreviewSpreadDimension(previewSlotDimensions[0], previewSlotDimensions[1])
     : undefined;
   const previewFrame = pagePreviewFrame(spreadDimension ?? previewPageDimension, previewViewport);
+  const showingSheet = !previewOnly && !minimized && tabs.length > 0 && previewPage === null;
+  const firstVisible = actualPreviewPages.length ? Math.min(...actualPreviewPages) : 0;
+  const lastVisible = actualPreviewPages.length ? Math.max(...actualPreviewPages) : 0;
   useEffect(() => {
-    if (!gallery || minimized || previewPage === null || gallery.download?.state === "completed") return;
-    const last = Math.min(totalPageCount, previewPage + (isTwoPagePreview ? 1 : 0));
-    const releases = adjacentPreviewPages(primaryPreviewPage, last, totalPageCount).map((page) =>
-      sharedThumbnailClient.subscribe({ key: sourcePageThumbnailKey(gallery, page), consumer: "detail", priority: "prefetch" }, () => {}));
-    return () => releases.forEach((release) => release());
-  }, [gallery?.id, gallery?.thumbnailKey, gallery?.download?.state, minimized, previewPage, primaryPreviewPage, isTwoPagePreview, totalPageCount, sharedThumbnailClient]);
+    if (!gallery || minimized) return;
+    if (firstVisible) {
+      const neighbors = adjacentPreviewPages(firstVisible, lastVisible, totalPageCount);
+      return prefetchDetailPages(sharedThumbnailClient, gallery, neighbors);
+    }
+    if (!showingSheet || !previewPageCount) return;
+    const pages = detailPreviewWindowRange(previewWindowStart, totalPageCount, previewPageCount);
+    const next = (pages.at(-1) ?? totalPageCount) + 1;
+    if (next > totalPageCount) return;
+    const following = detailPreviewWindowRange(next, totalPageCount, previewPageCount);
+    return prefetchDetailPages(sharedThumbnailClient, gallery, [...pages, ...following], pages.length);
+  }, [sharedThumbnailClient, gallery?.id, gallery?.thumbnailKey, gallery?.coverIndex, gallery?.download?.state,
+    gallery?.download?.entryId, gallery?.download?.revision, minimized, showingSheet, totalPageCount,
+    firstVisible, lastVisible, previewWindowStart, previewPageCount]);
   const previewResizable = gallery?.download?.state === "completed";
   useEffect(() => {
     if (!gallery || !previewResizable) return;
@@ -756,7 +787,7 @@ export function DetailWorkspace(props: DetailWorkspaceProps) {
   useEffect(() => {
     if (previewOnly || minimized || !gallery || !previewPageCount || previewPage !== null) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (document.documentElement.dataset.tutorialOpen === "true" || document.querySelector("[data-card-context-menu]")) return;
+      if (!workspace.current || workspace.current.closest("[inert], [hidden]") || document.documentElement.dataset.tutorialOpen === "true") return;
       if (
         event.defaultPrevented
         || event.isComposing
@@ -764,8 +795,8 @@ export function DetailWorkspace(props: DetailWorkspaceProps) {
         || event.metaKey
         || event.altKey
         || event.shiftKey
-        || document.querySelector("dialog[open]")
-        || document.querySelector(".activity-panel")
+        || [...document.querySelectorAll('dialog[open], .activity-panel, [data-card-context-menu], [role="dialog"][data-gallery-shortcuts-suspended]')]
+          .some(layer => !layer.closest('[hidden], [inert], [aria-hidden="true"]'))
       ) return;
       const target = event.target instanceof Element
         ? event.target
@@ -780,12 +811,12 @@ export function DetailWorkspace(props: DetailWorkspaceProps) {
         onActivate(tabs[(tabs.indexOf(activeId) + (event.code === "KeyQ" || key === "q" ? -1 : 1) + tabs.length) % tabs.length]!);
         return;
       }
-      const previousWindow = event.key === "ArrowLeft" || event.code === "KeyA" || key === "a";
-      const nextWindow = event.key === "ArrowRight" || event.code === "KeyD" || key === "d";
+      const previousWindow = event.key === "ArrowLeft" || event.code === "ArrowLeft" || event.code === "KeyA" || key === "a" || key === "ㅁ";
+      const nextWindow = event.key === "ArrowRight" || event.code === "ArrowRight" || event.code === "KeyD" || key === "d" || key === "ㅇ";
       const direction = previousWindow ? -1 : nextWindow ? 1 : 0;
       if (!direction) return;
       event.preventDefault();
-      if (event.key === "ArrowLeft" || event.key === "ArrowRight") event.stopPropagation();
+      event.stopPropagation();
       shiftPreviewWindow(direction);
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -975,7 +1006,8 @@ export function DetailWorkspace(props: DetailWorkspaceProps) {
                               >
                                 <GalleryThumbnail
                                   as="span"
-                                  thumbnailKey={sourcePageThumbnailKey(gallery, page)}
+                                  eager
+                                  thumbnailKey={detailPageKey(gallery, page)}
                                   consumer="detail"
                                   priority={index < previewLayout.columns ? "visible" : "prefetch"}
                                   client={thumbnailClient}
@@ -1019,9 +1051,12 @@ export function DetailWorkspace(props: DetailWorkspaceProps) {
                             onChange={(event) => setPreviewPageInput(event.target.value)}
                             onBlur={commitPreviewPageInput}
                             onKeyDown={(event) => {
-                              if (event.key !== "Enter") return;
+                              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
                               event.preventDefault();
-                              commitPreviewPageInput();
+                              // Moving focus commits through onBlur and returns the arrow keys to the sheet.
+                              if (event.currentTarget === document.activeElement) {
+                                workspace.current?.querySelector<HTMLButtonElement>(".preview-thumb")?.focus({ preventScroll: true });
+                              } else commitPreviewPageInput();
                             }}
                           />
                         </label>
@@ -1041,17 +1076,17 @@ export function DetailWorkspace(props: DetailWorkspaceProps) {
                       {gallery.subtitle}
                     </h2>
                     <p>#{gallery.id} · {gallery.pages} pages</p>
-                    {gallery.download?.state !== "completed" ? <GalleryProcessingBadge gallery={gallery} /> : null}
+                    <DetailDownloadState gallery={gallery} />
                   </div>
                   <div className="detail-title-actions" data-tour="hitomi-detail-actions">
                     <BookmarkButton gallery={gallery} />
                     <CommunityReviewButton work={{ source: "hitomi", workId: String(gallery.id) }} />
                     {gallery.download && onCancelDownload && (runningDownloadStates.has(gallery.download.state) || cancellingDownloadEntryIds?.has(gallery.download.entryId)) ? (
-                      <button type="button" className="icon-button danger-button"
+                      <button type="button" className="icon-button danger-button detail-download-cancel"
                         title={cancellingDownloadEntryIds?.has(gallery.download.entryId) ? "취소 중…" : "다운로드 취소 · 이미 받은 파일은 유지합니다"}
                         aria-label={cancellingDownloadEntryIds?.has(gallery.download.entryId) ? "다운로드 취소 중" : "다운로드 취소"}
                         disabled={pendingDownloadEntryIds?.has(gallery.download.entryId)} onClick={() => onCancelDownload(gallery.id)}>
-                        {cancellingDownloadEntryIds?.has(gallery.download.entryId) ? <span className="spinner" /> : <FluentIcon glyph="\uE71A" />}
+                        {cancellingDownloadEntryIds?.has(gallery.download.entryId) ? <span className="spinner" /> : <DownloadCancelIndicator gallery={gallery} />}
                       </button>
                     ) : gallery.download?.state === "completed" ? (
                       <span className="icon-button detail-download-complete" data-processing-state="completed" role="img" title="다운로드 완료" aria-label="다운로드 완료">
@@ -1110,10 +1145,7 @@ export function DetailWorkspace(props: DetailWorkspaceProps) {
                 <section className="related-section">
                   <div className="section-heading">
                     <h3>Related galleries</h3>
-                    {visibilityControls && Boolean(gallery.relatedIds?.length) && <div className="explore-results-summary">
-                      <GalleryVisibilityControls label="관련 갤러리 표시" {...visibilityControls} />
-                      <span className="context-summary">{visibleRelated.length}개 결과</span>
-                    </div>}
+                    {visibleRelated.length > 0 && <span className="context-summary">{visibleRelated.length}개 결과</span>}
                   </div>
                   <div className="related-list">
                     {visibleRelated.map((item) => {
@@ -1167,7 +1199,6 @@ export function DetailWorkspace(props: DetailWorkspaceProps) {
                             sizing="container"
                             alt={`${item.title} 표지`}
                           >
-                            <span className="processing-preview-wash" aria-hidden="true" />
                             <GalleryProcessingBadge gallery={item} {...processing} overlay />
                           </GalleryThumbnail>
                           <div className="related-copy card-content">

@@ -1,4 +1,6 @@
+import { LoadMoreButton } from "./ListNavigation";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { SettingRange } from "./SettingRange";
 import { createPortal } from "react-dom";
 import packageMetadata from "../../package.json";
 import type {
@@ -29,6 +31,8 @@ import {
 } from "../danbooru/searchPreferences";
 import {
   GALLERY_PREVIEW_PRESETS,
+  HITOMI_PREVIEW_PRESETS,
+  RELATED_PREVIEW_WIDTHS,
   galleryPreviewPresetIndex,
 } from "../layout/galleryPreviewPresets";
 import { parseGlobalSearchTagInput } from "../search/globalSearchRules";
@@ -637,7 +641,7 @@ export function SettingsDialog({
             <button key={workspace.id} type="button" role="tab" aria-selected={activeTab === workspace.id}
               className={activeTab === workspace.id ? "is-active" : ""} onClick={() => setActiveTab(workspace.id)}>
               <img className="settings-tab-icon" src={platformIcons[workspace.id]} alt="" aria-hidden="true" />
-              <span>{workspace.id === "chzzk" ? "치지직" : workspace.label}</span>
+              <span>{workspace.label}</span>
             </button>
           ))}
         </nav>
@@ -648,51 +652,69 @@ export function SettingsDialog({
             {autosave.status === "error" || danbooruSaveError ? <div className="settings-save-error" role="alert"><span>변경 내용을 저장하지 못했습니다.</span><button type="button" className="text-button" onClick={() => { void autosave.flush(); if (danbooruSaveError) changeDanbooru(danbooruDraft); }}>다시 시도</button></div> : null}
           </div> : null}
           <section ref={scrollRoot} className="settings-content" data-settings-scroll-root="true">
-              {activeTab === "x" ? <XCollectionSettings /> : null}
-              {activeTab === "soop" || activeTab === "youtube" ? <VideoPreviewSettings key={activeTab} source={activeTab} /> : null}
-              {activeTab === "pinterest" || activeTab === "pixiv" ? <ImagePreviewSettings key={activeTab} source={activeTab} /> : null}
+              {activeTab === "x" ? (
+                <section className="settings-group" aria-labelledby="settings-x-display-title">
+                  <h3 id="settings-x-display-title">수집과 표시</h3>
+                  <XCollectionSettings />
+                </section>
+              ) : null}
+              {activeTab === "soop" || activeTab === "youtube" ? (
+                <section className="settings-group" aria-labelledby="settings-video-preview-title">
+                  <h3 id="settings-video-preview-title">동영상 미리보기</h3>
+                  <VideoPreviewSettings key={activeTab} source={activeTab} />
+                </section>
+              ) : null}
+              {activeTab === "pinterest" || activeTab === "pixiv" ? (
+                <section className="settings-group" aria-labelledby="settings-image-preview-title">
+                  <h3 id="settings-image-preview-title">카드와 목록</h3>
+                  <ImagePreviewSettings key={activeTab} source={activeTab} />
+                </section>
+              ) : null}
               {activeTab !== "danbooru" ? <>
-                <div className="setting-row download-folder-setting" data-tour="download-folder" hidden={activeTab !== "general"}>
-                  <div><strong>다운로드 폴더</strong><span>앨범·이미지·녹화의 저장 위치</span></div>
-                  <div className="setting-path-field">
-                    <div className="setting-path-control">
-                      <input value={draft.downloadRoot} placeholder="폴더를 선택하세요" aria-label="다운로드 폴더" disabled={loading || folderChoosing} onChange={(event) => patch("downloadRoot", event.target.value, true)} />
-                      <button type="button" className="text-button" disabled={loading || saving || folderChoosing || !onChooseDownloadRoot} onClick={() => void chooseDownloadRoot()}><FluentIcon glyph="\uE8B7" />{folderChoosing ? "선택 중…" : "폴더 선택"}</button>
+                <section className="settings-group" aria-labelledby="settings-storage-title" hidden={activeTab !== "general"}>
+                  <h3 id="settings-storage-title">저장 위치</h3>
+                  <div className="setting-row download-folder-setting" data-tour="download-folder" hidden={activeTab !== "general"}>
+                    <div><strong>다운로드 폴더</strong><span>앨범·이미지·녹화의 저장 위치</span></div>
+                    <div className="setting-path-field">
+                      <div className="setting-path-control">
+                        <input value={draft.downloadRoot} placeholder="폴더를 선택하세요" aria-label="다운로드 폴더" disabled={loading || folderChoosing} onChange={(event) => patch("downloadRoot", event.target.value, true)} />
+                        <button type="button" className="text-button" disabled={loading || saving || folderChoosing || !onChooseDownloadRoot} onClick={() => void chooseDownloadRoot()}><FluentIcon glyph="\uE8B7" />{folderChoosing ? "선택 중…" : "폴더 선택"}</button>
+                      </div>
+                      {folderChoiceError ? <span className="setting-validation-error" role="alert">{folderChoiceError}</span> : null}
                     </div>
-                    {folderChoiceError ? <span className="setting-validation-error" role="alert">{folderChoiceError}</span> : null}
                   </div>
-                </div>
-                <hr className="settings-divider" hidden={activeTab !== "general"} />
-                {onReplayTutorial ? <div className="setting-row settings-tutorial-row" hidden={activeTab !== "general"}>
-                  <div><strong>튜토리얼</strong></div>
-                  <DropdownSelect ariaLabel="튜토리얼 다시 보기" className="settings-tutorial-select" menuMinWidth={148} value="" options={[
-                    { value: "", label: "다시 체험하기" },
-                    ...workspaces.map(workspace => ({ value: workspace.id, label: workspace.label })),
-                  ]} onChange={(source) => {
-                    if (!loading && !saving && !folderChoosing && isContentSource(source)) { close(); onReplayTutorial(source); }
-                  }} />
-                </div> : null}
-                <AutostartSetting active={open && activeTab === "general"} />
-                <div className="setting-row" hidden={activeTab !== "general"}>
-                  <div>
-                    <strong>프라이버시 모드 상태로 시작</strong>
+                </section>
+                <section className="settings-group" aria-labelledby="settings-startup-title" hidden={activeTab !== "general"}>
+                  <h3 id="settings-startup-title">시작과 사용 안내</h3>
+                  {onReplayTutorial ? <div className="setting-row settings-tutorial-row" hidden={activeTab !== "general"}>
+                    <div><strong>튜토리얼</strong></div>
+                    <DropdownSelect ariaLabel="튜토리얼 다시 보기" className="settings-tutorial-select" menuMinWidth={148} value="" options={[
+                      { value: "", label: "다시 체험하기" },
+                      ...workspaces.map(workspace => ({ value: workspace.id, label: workspace.label })),
+                    ]} onChange={(source) => {
+                      if (!loading && !saving && !folderChoosing && isContentSource(source)) { close(); onReplayTutorial(source); }
+                    }} />
+                  </div> : null}
+                  <AutostartSetting active={open && activeTab === "general"} />
+                  <div className="setting-row" hidden={activeTab !== "general"}>
+                    <div>
+                      <strong>프라이버시 모드 상태로 시작</strong>
+                    </div>
+                    <label className="setting-checkbox">
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        aria-label="프라이버시 모드 상태로 시작"
+                        checked={draft.privacyOnStartup ?? true}
+                        onChange={(event) => patch("privacyOnStartup", event.target.checked)}
+                      />
+                    </label>
                   </div>
-                  <label className="setting-checkbox">
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      aria-label="프라이버시 모드 상태로 시작"
-                      checked={draft.privacyOnStartup ?? true}
-                      onChange={(event) => patch("privacyOnStartup", event.target.checked)}
-                    />
-                  </label>
-                </div>
-                <hr className="settings-divider" hidden={activeTab !== "general"} />
-                <section className="storage-usage-panel" aria-labelledby="storage-usage-title" hidden={activeTab !== "general"}>
+                </section>
+                <section className="settings-group storage-usage-panel" aria-labelledby="storage-usage-title" hidden={activeTab !== "general"}>
                   <header className="storage-usage-header">
                     <div>
-                      <span className="eyebrow">STORAGE</span>
-                      <strong id="storage-usage-title">저장공간 사용량</strong>
+                      <h3 id="storage-usage-title">저장공간 사용량</h3>
                       <p>파일이 많으면 계산에 시간이 걸릴 수 있습니다.</p>
                     </div>
                     <button
@@ -722,29 +744,30 @@ export function SettingsDialog({
                     </ul> : null}
                   </> : null}
                 </section>
-                <hr className="settings-divider" hidden={activeTab !== "general"} />
-                <div className="setting-row settings-reset-row" hidden={activeTab !== "general"}>
-                  <div>
-                    <strong>설정 초기화</strong>
-                    <span>화면·미리보기·네트워크 설정만 되돌립니다.</span>
+                <section className="settings-group" aria-labelledby="settings-reset-title" hidden={activeTab !== "general"}>
+                  <h3 id="settings-reset-title">초기화</h3>
+                  <div className="setting-row settings-reset-row" hidden={activeTab !== "general"}>
+                    <div>
+                      <strong>설정 초기화</strong>
+                      <span>화면·미리보기·네트워크 설정만 되돌립니다.</span>
+                    </div>
+                    <button type="button" className="text-button" disabled={maintenanceBusy !== null} onClick={restorePreferenceDefaults}>설정 기본값</button>
                   </div>
-                  <button type="button" className="text-button" disabled={maintenanceBusy !== null} onClick={restorePreferenceDefaults}>설정 기본값</button>
-                </div>
-                {activeTab === "general" && maintenanceMessage ? <p className="maintenance-message" role="status">{maintenanceMessage}</p> : null}
-                <article className="maintenance-item maintenance-item--factory-reset" hidden={activeTab !== "general"}>
-                  <div className="maintenance-copy">
-                    <strong>앱 데이터 완전 초기화</strong>
-                    <p>설정, 검색·다운로드 목록, 작가·그룹 즐겨찾기와 중복 판정 기록을 지웁니다.</p>
-                    <p>받은 파일, 앨범·페이지 즐겨찾기와 작성한 코멘트는 남습니다. 코멘트 작성 권한도 유지됩니다.</p>
-                    <p>앱이 종료되며, 다시 열면 초기화가 적용됩니다.</p>
-                  </div>
-                  <button type="button" className="text-button danger-button" disabled={maintenanceBusy !== null} onClick={() => void runMaintenance({ kind: "factoryReset", confirmation: "RESET_ALL_APP_DATA" })}>{maintenanceBusy === "factoryReset" ? "초기화 준비 중" : "앱 데이터 완전 초기화"}</button>
-                </article>
-                <section className="settings-about-panel" aria-labelledby="settings-about-title" hidden={activeTab !== "general"}>
+                  {activeTab === "general" && maintenanceMessage ? <p className="maintenance-message" role="status">{maintenanceMessage}</p> : null}
+                  <article className="maintenance-item maintenance-item--factory-reset" hidden={activeTab !== "general"}>
+                    <div className="maintenance-copy">
+                      <strong>앱 데이터 완전 초기화</strong>
+                      <p>설정, 검색·다운로드 목록, 작가·그룹 즐겨찾기와 중복 판정 기록을 지웁니다.</p>
+                      <p>받은 파일, 앨범·페이지 즐겨찾기와 작성한 코멘트는 남습니다. 코멘트 작성 권한도 유지됩니다.</p>
+                      <p>앱이 종료되며, 다시 열면 초기화가 적용됩니다.</p>
+                    </div>
+                    <button type="button" className="text-button danger-button" disabled={maintenanceBusy !== null} onClick={() => void runMaintenance({ kind: "factoryReset", confirmation: "RESET_ALL_APP_DATA" })}>{maintenanceBusy === "factoryReset" ? "초기화 준비 중" : "앱 데이터 완전 초기화"}</button>
+                  </article>
+                </section>
+                <section className="settings-group settings-about-panel" aria-labelledby="settings-about-title" hidden={activeTab !== "general"}>
                   <header>
                     <div>
-                      <span className="eyebrow">ABOUT</span>
-                      <strong id="settings-about-title">프로그램 정보</strong>
+                      <h3 id="settings-about-title">프로그램 정보</h3>
                     </div>
                     <span className="settings-about-version">v{packageMetadata.version}</span>
                   </header>
@@ -758,99 +781,101 @@ export function SettingsDialog({
                   </div>
                   <p className="settings-about-message" role="status" aria-live="polite">{updateMessage}</p>
                 </section>
-                <div className="setting-row" hidden={activeTab !== "hitomi"}>
-                  <div><strong>앨범 카드 최대 열 수</strong><span>창이 넓어도 설정한 열 수를 넘지 않습니다</span></div>
-                  <div className="range-wrap"><input id="settings-max-columns" aria-label="앨범 카드 최대 열 수" type="range" min="1" max="4" step="1" value={draft.maxColumns} onChange={(event) => { const value = Number(event.target.value); patch("maxColumns", value); previewLayout(value, draft.previewWidth); }} /><output htmlFor="settings-max-columns">{draft.maxColumns}열</output></div>
-                </div>
-                <div className="setting-row" hidden={activeTab !== "hitomi"}>
-                  <div><strong>Hitomi 카드 미리보기 크기</strong><span>Hitomi Explore·Auto Find·Downloads 카드에 적용</span></div>
-                  <div className="range-wrap"><input id="settings-preview-width" aria-label="Hitomi 카드 미리보기 크기" type="range" min="0" max={GALLERY_PREVIEW_PRESETS.length - 1} step="1" value={galleryPreviewPresetIndex(draft.previewWidth)} onChange={(event) => { const preset = GALLERY_PREVIEW_PRESETS[Number(event.target.value)] ?? GALLERY_PREVIEW_PRESETS[2]!; patch("previewWidth", preset.width); previewLayout(draft.maxColumns, preset.width); }} /><output htmlFor="settings-preview-width">{draft.previewWidth}px</output></div>
-                </div>
-                <div className="setting-row" hidden={activeTab !== "hitomi"}>
-                  <div><strong>Related galleries 미리보기 크기</strong><span>Floating Detail 안의 Related galleries에만 적용</span></div>
-                  <div className="range-wrap"><input id="settings-related-preview-width" aria-label="Related galleries 미리보기 크기" type="range" min="180" max="320" step="20" value={draft.relatedPreviewWidth} onChange={(event) => patch("relatedPreviewWidth", Number(event.target.value))} /><output htmlFor="settings-related-preview-width">{draft.relatedPreviewWidth}px</output></div>
-                </div>
-                <div className="setting-row" hidden={activeTab !== "hitomi"}>
-                  <div>
-                    <strong>Hitomi 페이지당 앨범 수</strong>
-                    <span>한 페이지에 맞춰 자동으로 더 추가될 수 있음.</span>
-                  </div>
-                  <div className="range-wrap">
-                    <input
-                      id="settings-explore-page-size"
-                      aria-label="Hitomi 페이지당 앨범 수"
-                      type="range"
-                      min="10"
-                      max="200"
-                      step="10"
-                      value={draft.explorePageSize}
-                      onChange={(event) => patch("explorePageSize", Number(event.target.value))}
-                    />
-                    <output htmlFor="settings-explore-page-size">{draft.explorePageSize}개</output>
-                  </div>
-                </div>
-                <hr className="settings-divider" hidden={activeTab !== "hitomi"} />
-                {activeTab === "hitomi" ? <>
-                  <section className="search-rules-panel" aria-labelledby="search-rules-title">
-                    <header>
-                      <span className="eyebrow">GLOBAL SEARCH RULES</span>
-                      <h3 id="search-rules-title">Explore·자동탐색에 적용할 태그</h3>
-                      <p>한 줄에 하나씩 또는 쉼표로 구분. 새 검색과 자동탐색 후보에 적용됩니다.</p>
-                    </header>
-                    <div className="search-rule-fields">
-                      <label>
-                        <strong>필수 포함 태그</strong>
-                        <span>모든 검색의 포함 조건에 자동으로 추가됩니다.</span>
-                        <textarea
-                          aria-label="모든 검색 필수 포함 태그"
-                          value={includeTagInput}
-                          placeholder={"female:glasses\nwebtoon"}
-                          onChange={(event) => {
-                            setIncludeTagInput(event.target.value);
-                            patch("searchIncludeTags", parseGlobalSearchTagInput(event.target.value), true);
-                          }}
-                        />
-                      </label>
-                      <label>
-                        <strong>항상 제외할 태그</strong>
-                        <span>개별 검색이 같은 태그를 요구해도 제외 조건이 우선합니다.</span>
-                        <textarea
-                          aria-label="모든 검색 제외 태그"
-                          value={excludeTagInput}
-                          placeholder={"male:glasses\nfull_color"}
-                          onChange={(event) => {
-                            setExcludeTagInput(event.target.value);
-                            patch("searchExcludeTags", parseGlobalSearchTagInput(event.target.value), true);
-                          }}
-                        />
-                      </label>
-                    </div>
-                    {overlappingSearchTags.length ? (
-                      <p className="inline-error" role="alert">포함과 제외에 동시에 지정된 태그를 정리하세요: {overlappingSearchTags.join(", ")}</p>
-                    ) : null}
-                  </section>
+                <section className="settings-group" aria-labelledby="settings-hitomi-display-title" hidden={activeTab !== "hitomi"}>
+                  <h3 id="settings-hitomi-display-title">카드와 목록</h3>
                   <div className="setting-row" hidden={activeTab !== "hitomi"}>
-                    <SettingCopy
-                      title="Auto Find 기록 기준"
-                      summary="처음 탐색하는 작가·그룹의 시작점을 정합니다."
-                      detail="‘새 작품만 추가’의 첫 탐색과 자동 재탐색에 적용됩니다. ‘가장 최근 소유 작품 이후’는 검증 완료·격리 소유본 중 가장 높은 작품번호를 기준으로 하며, 보유본이 없으면 전체 기간을 확인합니다."
-                    />
-                    <div className="settings-select-control">
-                      <select
-                        aria-label="Auto Find 기록 기준"
-                        value={draft.autoFindHistoryMode}
-                        onChange={(event) => patch("autoFindHistoryMode", event.target.value as SettingsSnapshot["autoFindHistoryMode"])}
-                      >
-                        <option value="include_all_history">전체 기록 포함</option>
-                        <option value="newer_than_latest_owned">가장 최근 소유 작품 이후</option>
-                      </select>
-                      <FluentIcon glyph="\uE70D" />
+                    <div><strong>앨범 카드 최대 열 수</strong><span>창이 넓어도 설정한 열 수를 넘지 않습니다</span></div>
+                    <div className="range-wrap"><SettingRange id="settings-max-columns" aria-label="앨범 카드 최대 열 수" min="1" max="4" step="1" value={draft.maxColumns} onChange={(event) => { const value = Number(event.target.value); patch("maxColumns", value); previewLayout(value, draft.previewWidth); }} /><output htmlFor="settings-max-columns">{draft.maxColumns}열</output></div>
+                  </div>
+                  <div className="setting-row" hidden={activeTab !== "hitomi"}>
+                    <div><strong>Hitomi 카드 미리보기 크기</strong><span>Hitomi Explore·Auto Find·Downloads 카드에 적용</span></div>
+                    <div className="range-wrap"><SettingRange id="settings-preview-width" aria-label="Hitomi 카드 미리보기 크기" min="0" max={HITOMI_PREVIEW_PRESETS.length - 1} step="1" value={galleryPreviewPresetIndex(draft.previewWidth)} onChange={(event) => { const preset = HITOMI_PREVIEW_PRESETS[Number(event.target.value)] ?? HITOMI_PREVIEW_PRESETS[2]!; patch("previewWidth", preset.width); previewLayout(draft.maxColumns, preset.width); }} /><output htmlFor="settings-preview-width">{draft.previewWidth}px</output></div>
+                  </div>
+                  <div className="setting-row" hidden={activeTab !== "hitomi"}>
+                    <div><strong>Related galleries 미리보기 크기</strong><span>Floating Detail 안의 Related galleries에만 적용</span></div>
+                    <div className="range-wrap"><SettingRange id="settings-related-preview-width" aria-label="Related galleries 미리보기 크기" min={RELATED_PREVIEW_WIDTHS[0]} max={RELATED_PREVIEW_WIDTHS.at(-1)} step="20" value={draft.relatedPreviewWidth} onChange={(event) => patch("relatedPreviewWidth", Number(event.target.value))} /><output htmlFor="settings-related-preview-width">{draft.relatedPreviewWidth}px</output></div>
+                  </div>
+                  <div className="setting-row" hidden={activeTab !== "hitomi"}>
+                    <div>
+                      <strong>Hitomi 페이지당 앨범 수</strong>
+                      <span>한 페이지에 맞춰 자동으로 더 추가될 수 있음.</span>
+                    </div>
+                    <div className="range-wrap">
+                      <SettingRange
+                        id="settings-explore-page-size"
+                        aria-label="Hitomi 페이지당 앨범 수"
+                        min="10"
+                        max="200"
+                        step="10"
+                        value={draft.explorePageSize}
+                        onChange={(event) => patch("explorePageSize", Number(event.target.value))}
+                      />
+                      <output htmlFor="settings-explore-page-size">{draft.explorePageSize}개</output>
                     </div>
                   </div>
-                  <section className="search-catalog-panel" aria-labelledby="search-catalog-title">
+                </section>
+                {activeTab === "hitomi" ? <>
+                  <section className="settings-group" aria-labelledby="settings-rules-title">
+                    <h3 id="settings-rules-title">탐색 규칙</h3>
+                    <section className="search-rules-panel" aria-labelledby="search-rules-title">
+                      <header>
+                        <h4 id="search-rules-title">Explore·자동탐색에 적용할 태그</h4>
+                        <p>한 줄에 하나씩 또는 쉼표로 구분. 새 검색과 자동탐색 후보에 적용됩니다.</p>
+                      </header>
+                      <div className="search-rule-fields">
+                        <label>
+                          <strong>필수 포함 태그</strong>
+                          <span>모든 검색의 포함 조건에 자동으로 추가됩니다.</span>
+                          <textarea
+                            aria-label="모든 검색 필수 포함 태그"
+                            value={includeTagInput}
+                            placeholder={"female:glasses\nwebtoon"}
+                            onChange={(event) => {
+                              setIncludeTagInput(event.target.value);
+                              patch("searchIncludeTags", parseGlobalSearchTagInput(event.target.value), true);
+                            }}
+                          />
+                        </label>
+                        <label>
+                          <strong>항상 제외할 태그</strong>
+                          <span>개별 검색이 같은 태그를 요구해도 제외 조건이 우선합니다.</span>
+                          <textarea
+                            aria-label="모든 검색 제외 태그"
+                            value={excludeTagInput}
+                            placeholder={"male:glasses\nfull_color"}
+                            onChange={(event) => {
+                              setExcludeTagInput(event.target.value);
+                              patch("searchExcludeTags", parseGlobalSearchTagInput(event.target.value), true);
+                            }}
+                          />
+                        </label>
+                      </div>
+                      {overlappingSearchTags.length ? (
+                        <p className="inline-error" role="alert">포함과 제외에 동시에 지정된 태그를 정리하세요: {overlappingSearchTags.join(", ")}</p>
+                      ) : null}
+                    </section>
+                    <div className="setting-row" hidden={activeTab !== "hitomi"}>
+                      <SettingCopy
+                        title="Auto Find 기록 기준"
+                        summary="처음 탐색하는 작가·그룹의 시작점을 정합니다."
+                        detail="‘새 작품만 추가’의 첫 탐색과 자동 재탐색에 적용됩니다. ‘가장 최근 소유 작품 이후’는 검증 완료·격리 소유본 중 가장 높은 작품번호를 기준으로 하며, 보유본이 없으면 전체 기간을 확인합니다."
+                      />
+                      <div className="settings-select-control">
+                        <select
+                          aria-label="Auto Find 기록 기준"
+                          value={draft.autoFindHistoryMode}
+                          onChange={(event) => patch("autoFindHistoryMode", event.target.value as SettingsSnapshot["autoFindHistoryMode"])}
+                        >
+                          <option value="include_all_history">전체 기록 포함</option>
+                          <option value="newer_than_latest_owned">가장 최근 소유 작품 이후</option>
+                        </select>
+                        <FluentIcon glyph="\uE70D" />
+                      </div>
+                    </div>
+                  </section>
+                  <section className="settings-group search-catalog-panel" aria-labelledby="search-catalog-title">
                     <header>
                       <div>
-                        <span className="eyebrow">SEARCH AUTOCOMPLETE</span>
                         <h3 id="search-catalog-title">검색어 자동완성 데이터</h3>
                         <p>Hitomi의 태그·작가·그룹 목록을 내려받아 Explore 검색 제안을 최신 상태로 유지합니다.</p>
                       </div>
@@ -877,10 +902,9 @@ export function SettingsDialog({
                       {tagCatalogStatus?.lastErrorMessage ? <small>최근 실패: {tagCatalogStatus.lastErrorMessage}</small> : null}
                     </div>
                   </section>
-                  <section className="exclusion-manager" aria-labelledby="exclusion-manager-title">
+                  <section className="settings-group exclusion-manager" aria-labelledby="exclusion-manager-title">
                     <header className="exclusion-manager-header">
                       <div>
-                        <span className="eyebrow">EXCLUDED ALBUMS</span>
                         <h3 id="exclusion-manager-title">제외된 앨범</h3>
                       </div>
                       <div className="exclusion-manager-actions">
@@ -957,11 +981,10 @@ export function SettingsDialog({
                               </article>
                             ))}
                             {visibleExclusions.length < exclusions.length ? (
-                              <button
-                                type="button"
-                                className="text-button exclusion-load-more"
-                                onClick={() => setVisibleExclusionCount((current) => current + EXCLUSION_RENDER_BATCH)}
-                              >더 보기 ({(exclusions.length - visibleExclusions.length).toLocaleString("ko-KR")}개 남음)</button>
+                              <LoadMoreButton
+                                count={<> ({(exclusions.length - visibleExclusions.length).toLocaleString("ko-KR")}개 남음)</>}
+                                onClick={() => setVisibleExclusionCount(current => current + EXCLUSION_RENDER_BATCH)}
+                              />
                             ) : null}
                           </div>
                         ) : null}
@@ -969,50 +992,52 @@ export function SettingsDialog({
                     ) : null}
                   </section>
                 </> : null}
-                <hr className="settings-divider" hidden={activeTab !== "hitomi"} />
-                <div className="setting-row" hidden={activeTab !== "hitomi"}>
-                  <div>
-                    <strong>갤러리 폴더 이름</strong>
-                    <span>{"사용가능 인자 : {artist}, {title}, {group}, {id}"}</span>
-                    <span aria-live="polite">미리보기 : {folderPreview || "(확인 중)"}</span>
-                    {folderPreviewError ? <span className="setting-validation-error" role="alert">{folderPreviewError}</span> : null}
+                <section className="settings-group" aria-labelledby="settings-download-title" hidden={activeTab !== "hitomi"}>
+                  <h3 id="settings-download-title">다운로드와 판본</h3>
+                  <div className="setting-row" hidden={activeTab !== "hitomi"}>
+                    <div>
+                      <strong>갤러리 폴더 이름</strong>
+                      <span>{"사용가능 인자 : {artist}, {title}, {group}, {id}"}</span>
+                      <span aria-live="polite">미리보기 : {folderPreview || "(확인 중)"}</span>
+                      {folderPreviewError ? <span className="setting-validation-error" role="alert">{folderPreviewError}</span> : null}
+                    </div>
+                    <div>
+                      <input
+                        value={draft.folderNameTemplate}
+                        aria-label="갤러리 폴더 이름 템플릿"
+                        maxLength={512}
+                        onChange={(event) => patch("folderNameTemplate", event.target.value, true)}
+                      />
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => patch("folderNameTemplate", DEFAULT_FOLDER_NAME_TEMPLATE)}
+                      >
+                        기본값 복원
+                      </button>
+                    </div>
                   </div>
-                  <div>
-                    <input
-                      value={draft.folderNameTemplate}
-                      aria-label="갤러리 폴더 이름 템플릿"
-                      maxLength={512}
-                      onChange={(event) => patch("folderNameTemplate", event.target.value, true)}
+                  <div className="setting-row" hidden={activeTab !== "hitomi"}>
+                    <SettingCopy
+                      title="다운로드 판본 자동 판정"
+                      summary="확실한 포함·거의 동일 판본만 자동 추천하거나 격리합니다."
+                      detail={DOWNLOAD_OVERLAP_AUTO_HELP}
                     />
-                    <button
-                      type="button"
-                      className="text-button"
-                      onClick={() => patch("folderNameTemplate", DEFAULT_FOLDER_NAME_TEMPLATE)}
-                    >
-                      기본값 복원
-                    </button>
+                    <div className="settings-select-control">
+                      <select
+                        aria-label="다운로드 판본 자동 판정"
+                        value={draft.downloadOverlapAutoMode}
+                        onChange={(event) => patch("downloadOverlapAutoMode", event.target.value as SettingsSnapshot["downloadOverlapAutoMode"])}
+                      >
+                        <option value="off">사용 안 함</option>
+                        <option value="recommend">추천만 표시</option>
+                        <option value="strict_quarantine">안전 기준 자동 정리</option>
+                      </select>
+                      <FluentIcon glyph="\uE70D" />
+                    </div>
                   </div>
-                </div>
-                <div className="setting-row" hidden={activeTab !== "hitomi"}>
-                  <SettingCopy
-                    title="다운로드 판본 자동 판정"
-                    summary="확실한 포함·거의 동일 판본만 자동 추천하거나 격리합니다."
-                    detail={DOWNLOAD_OVERLAP_AUTO_HELP}
-                  />
-                  <div className="settings-select-control">
-                    <select
-                      aria-label="다운로드 판본 자동 판정"
-                      value={draft.downloadOverlapAutoMode}
-                      onChange={(event) => patch("downloadOverlapAutoMode", event.target.value as SettingsSnapshot["downloadOverlapAutoMode"])}
-                    >
-                      <option value="off">사용 안 함</option>
-                      <option value="recommend">추천만 표시</option>
-                      <option value="strict_quarantine">안전 기준 자동 정리</option>
-                    </select>
-                    <FluentIcon glyph="\uE70D" />
-                  </div>
-                </div>
-                <section className="settings-performance-group" aria-labelledby="settings-performance-title" hidden={activeTab !== "hitomi"}>
+                </section>
+                <section className="settings-group settings-performance-group" aria-labelledby="settings-performance-title" hidden={activeTab !== "hitomi"}>
                 <h3 id="settings-performance-title">다운로드·처리 속도</h3>
                 <div className="setting-row">
                   <div><strong>동시 이미지 요청</strong><span>안정 기본값 5</span></div>
@@ -1053,9 +1078,9 @@ export function SettingsDialog({
                   />
                 </div>
                 </section>
-                <section className="maintenance-panel" aria-labelledby="maintenance-panel-title" hidden={activeTab !== "hitomi"}>
+                <section className="settings-group maintenance-panel" aria-labelledby="maintenance-panel-title" hidden={activeTab !== "hitomi"}>
                   <header className="maintenance-panel-header">
-                    <strong id="maintenance-panel-title">저장 데이터 관리</strong>
+                    <h3 id="maintenance-panel-title">저장 데이터 관리</h3>
                   </header>
                   {maintenanceMessage ? <p className="maintenance-message" role="status">{maintenanceMessage}</p> : null}
                   <div className="maintenance-list">
@@ -1082,12 +1107,15 @@ export function SettingsDialog({
                     </article>
                   </div>
                 </section>
-                <div className="setting-row" hidden={activeTab !== "chzzk"}>
-                  <SettingCopy title="CHZZK 녹화에 SSD 사용" summary={recordingStorageSummary}
-                    detail="다운로드 폴더가 SSD이면 다른 경로를 쓰지 않습니다. HDD일 때만 20 GB 이상 여유가 있는 SSD를 사용하고, 검증 후 다운로드 폴더로 이동합니다. 끄더라도 기존 녹화의 이동은 계속됩니다." />
-                  <label className="setting-checkbox"><input type="checkbox" role="switch" aria-label="CHZZK 녹화에 SSD 사용" checked={directSsd || (draft.chzzkSsdStaging ?? false)} disabled={directSsd || !!recordingStorage && !recordingStorage.stagingAvailable && !draft.chzzkSsdStaging}
-                    onChange={(event) => patch("chzzkSsdStaging", event.target.checked)} /><span>{directSsd ? "직접 저장" : draft.chzzkSsdStaging ? "사용 중" : "사용 안 함"}</span></label>
-                </div>
+                <section className="settings-group" aria-labelledby="settings-recording-title" hidden={activeTab !== "chzzk"}>
+                  <h3 id="settings-recording-title">녹화 저장</h3>
+                  <div className="setting-row" hidden={activeTab !== "chzzk"}>
+                    <SettingCopy title="CHZZK 녹화에 SSD 사용" summary={recordingStorageSummary}
+                      detail="다운로드 폴더가 SSD이면 다른 경로를 쓰지 않습니다. HDD일 때만 20 GB 이상 여유가 있는 SSD를 사용하고, 검증 후 다운로드 폴더로 이동합니다. 끄더라도 기존 녹화의 이동은 계속됩니다." />
+                    <label className="setting-checkbox"><input type="checkbox" role="switch" aria-label="CHZZK 녹화에 SSD 사용" checked={directSsd || (draft.chzzkSsdStaging ?? false)} disabled={directSsd || !!recordingStorage && !recordingStorage.stagingAvailable && !draft.chzzkSsdStaging}
+                      onChange={(event) => patch("chzzkSsdStaging", event.target.checked)} /><span>{directSsd ? "직접 저장" : draft.chzzkSsdStaging ? "사용 중" : "사용 안 함"}</span></label>
+                  </div>
+                </section>
               </> : null}
               {activeTab === "danbooru" ? (
                 <DanbooruSettingsPanel
@@ -1119,7 +1147,7 @@ function ImagePreviewSettings({ source }: { source: ImagePreviewSource }) {
     <div className="setting-row">
       <SettingCopy title="미리보기 크기" summary="탐색·즐겨찾기·다운로드 카드에 바로 적용" />
       <div className="range-wrap">
-        <input id={`settings-${source}-preview-width`} aria-label={`${name} 카드 미리보기 크기`} type="range"
+        <SettingRange id={`settings-${source}-preview-width`} aria-label={`${name} 카드 미리보기 크기`}
           min="0" max={IMAGE_PREVIEW_WIDTHS.length - 1} step="1" value={IMAGE_PREVIEW_WIDTHS.indexOf(width)}
           onChange={event => save(IMAGE_PREVIEW_WIDTHS[Number(event.target.value)] ?? 180)} />
         <output htmlFor={`settings-${source}-preview-width`}>{width}px</output>
@@ -1151,7 +1179,7 @@ function VideoPreviewSettings({ source }: { source: VideoPreviewSource }) {
     <div className="setting-row">
       <SettingCopy title="미리보기 크기" summary="탐색 카드에 바로 적용" />
       <div className="range-wrap">
-        <input id={`settings-${source}-preview-width`} aria-label={`${name} 카드 미리보기 크기`} type="range"
+        <SettingRange id={`settings-${source}-preview-width`} aria-label={`${name} 카드 미리보기 크기`}
           min="0" max={VIDEO_PREVIEW_WIDTHS.length - 1} step="1" value={VIDEO_PREVIEW_WIDTHS.indexOf(width)}
           onChange={event => save(VIDEO_PREVIEW_WIDTHS[Number(event.target.value)] ?? 320)} />
         <output htmlFor={`settings-${source}-preview-width`}>{width}px</output>
@@ -1188,63 +1216,70 @@ function DanbooruSettingsPanel({
   });
   return (
     <div className="danbooru-settings-panel">
-      <div className="setting-row">
-        <div><strong>카드 미리보기 크기</strong><span>Danbooru Explore·Downloads 카드에만 적용합니다.</span></div>
-        <div className="range-wrap">
-          <input id="settings-danbooru-preview-width" aria-label="Danbooru 카드 미리보기 크기" type="range" min="0" max={GALLERY_PREVIEW_PRESETS.length - 1} step="1" value={galleryPreviewPresetIndex(settings.danbooruPreviewWidth)} onChange={(event) => { const preset = GALLERY_PREVIEW_PRESETS[Number(event.target.value)] ?? GALLERY_PREVIEW_PRESETS[1]!; onSettingsChange("danbooruPreviewWidth", preset.width); }} />
-          <output htmlFor="settings-danbooru-preview-width">{settings.danbooruPreviewWidth}px</output>
+      <section className="settings-group" aria-labelledby="settings-danbooru-display-title">
+        <h3 id="settings-danbooru-display-title">카드와 목록</h3>
+        <div className="setting-row">
+          <div><strong>카드 미리보기 크기</strong><span>Danbooru Explore·Downloads 카드에만 적용합니다.</span></div>
+          <div className="range-wrap">
+            <SettingRange id="settings-danbooru-preview-width" aria-label="Danbooru 카드 미리보기 크기" min="0" max={GALLERY_PREVIEW_PRESETS.length - 1} step="1" value={galleryPreviewPresetIndex(settings.danbooruPreviewWidth)} onChange={(event) => { const preset = GALLERY_PREVIEW_PRESETS[Number(event.target.value)] ?? GALLERY_PREVIEW_PRESETS[1]!; onSettingsChange("danbooruPreviewWidth", preset.width); }} />
+            <output htmlFor="settings-danbooru-preview-width">{settings.danbooruPreviewWidth}px</output>
+          </div>
         </div>
-      </div>
-      <div className="setting-row">
-        <div><strong>카드 이미지 품질</strong><span>고화질 미리보기 · 영상은 상세보기에서 재생</span></div>
-        <span className="settings-fixed-value">고화질 고정</span>
-      </div>
-      <div className="setting-row">
-        <div><strong>페이지당 post 수</strong><span>마지막 행이 차도록 개수를 조정합니다. 최대 100개.</span></div>
-        <div className="range-wrap">
-          <input id="settings-danbooru-page-size" aria-label="Danbooru 페이지당 post 수" type="range" min="10" max="100" step="10" value={settings.danbooruPageSize} onChange={(event) => onSettingsChange("danbooruPageSize", Number(event.target.value))} />
-          <output htmlFor="settings-danbooru-page-size">{settings.danbooruPageSize}개</output>
+        <div className="setting-row">
+          <div><strong>카드 이미지 품질</strong><span>고화질 미리보기 · 영상은 상세보기에서 재생</span></div>
+          <span className="settings-fixed-value">고화질 고정</span>
         </div>
-      </div>
-      <hr className="settings-divider" />
-      <div className="setting-row">
-        <div><strong>기본 정렬</strong><span>최신순 외 정렬은 무료 검색의 일반 조건 1개를 사용합니다.</span></div>
-        <DropdownSelect
-          ariaLabel="Danbooru 기본 정렬"
-          className="settings-dropdown"
-          value={filters.sort}
-          options={DANBOORU_SORTS}
-          onChange={(sort) => onChange({ ...filters, sort })}
-        />
-      </div>
-      <div className="setting-row">
-        <div><strong>기본 등급</strong><span>4종: General(g), Sensitive(s), Questionable(q), Explicit(e)</span></div>
-        <div className="danbooru-settings-checks">
-          {DANBOORU_RATINGS.map((rating) => <label key={rating.value} title={rating.description}><input type="checkbox" checked={filters.ratings.includes(rating.value)} onChange={(event) => toggleRating(rating.value, event.target.checked)} /> {rating.label}</label>)}
+        <div className="setting-row">
+          <div><strong>페이지당 post 수</strong><span>마지막 행이 차도록 개수를 조정합니다. 최대 100개.</span></div>
+          <div className="range-wrap">
+            <SettingRange id="settings-danbooru-page-size" aria-label="Danbooru 페이지당 post 수" min="10" max="100" step="10" value={settings.danbooruPageSize} onChange={(event) => onSettingsChange("danbooruPageSize", Number(event.target.value))} />
+            <output htmlFor="settings-danbooru-page-size">{settings.danbooruPageSize}개</output>
+          </div>
         </div>
-      </div>
-      <div className="setting-row">
-        <div><strong>기본 파일 형식</strong><span>미선택 또는 전체 선택은 형식을 제한하지 않습니다.</span></div>
-        <div className="danbooru-settings-checks is-files">
-          {DANBOORU_FILE_TYPES.map((fileType) => <label key={fileType.value}><input type="checkbox" checked={filters.fileTypes.includes(fileType.value)} onChange={(event) => toggleFileType(fileType.value, event.target.checked)} /> {fileType.label}</label>)}
+      </section>
+      <section className="settings-group" aria-labelledby="settings-danbooru-search-title">
+        <h3 id="settings-danbooru-search-title">검색 기본값</h3>
+        <div className="setting-row">
+          <div><strong>기본 정렬</strong><span>최신순 외 정렬은 무료 검색의 일반 조건 1개를 사용합니다.</span></div>
+          <DropdownSelect
+            ariaLabel="Danbooru 기본 정렬"
+            className="settings-dropdown"
+            value={filters.sort}
+            options={DANBOORU_SORTS}
+            onChange={(sort) => onChange({ ...filters, sort })}
+          />
         </div>
-      </div>
-      <details className="danbooru-metatag-guide" aria-labelledby="danbooru-metatag-guide-title">
-        <summary id="danbooru-metatag-guide-title">검색 제한과 메타데이터 <FluentIcon glyph="\uE70D" /></summary>
-        <p>익명·무료 Member는 제한 대상 조건을 최대 2개 사용할 수 있습니다.</p>
-        <div className="danbooru-metatag-groups">
-          <article><strong>고정 선택 값</strong><p>등급은 정확히 4종이며 관계는 존재 여부나 post ID를 받습니다.</p><code>rating:g|s|q|e · parent:any|none|ID · child:any|none|ID · filetype:jpg|png|gif|webp|avif|webm|mp4|zip</code></article>
-          <article><strong>범위·비교 입력</strong><p>날짜 범위와 수치 비교를 같은 문법으로 조합할 수 있습니다.</p><code>date:2026-08-01..2026-08-31 · score:&gt;=20 · favcount:&gt;=5 · width:&gt;=1600 · ratio:&gt;1</code></article>
-          <article><strong>제한에서 제외</strong><p>일반 태그 2개와 함께 추가해도 슬롯을 쓰지 않습니다.</p><code>status rating limit is id date age filesize filetype parent child md5 width height duration mpixels ratio score upvote downvotes favcount embedded tagcount pixiv_id pixiv</code></article>
-          <article><strong>제한에 포함</strong><p>각 종류가 일반 태그와 같은 슬롯을 사용합니다.</p><code>order source pool user fav favgroup has ai note comment commentary search wildcards</code></article>
-          <article><strong>정렬 값</strong><p>최근 2일은 점수·최신성, 일주일·한 달은 최근 7일·30일에 등록된 작품의 누적 점수순입니다.</p><code>order:id_asc · order:rank · order:score · order:filesize</code></article>
+        <div className="setting-row">
+          <div><strong>기본 등급</strong><span>4종: General(g), Sensitive(s), Questionable(q), Explicit(e)</span></div>
+          <div className="danbooru-settings-checks">
+            {DANBOORU_RATINGS.map((rating) => <label key={rating.value} title={rating.description}><input type="checkbox" checked={filters.ratings.includes(rating.value)} onChange={(event) => toggleRating(rating.value, event.target.checked)} /> {rating.label}</label>)}
+          </div>
         </div>
-      </details>
-      <hr className="settings-divider" />
-      <div className="setting-row settings-reset-row">
-        <div><strong>Danbooru 기본값 초기화</strong><span>카드·페이지·검색 기본값을 되돌립니다.</span></div>
-        <button type="button" className="text-button" onClick={onReset}>Danbooru 기본값</button>
-      </div>
+        <div className="setting-row">
+          <div><strong>기본 파일 형식</strong><span>미선택 또는 전체 선택은 형식을 제한하지 않습니다.</span></div>
+          <div className="danbooru-settings-checks is-files">
+            {DANBOORU_FILE_TYPES.map((fileType) => <label key={fileType.value}><input type="checkbox" checked={filters.fileTypes.includes(fileType.value)} onChange={(event) => toggleFileType(fileType.value, event.target.checked)} /> {fileType.label}</label>)}
+          </div>
+        </div>
+        <details className="danbooru-metatag-guide" aria-labelledby="danbooru-metatag-guide-title">
+          <summary id="danbooru-metatag-guide-title">검색 제한과 메타데이터 <FluentIcon glyph="\uE70D" /></summary>
+          <p>익명·무료 Member는 제한 대상 조건을 최대 2개 사용할 수 있습니다.</p>
+          <div className="danbooru-metatag-groups">
+            <article><strong>고정 선택 값</strong><p>등급은 정확히 4종이며 관계는 존재 여부나 post ID를 받습니다.</p><code>rating:g|s|q|e · parent:any|none|ID · child:any|none|ID · filetype:jpg|png|gif|webp|avif|webm|mp4|zip</code></article>
+            <article><strong>범위·비교 입력</strong><p>날짜 범위와 수치 비교를 같은 문법으로 조합할 수 있습니다.</p><code>date:2026-08-01..2026-08-31 · score:&gt;=20 · favcount:&gt;=5 · width:&gt;=1600 · ratio:&gt;1</code></article>
+            <article><strong>제한에서 제외</strong><p>일반 태그 2개와 함께 추가해도 슬롯을 쓰지 않습니다.</p><code>status rating limit is id date age filesize filetype parent child md5 width height duration mpixels ratio score upvote downvotes favcount embedded tagcount pixiv_id pixiv</code></article>
+            <article><strong>제한에 포함</strong><p>각 종류가 일반 태그와 같은 슬롯을 사용합니다.</p><code>order source pool user fav favgroup has ai note comment commentary search wildcards</code></article>
+            <article><strong>정렬 값</strong><p>최근 2일은 점수·최신성, 일주일·한 달은 최근 7일·30일에 등록된 작품의 누적 점수순입니다.</p><code>order:id_asc · order:rank · order:score · order:filesize</code></article>
+          </div>
+        </details>
+      </section>
+      <section className="settings-group" aria-labelledby="settings-danbooru-reset-title">
+        <h3 id="settings-danbooru-reset-title">초기화</h3>
+        <div className="setting-row settings-reset-row">
+          <div><strong>Danbooru 기본값 초기화</strong><span>카드·페이지·검색 기본값을 되돌립니다.</span></div>
+          <button type="button" className="text-button" onClick={onReset}>Danbooru 기본값</button>
+        </div>
+      </section>
     </div>
   );
 }

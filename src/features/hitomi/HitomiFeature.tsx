@@ -7,6 +7,9 @@ import type { NavigationOrigin } from "../../state/navigationCheckpoint";
 import { readDetailPositions, saveDetailPosition } from "../../state/detailPositions";
 import { SerializedReviewWork, nextManualReviewIndex, settleManualReviewSession } from "../../state/manualReviewFlow";
 import { overlapEvidenceKey } from "../../downloadOverlap/groupReview";
+import { useNextComparison } from "../../downloadOverlap/useNextComparison";
+import type { ComparisonTarget } from "../../downloadOverlap/comparisonPrefetch";
+import type { PageEvidenceLoader } from "../../downloadOverlap/useGroupPageEvidence";
 import { DownloadOverlapReviewCache } from "../../state/downloadOverlapReviewCache";
 import { persistNativeCheckpoint } from "../../api/workConsole";
 import { useWorkQueue } from "../../hooks/useWorkQueue";
@@ -63,12 +66,15 @@ import {
   type SessionDownloadActivity,
 } from "../../components/ActivityDrawer";
 import { AutoFindRefreshDialog } from "../../components/AutoFindRefreshDialog";
-import { AutoFindPager } from "../../components/AutoFindPager";
+import { ListPager } from "../../components/ListNavigation";
 import { DetailWorkspace } from "../../components/DetailWorkspace";
 import { DownloadArtistFolderGrid } from "../../components/DownloadArtistFolderGrid";
 import { DuplicateReviewDialog } from "../../components/DuplicateReviewDialog";
 import { executeEditionBatch, watchRemoval, type EditionBatchHandler, type EditionBatchProgress } from '../../downloadOverlap/editionBatch';
 import { OverlapBatchStatus } from '../../components/OverlapBatchStatus';
+import { OverlapReadabilityNotice } from "../../components/OverlapReadabilityNotice";
+import { ToastSlot } from "../../app/ToastStack";
+import { recordPairDuration } from "../../downloadOverlap/readabilityTiming";
 import { DownloadOverlapReviewDialog } from "../../components/DownloadOverlapReviewDialog";
 import { ExploreContextBar, type ExploreContextTab } from "../../components/ExploreContextBar";
 import { InternalDuplicateDialog } from "../../components/InternalDuplicateDialog";
@@ -121,7 +127,7 @@ import {
 import { mergeDownloadEntries, mergeDownloadLibraryPage, mergeGalleryDetail, mergeGalleryPage } from "../../state/galleryProjection";
 import { galleryQueryReducer, initialGalleryQueryState, type GalleryQueryState } from "../../state/galleryQuery";
 import { GalleryVisibilityControls } from "../../components/GalleryVisibilityControls";
-import { type ExploreVisibility, omittedExploreIds, readExploreVisibility, saveExploreVisibility } from "../../state/exploreVisibility";
+import { omittedExploreIds, readExploreVisibility, saveExploreVisibility } from "../../state/exploreVisibility";
 import { ExplorePageSession } from "../../state/explorePageSession";
 import { isPendingAutoFindCandidate, visibleGalleries } from "../../state/selectors";
 import { useVisibleGalleries } from "../../hooks/useVisibleGalleries";
@@ -404,10 +410,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   const [query, dispatchQuery] = useReducer(galleryQueryReducer, initialGalleryQueryState);
   const [galleries, setGalleries] = useState<ReadonlyMap<GalleryId, Gallery>>(() => new Map());
   const [exploreIds, setExploreIds] = useState<GalleryId[]>([]);
-  const [exploreVisibility, setExploreVisibility] = useState(readExploreVisibility);
-  const changeExploreVisibility = useCallback((key: keyof ExploreVisibility, checked: boolean) => {
-    setExploreVisibility(current => ({ ...current, [key]: checked }));
-  }, []);
+  const [exploreVisibility, changeExploreVisibility] = useState(readExploreVisibility);
   const searchOmissions = useRef<readonly GalleryId[]>([]);
   const visibilityChoice = JSON.stringify(exploreVisibility);
   const visibilityChoiceRef = useRef(visibilityChoice);
@@ -475,10 +478,15 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   const [duplicateDecisionPending, setDuplicateDecisionPending] = useState(false);
   const [downloadOverlapReviewId, setDownloadOverlapReviewId] = useState<string | null>(null);
   const [aiFocus, setAiFocus] = useState<AiRow>();
+  const [aiRows, setAiRows] = useState<readonly AiRow[]>();
+  const [nextActivityReview, setNextActivityReview] = useState<ManualOverlapItem>();
   const [downloadOverlapReview, setDownloadOverlapReview] = useState<DownloadOverlapReview | null>(null);
   const [overlapInventory, setOverlapInventory] = useState<DownloadOverlapReview[]>([]);
   const [overlapInventoryLoading, setOverlapInventoryLoading] = useState(false);
   const [overlapInventoryRefresh, setOverlapInventoryRefresh] = useState(0);
+  const [readingRefresh, setReadingRefresh] = useState(0);
+  const [readingRequest, setReadingRequest] = useState(0);
+  const [readingCount, setReadingCount] = useState(0);
   const [reviewBackgrounded, setReviewBackgrounded] = useState(false);
   const [backgroundJobs, setBackgroundJobs] = useState<BackgroundEditionJob[]>([]);
   const [containmentBatchProgress, setContainmentBatchProgress] = useState<{ completed: number; total: number; failure?: string; completedKeys?: string[]; failedKey?: string }>();
@@ -700,6 +708,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
   }, []);
 
   const cancelAutomationReviewSequence = useCallback(() => {
+    setNextActivityReview(undefined);
     ++automationSequenceToken.current;
     automationSequenceLoadingRef.current = false;
     setAutomationSequenceLoading(false);
@@ -2123,6 +2132,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       const ids = new Set(payload.filter(id => typeof id === "string"));
       if (!ids.size) return;
       overlapReviewCache.invalidate([...ids]);
+      setReadingRefresh(value => value + 1);
       for (const key of automaticOverlapAttemptedRef.current) {
         if (ids.has(key.slice(0, key.lastIndexOf(":")))) automaticOverlapAttemptedRef.current.delete(key);
       }
@@ -2644,19 +2654,6 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     setAutomationReviewSession(updated);
     showAutomaticOverlapReview(items[index]!.reviewId, items[index]!.incomingGalleryId);
   }, [downloadOverlapReview, downloadOverlapLoading, manualPendingIds, closeDownloadOverlapReview, showAutomaticOverlapReview, showToast]);
-  useEffect(() => {
-    if (!automationReviewSession || reviewBackgrounded) return;
-    const {items,index} = automationReviewSession;
-    let cancelled=false;
-    void (async()=>{
-      for(const item of items.slice(index+1,index+4)) {
-        if(cancelled)return;
-        const loaded=await overlapReviewCache.get(item.reviewId,pendingOverlapVersions.get(item.reviewId));
-        if(loaded.ok)await prepareDownloadOverlapContainment([loaded.data],()=>cancelled);
-      }
-    })().catch(()=>{});
-    return ()=>{cancelled=true;};
-  },[automationReviewSession,reviewBackgrounded,pendingOverlapVersions,overlapReviewCache]);
   const downloadOverlapAutomationHistoryItem = downloadOverlapReview?.reviewId === downloadOverlapReviewId
     ? (automationReviewSession ? [] : downloadOverlapAutomationHistory).find((item) => item.reviewId === downloadOverlapReviewId
       && item.incomingGalleryId === downloadOverlapReview.incoming.galleryId)
@@ -3068,6 +3065,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
               reviewRevision: current.revision,
             });
             automaticOverlapMutationRef.current = true;
+            const decisionStarted = performance.now();
             const result = await backend.downloadOverlapDecisionApply({
               reviewId: current.reviewId,
               expectedRevision: current.revision,
@@ -3099,6 +3097,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
               showToast(detail);
               return;
             }
+            recordPairDuration(performance.now() - decisionStarted, 1);
             const decidedCandidate = current.candidates.find((candidate) => candidate.candidateId === step.candidateId);
             const excludedGalleryId = step.action === "remove_incoming"
               ? current.incoming.galleryId
@@ -4120,7 +4119,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     if (!choiceChanged) {
       if (query.phase === "loading-page" || context.refreshingVisibility === query) return;
       // The saved library streams in batches. Refill once after hydration.
-      if (!layoutOnlyChange && downloadsLoading && (!exploreVisibility.completed || !exploreVisibility.duplicate)) return;
+      if (!layoutOnlyChange && downloadsLoading && !exploreVisibility) return;
     }
     if (context.neighborhood) {
       if (choiceChanged || layoutOnlyChange) {
@@ -4953,6 +4952,30 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
       downloadOverlapReview.incoming.entryId,
       ...downloadOverlapReview.candidates.filter(c => !c.decision).map(c => c.existing.entryId),
     ]))));
+  const comparisonOpen = !reviewBackgrounded && ui.overlays.reviewGalleryId !== null && downloadOverlapReviewId !== null;
+  const nextComparison = useMemo<ComparisonTarget | undefined>(() => {
+    if (!comparisonOpen || !downloadOverlapReviewId || downloadOverlapAutomationHistoryItem) return;
+    if (automationReviewSession) {
+      const { items, index } = automationReviewSession;
+      if (items[index]?.reviewId !== downloadOverlapReviewId) return;
+      return items.find((item, i) => i > index && !manualPendingIds.has(item.reviewId));
+    }
+    if (aiFocus && aiRows) {
+      const position = aiRows.findIndex(row => row.reviewId === downloadOverlapReviewId && row.candidateId === aiFocus.candidateId);
+      const row = position < 0 ? undefined : aiRows.find((item, i) => i > position && !manualPendingIds.has(item.reviewId));
+      return row && { reviewId: row.reviewId, incomingGalleryId: row.b, focus: row };
+    }
+    return nextActivityReview;
+  }, [comparisonOpen, downloadOverlapReviewId, downloadOverlapAutomationHistoryItem, automationReviewSession, manualPendingIds,
+    aiFocus, aiRows, nextActivityReview]);
+  const loadPageEvidence = useCallback<PageEvidenceLoader>(request => backend.downloadOverlapDisplayMatches(request), []);
+  const comparisonHandoff = useNextComparison({
+    current: downloadOverlapReview ?? undefined, openingId: downloadOverlapReviewId, focusId: aiFocus?.candidateId,
+    next: nextComparison, open: comparisonOpen, direct: !automationReviewSession,
+    listOpen: shell.activityOpen && shell.source === "hitomi", aiRows, versions: pendingOverlapVersions, reconcile: overlapReconcileIds,
+    pending: manualPendingIds, work: manualReviewWork, inventory: overlapInventory, cache: overlapReviewCache,
+    client: thumbnailClient, load: loadPageEvidence, refresh: overlapInventoryRefresh,
+  });
   const persistedAutomaticReviewIds = new Set(
     downloadOverlapAutomationHistory.map((item) => item.reviewId),
   );
@@ -5089,9 +5112,17 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
             randomOpenAvailable={randomOpenAvailable}
             onActivity={() => shell.activityOpen ? closeActivity() : openActivity()}
           />
-          <section className="page-heading">
+          <section className={ui.view === "explore" ? "page-heading is-explore" : "page-heading"}>
             <div><span className="eyebrow">{config.eyebrow}</span><h1>{config.title}</h1></div>
-            <div className="heading-actions">
+            {ui.view === "explore" && activeExploreContextId ? (
+              <ExploreContextBar
+                tabs={exploreContextTabs}
+                activeId={activeExploreContextId}
+                onActivate={activateExploreContext}
+                onClose={closeExploreContext}
+              />
+            ) : null}
+            <div className={ui.view === "downloads" ? "heading-actions download-actions" : "heading-actions"}>
               {ui.view === "auto-find" ? (
                 <>
                   <button type="button" data-tour="hitomi-auto-find-refresh" data-running={autoFindSnapshot.run?.state === "running"} className="text-button" aria-busy={autoFindPending || autoFindSnapshot.run?.state === "running"} disabled={autoFindPending}
@@ -5109,20 +5140,22 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
               ) : ui.view === "downloads" ? (
                 <>
                   <p className="sr-only" id="duplicate-scan-explanation">작품 간 검사는 작가가 같은 서로 다른 앨범끼리 비교하고, 내부 페이지 검사는 각 앨범 안에서 반복되거나 유사한 페이지를 찾습니다.</p>
-                  <button type="button" className="text-button" aria-busy={reconcilingArtifacts} disabled={reconcilingArtifacts} onClick={() => void reconcileArtifacts()}><FluentIcon glyph="\uE9D9" /> 무결성 검사</button>
-                  <button type="button" className="text-button" aria-describedby="duplicate-scan-explanation" title="완료된 앨범 중 작가 정보가 하나라도 같은 작품끼리만 비교합니다." disabled={duplicateLoading || duplicatePending || duplicateRun?.state === "running"} onClick={() => void startDuplicateScan()}><FluentIcon glyph="\uE9D9" /> 작가 내 검사</button>
-                  <button
-                    type="button"
-                    className="text-button"
-                    aria-describedby="duplicate-scan-explanation"
-                    title={selectedIds.length === 0
-                      ? "완료된 앨범을 하나 이상 선택하세요."
-                      : !selectedCanInternalScan
-                        ? "선택한 항목이 모두 다운로드 완료 상태여야 합니다."
-                        : `선택한 완료 앨범 ${selectedCompletedEntryIds.length}개만 내부 검사합니다.`}
-                    disabled={internalLoading || internalPending || internalRun?.state === "running" || !selectedCanInternalScan}
-                    onClick={() => void startInternalScan(selectedCompletedEntryIds)}
-                  ><FluentIcon glyph="\uE9D9" /> 내부 중복 검사</button>
+                  <div className="download-inspections" role="group" aria-label="다운로드 검사">
+                    <button type="button" className="text-button" aria-busy={reconcilingArtifacts} disabled={reconcilingArtifacts} onClick={() => void reconcileArtifacts()}>무결성 검사</button>
+                    <button type="button" className="text-button" aria-describedby="duplicate-scan-explanation" title="완료된 앨범 중 작가 정보가 하나라도 같은 작품끼리만 비교합니다." disabled={duplicateLoading || duplicatePending || duplicateRun?.state === "running"} onClick={() => void startDuplicateScan()}>작가 내 검사</button>
+                    <button
+                      type="button"
+                      className="text-button"
+                      aria-describedby="duplicate-scan-explanation"
+                      title={selectedIds.length === 0
+                        ? "완료된 앨범을 하나 이상 선택하세요."
+                        : !selectedCanInternalScan
+                          ? "선택한 항목이 모두 다운로드 완료 상태여야 합니다."
+                          : `선택한 완료 앨범 ${selectedCompletedEntryIds.length}개만 내부 검사합니다.`}
+                      disabled={internalLoading || internalPending || internalRun?.state === "running" || !selectedCanInternalScan}
+                      onClick={() => void startInternalScan(selectedCompletedEntryIds)}
+                    >내부 중복 검사</button>
+                  </div>
                   <button type="button" className="text-button primary" aria-busy={bulkRetryPending} disabled={bulkRetryPending} title="현재 필터의 미완료 항목을 대기·진행 합계 200개까지 추가합니다. 기존 작업은 취소하지 않습니다." onClick={() => void retryAvailableDownloads(actionableVisibleIds)}><FluentIcon glyph="\uE896" /> 전체 다운로드</button>
                 </>
               ) : null}
@@ -5164,14 +5197,6 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
                 </div>
               ) : null}
             </section>
-          ) : null}
-          {ui.view === "explore" && activeExploreContextId ? (
-            <ExploreContextBar
-              tabs={exploreContextTabs}
-              activeId={activeExploreContextId}
-              onActivate={activateExploreContext}
-              onClose={closeExploreContext}
-            />
           ) : null}
           <section className="context-row">
             <div className="context-left">
@@ -5421,7 +5446,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
               <div className="empty-state"><FluentIcon glyph="\uE11A" /><h2>표시할 갤러리가 없습니다</h2><p>{ui.view === "auto-find" ? "즐겨찾기 작가나 그룹을 추가한 뒤 명시적으로 갱신하거나 현재 검색·언어 필터를 바꿔 보세요." : "검색어나 언어·상태 필터를 바꿔 보세요."}</p></div>
             )}
             {ui.view === "explore" && query.page ? (
-              <AutoFindPager
+              <ListPager
                 page={query.pendingPage ?? query.page.page}
                 totalPages={Math.max(1, query.page.totalPages)}
                 onPageChange={(page) => void loadExplorePage(page)}
@@ -5431,14 +5456,16 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
               />
             ) : null}
             {ui.view === "auto-find" ? (
-              <AutoFindPager
+              <ListPager
+                ariaLabel="Auto Find 페이지"
+                className="auto-find-pager"
                 page={autoFindPagination.page}
                 totalPages={autoFindPagination.totalPages}
                 onPageChange={changeAutoFindPage}
               />
             ) : null}
             {ui.view === "downloads" && ui.grouping.downloads === "all" ? (
-              <AutoFindPager
+              <ListPager
                 page={downloadsPagination.page}
                 totalPages={downloadsPagination.totalPages}
                 onPageChange={changeDownloadsPage}
@@ -5472,8 +5499,6 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         duplicateExcludedGalleryIds={duplicateHiddenGalleryIds}
         explorationExcludedGalleryIds={explorationExcludedGalleryIds}
         duplicateCandidateCounts={duplicateCandidateCounts}
-        visibilityControls={{ visibility: exploreVisibility, onChange: changeExploreVisibility }}
-        omittedExploreIds={omittedSet}
         favoriteMetadata={favoriteMetadataForDisplay}
         previewWidth={previewWidth}
         relatedPreviewWidth={settings.relatedPreviewWidth}
@@ -5495,10 +5520,12 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         onMetadataFavorite={toggleMetadataFavorite}
       />
       {pendingSummary ? (
-        <div className="hitomi-pending-toast" role="status" aria-live="polite" aria-label={pendingSummary}>
-          <span className="card-pending-spinner" aria-hidden="true" />
-          <span>{pendingSummary}</span>
-        </div>
+        <ToastSlot>
+          <div className="hitomi-pending-toast" role="status" aria-live="polite" aria-label={pendingSummary}>
+            <span className="card-pending-spinner" aria-hidden="true" />
+            <span>{pendingSummary}</span>
+          </div>
+        </ToastSlot>
       ) : null}
         </>
         ) : null,
@@ -5510,7 +5537,18 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         onOpenPersonalLibrary: () => { setPersonalLibraryVisited(true); setPersonalLibraryOpen(true); dispatch({ type: "detail.minimize", minimized: true }); },
       })}
 
+      {backend.runtime === "tauri" && pendingOverlapVersions.size > 0 &&
+        <OverlapReadabilityNotice pending={pendingOverlapVersions} refresh={readingRefresh}
+          queue={workQueue.error || queuingGalleryIds.size ? null : workQueue.snapshot}
+          request={readingRequest} onCount={setReadingCount}
+          hidden={!active || shell.privacyMode || shell.settingsOpen || shell.tutorialOpen || shell.exitConfirmOpen
+            || downloadOverlapReviewId !== null || Boolean(backgroundJob)}
+          automatic={settings.downloadOverlapAutoMode === "strict_quarantine"} onFeedback={showToast} />}
       <ActivityDrawer
+        coverCache={active && !shell.privacyMode && !shell.privacyModePending && !settingsLoading ? thumbnailClient : undefined}
+        readability={readingCount && pendingOverlapVersions.size ? {
+          count: readingCount, open: () => setReadingRequest(value => value + 1),
+        } : undefined}
         queueEstimate={workQueue.snapshot}
         queueError={workQueue.error}
         queueSummary={<QueueSummary snapshot={workQueue.snapshot} scoped={workQueue.query.sequence !== undefined} error={workQueue.error} />}
@@ -5547,7 +5585,8 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         danbooruActivities={danbooruSessionActivities}
         duplicateExcludedGalleryIds={duplicateHiddenGalleryIds}
         onClose={closeActivity}
-        onReview={openReview}
+        onReview={(id, next) => { openReview(id); setNextActivityReview(next); }}
+        onAiRows={setAiRows}
         onOpenLinkedGallery={(id) => { closeActivity(); openDetail(galleryId(id)); }}
         onReviewOverlap={openAutomaticOverlapReview}
         onReviewAi={backend.runtime === "tauri" && shell.source === "hitomi" ? row => {
@@ -5661,7 +5700,8 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         }} /> : null}
       <DownloadOverlapReviewDialog
         aiFocus={aiFocus}
-        loadPageEvidence={(request) => backend.downloadOverlapDisplayMatches(request)}
+        handoff={comparisonHandoff}
+        loadPageEvidence={loadPageEvidence}
         relatedReviews={overlapInventory}
         containmentGroup={containmentBatchGroup ?? containmentGroup ?? undefined}
         containmentLoading={overlapInventoryLoading}
@@ -5669,7 +5709,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
         onApplyEditions={applyEditionBatch}
         preserveDraftOnHide={backgroundJobs.length > 0 || reviewBackgrounded || manualPendingIds.size > 0}
         batchProgress={currentJob?.group ? { ...currentJob.progress, completed: currentJob.progress.completedKeys.length } : containmentBatchProgress}
-        open={!reviewBackgrounded && ui.overlays.reviewGalleryId !== null && downloadOverlapReviewId !== null}
+        open={comparisonOpen}
         review={downloadOverlapReview ?? undefined}
         loading={downloadOverlapLoading}
         error={downloadOverlapError ?? (downloadOverlapReviewId ? manualFailedReviews.get(downloadOverlapReviewId) : undefined)}

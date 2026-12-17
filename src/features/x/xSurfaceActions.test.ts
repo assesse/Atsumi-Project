@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import script from "../../../src-tauri/src/x_surface_actions.js?raw";
 import inputScript from "../../../src-tauri/src/x_surface_input.js?raw";
-import surfaceScript from "../../../src-tauri/src/x_surface.js?raw";
+import rawSurfaceScript from "../../../src-tauri/src/x_surface.js?raw";
+import frame from "../../../src-tauri/src/x_web_dom.js?raw";
+const surfaceScript = rawSurfaceScript.replace("__ATSUMI_X_WEB_FRAME__", () => frame.trim());
 
 const image="https://pbs.twimg.com/media/Fixture?format=jpg&name=large";
 const otherImage="https://pbs.twimg.com/media/Other?format=jpg&name=large";
@@ -48,6 +50,65 @@ function adapter(html=tweet(),options:{host?:string;subframe?:boolean;photoOwner
   return {doc,win,location,message,messages,actions,emit,event,activate,context,visible,menuButton,railButton,timers,proof,windowEvents};
 }
 afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();});
+it('binds the mobile controls and search to the visible clip and rejects stale routes',()=>{
+ const path='/creator/status/123456';
+ const a=adapter(`<main><div id="list"><div id="clip"><div data-theme="dark">
+  <video poster="https://pbs.twimg.com/ext_tw_video_thumb/123456/pu/img/test.jpg"></video>
+  <button id="cover" aria-label="컨트롤 숨기기"></button><a href="/creator">creator</a>
+  <div role="link" data-navigation-stop data-href="${path}"><a aria-hidden="true" href="${path}"></a><span>Post</span></div>
+ </div></div><video id="other"></video></div></main>`,{...enabledSearch,path:path+'/mediaviewer'});
+ const root=a.doc.querySelector('#clip')!,video=root.querySelector('video')!,list=a.doc.querySelector('#list')!;
+ const row={root,video,list,path,index:0};
+ Object.assign(a.win,{__atsumiXWebVideo:{active:()=>row}});
+ a.visible();
+ const save=a.doc.querySelector<HTMLButtonElement>('[data-atsumi-viewer-save] [data-atsumi-media-save]')!;
+ expect(save).toBeTruthy();a.emit(save,'pointerenter',a.event(save));
+ const single=a.railButton('개별');
+ expect(single.hidden).toBe(false);a.activate(single);
+ expect(a.actions()).toMatchObject([{path,kind:'one',media:video.poster}]);
+ expect(a.context(a.doc.querySelector('#other')!).preventDefault).not.toHaveBeenCalled();
+ expect(a.context(root.querySelector('#cover')!).preventDefault).toHaveBeenCalledOnce();
+ expect(a.menuButton('현재 장면으로 검색')).toBeTruthy();
+ const all=a.menuButton('전체 다운로드');
+ expect(all).toBeTruthy();
+ a.location.pathname='/other/status/777777/mediaviewer';
+ a.activate(all);a.activate(save);expect(a.actions()).toHaveLength(1);
+ a.win.__atsumiXActions!.update();
+ expect(a.doc.querySelector('[data-atsumi-viewer-save]')).toBeNull();
+ a.location.pathname=path+'/mediaviewer';
+ root.querySelector('[role=link]')!.remove();
+ root.querySelector('a')!.append(a.doc.createElement('img'));
+ a.win.__atsumiXActions!.update();
+ expect(a.doc.querySelector('[data-atsumi-viewer-save]')).toBeTruthy();
+ const credit=a.doc.createElement('a');
+ credit.href='/source/status/987654';credit.append(a.doc.createElement('img'));root.prepend(credit);
+ a.win.__atsumiXActions!.update();
+ const repost=a.doc.querySelector<HTMLButtonElement>('[data-atsumi-viewer-save] [data-atsumi-media-save]')!;
+ a.activate(repost);
+ expect(a.actions()[1]).toMatchObject({path,kind:'all',media:null});
+ credit.querySelector('img')!.remove();a.win.__atsumiXActions!.update();
+ expect(a.doc.querySelector('[data-atsumi-viewer-save]')).toBeNull();
+ credit.remove();
+ root.querySelector('a')!.href='/wrong';
+ a.win.__atsumiXActions!.update();
+ expect(a.context(video).preventDefault).not.toHaveBeenCalled();
+ expect(a.doc.querySelector('[data-atsumi-viewer-save]')).toBeNull();
+});
+it('keeps the context menu and download notices on the current top layer, then drops stale choices',()=>{
+ const a=adapter();
+ let root:Element|null=a.doc.querySelector('[data-testid="tweetPhoto"]');
+ Object.assign(a.win,{__atsumiXWebVideo:{active:()=>root?{root}:null}});
+ const action=startAll(a);
+ expect(root!.querySelector('.atsumi-x-save-notice')).toBeTruthy();
+ a.context(a.doc.querySelector('#image')!,{clientX:40,clientY:40});
+ expect(root!.querySelector('.atsumi-x-download-menu')).toBeTruthy();
+ root=null;
+ (a.win.__atsumiXActions as unknown as {videoLayerChanged():void}).videoLayerChanged();
+ expect(a.doc.querySelector('.atsumi-x-download-menu')).toBeNull();
+ expect(a.doc.querySelector('body > .atsumi-x-save-notice')).toBeTruthy();
+ expect(action).toBeTruthy();
+});
+
 const actualProgress=(sequence:number,overrides:Record<string,unknown>={})=>({sequence,stage:"downloading",processedMedia:0,totalMedia:2,downloadedBytes:4096,totalBytes:null,partial:false,currentTransfer:null,...overrides});
 const mediaLines=(a:ReturnType<typeof adapter>)=>a.doc.querySelectorAll<HTMLElement>('.atsumi-x-media-host > .atsumi-x-media-progress,[data-atsumi-photo-progress]');
 const firstMediaLine=(a:ReturnType<typeof adapter>)=>{const line=mediaLines(a)[0];if(!line)throw new Error('Expected exact fixture media progress');return line;};

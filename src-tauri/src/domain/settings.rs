@@ -74,8 +74,19 @@ pub fn is_gallery_preview_width(value: u32) -> bool {
     PREVIEW_PRESET_WIDTHS.contains(&value)
 }
 
+#[derive(Deserialize)]
+struct HitomiPreviewWidths {
+    extra: Vec<u32>,
+    related: Vec<u32>,
+}
+
+static HITOMI_WIDTHS: LazyLock<HitomiPreviewWidths> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../shared/hitomi-preview-widths.json"))
+        .expect("shared Hitomi preview widths must be valid JSON")
+});
+
 pub fn is_related_preview_width(value: u32) -> bool {
-    matches!(value, 180 | 200 | 220 | 240 | 260 | 280 | 300 | 320)
+    HITOMI_WIDTHS.related.contains(&value)
 }
 
 /// Converts only well-formed Windows verbatim filesystem paths to the form a
@@ -535,10 +546,10 @@ impl SettingsSnapshot {
                 "must be between 1 and 4",
             ));
         }
-        if !is_gallery_preview_width(self.preview_width) {
+        if !is_gallery_preview_width(self.preview_width) && !HITOMI_WIDTHS.extra.contains(&self.preview_width) {
             return Err(ValidationError::new(
                 "previewWidth",
-                "must be one of 160, 190, 220, 250, 280, 320 or 360",
+                "must be a supported Hitomi preview width",
             ));
         }
         if !is_gallery_preview_width(self.danbooru_preview_width) {
@@ -550,7 +561,7 @@ impl SettingsSnapshot {
         if !is_related_preview_width(self.related_preview_width) {
             return Err(ValidationError::new(
                 "relatedPreviewWidth",
-                "must be one of 180, 200, 220, 240, 260, 280, 300 or 320",
+                "must be a supported related gallery preview width",
             ));
         }
         if !(1..=30).contains(&self.cache_limit_gb) {

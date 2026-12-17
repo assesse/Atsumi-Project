@@ -23,16 +23,64 @@ function fixture() {
 }
 afterEach(() => { vi.useRealTimers(); });
 describe('original page preview window', () => {
-  it('warms only three neighbours on either side, with visible pages first and two concurrent reads', async () => {
-    const f = fixture(); f.pool.setRange([7], 30);
-    expect(f.pending.map(item => item.request.sourcePage)).toEqual([7, 8]);
-    for (let i = 0; i < 7; i++) { f.pending[i]!.finish(); await settle(); }
-    expect(f.pending.map(item => item.request.sourcePage)).toEqual([7, 8, 6, 9, 5, 10, 4]);
+  it('warms ten neighbors on both sides, distance first with two simultaneous reads', async () => {
+    const f = fixture(); f.pool.setRange([14], 30);
+    expect(f.pending.map(item => item.request.sourcePage)).toEqual([14,15]);
+    for (let i = 0; i < 21; i++) { f.pending[i]!.finish(); await settle(); }
+    expect(f.pending.map(item => item.request.sourcePage)).toEqual([
+      14,15,13,16,12,17,11,18,10,19,9,20,8,21,7,22,6,23,5,24,4,
+    ]);
     expect(f.peak()).toBe(2);
-    expect(f.pool.get(3)).toBeUndefined(); expect(f.pool.get(11)).toBeUndefined();
-    await expect(f.pool.get(7)).resolves.toMatchObject({ sourcePage: 7 });
+    expect(f.pool.get(3)).toBeUndefined(); expect(f.pool.get(25)).toBeUndefined();
+    const warm = f.pool.get(15);
+    f.pool.setRange([16,15],30);
+    expect(f.pool.get(15)).toBe(warm);
+    expect(f.pending.slice(21).map(item => item.request.sourcePage)).toEqual([25,26]);
+    expect(f.pool.get(4)).toBeUndefined();
     f.pool.dispose();
-    expect(f.backend.detailOriginalDispose).toHaveBeenCalledTimes(7);
+    expect(f.backend.detailOriginalDispose).toHaveBeenCalledTimes(23);
+  });
+
+  it('gives a new visible spread both slots on an in-range jump and skips disposal for unsent pages', async () => {
+    const f = fixture(); f.pool.setRange([11], 30);
+    f.pool.setRange([7,6],30);
+    expect(f.backend.detailOriginalDispose).toHaveBeenCalledTimes(2);
+    f.pending[0]!.finish(); f.pending[1]!.finish(); await settle();
+    expect(f.pending.slice(2).map(item => item.request.sourcePage)).toEqual([7,6]);
+    f.pending[2]!.finish(); f.pending[3]!.finish(); await settle();
+    expect(f.pending.slice(4).map(item => item.request.sourcePage)).toEqual([5,8]);
+    expect(f.peak()).toBe(2);
+    f.pool.dispose();
+  });
+
+  it('keeps only small nearby pixels, drops old images and leaves distant originals prepared', async () => {
+    const f = fixture();
+    const decoded: HTMLImageElement[] = [];
+    vi.stubGlobal("Image", class {
+      constructor() {
+        const node = document.createElement("img");
+        node.decode = async () => { decoded.push(node); };
+        return node;
+      }
+    });
+    try {
+      f.pool.setRange([15],40);
+      for (let i=0;i<21;i++) {
+        const item = f.pending[i]!;
+        item.finish({ ok:true, data:{ ...item.request, width:2000, height:2000, contentType:'image/png',mediaUrl:'http://fixture/'+item.request.sourcePage } });
+        await settle();
+      }
+      expect(decoded.filter(i=>i.hasAttribute("src"))).toHaveLength(3);
+      expect(f.pool.decoded(16)?.image).toBe(decoded[0]);
+      expect(f.pool.decoded(25)).toBeUndefined();
+      await expect(f.pool.get(25)).resolves.toMatchObject({sourcePage:25});
+      f.pool.setRange([24],40);
+      expect(decoded[0]!.hasAttribute('src')).toBe(false);
+      expect(f.pool.decoded(16)).toBeUndefined();
+      expect(decoded.filter(i=>i.hasAttribute("src")).length).toBeLessThanOrEqual(3);
+      f.pool.dispose();
+      expect(decoded.every(i=>!i.hasAttribute("src"))).toBe(true);
+    } finally { vi.unstubAllGlobals(); f.pool.dispose(); }
   });
   it('cancels old leases on a distant jump and discards late results after close', async () => {
     const f = fixture(); f.pool.setRange([1], 30);

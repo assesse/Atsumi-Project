@@ -38,7 +38,7 @@ pub use download_pipeline::{
     ReviewedArtifact, StoredPage,
 };
 pub use download_supervisor::DownloadSupervisor;
-pub(crate) use download_supervisor::{manual_overlap_candidate_ids, recover_unordered_pairs};
+pub(crate) use download_supervisor::{manual_overlap_candidate_ids, overlap_edition_preference, recover_unordered_pairs};
 pub use download_tuning::{DownloadTuningProfile, DownloadTuningStore};
 pub use duplicate_supervisor::{DisabledDuplicateRelationProvider, DuplicateSupervisor};
 pub use error::{ApplicationError, RepositoryError};

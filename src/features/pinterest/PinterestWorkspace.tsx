@@ -1,3 +1,6 @@
+import { ListPager, LoadMoreButton } from "../../components/ListNavigation";
+import { FavoritesHeading, FavoriteKinds } from "../../components/FavoritesHeader";
+import { NoSearchMatches, WorkspaceSearchField, WorkspaceSearchAction } from "../../components/WorkspaceSearch";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 import { CardContextMenu, isCardControl, useCardContextMenu } from "../../components/CardContextMenu";
 import { splitGalleryTitle } from "../../components/galleryCardLayout";
@@ -264,8 +267,9 @@ export function PinterestWorkspace({ active, runtime, privacyMode, view, preview
   }, [active, privacyMode, sessionEnabled, sessionRevision, view, supportedLinkRequest]);
   const toggleFavorite = (pin: PinterestPin, page: number | null) => {
     const key = pinterestFavoriteKey(pin.id, page);
-    const next = favorites.some(item => pinterestFavoriteKey(item.pin.id, item.page) === key)
-      ? favorites.filter(item => pinterestFavoriteKey(item.pin.id, item.page) !== key) : [{ pin, page }, ...favorites];
+    const current = loadPinterestFavorites();
+    const next = current.some(item => pinterestFavoriteKey(item.pin.id, item.page) === key)
+      ? current.filter(item => pinterestFavoriteKey(item.pin.id, item.page) !== key) : [{ pin, page }, ...current];
     if (!savePinterestFavorites(next)) { setError("즐겨찾기를 저장하지 못했습니다. 앱 저장 공간을 확인해 주세요."); return; }
     setFavorites(next);
   };
@@ -345,11 +349,11 @@ export function PinterestWorkspace({ active, runtime, privacyMode, view, preview
       setDetail(previous => previous?.pin.id === id ? { ...previous, pin } : previous);
       setDetailTabs(previous => previous.map(item => item.pin.id === id ? { ...item, pin } : item));
       setPins(previous => previous.map(item => item.id === id ? pin : item));
-      setFavorites(previous => {
-        const next = previous.map(item => item.pin.id === id ? { ...item, pin } : item);
-        if (next.some((item, index) => item !== previous[index])) savePinterestFavorites(next);
-        return next;
-      });
+      const currentFavorites = loadPinterestFavorites();
+      if (currentFavorites.some(item => item.pin.id === id)) {
+        const next = currentFavorites.map(item => item.pin.id === id ? { ...item, pin } : item);
+        if (savePinterestFavorites(next)) setFavorites(next);
+      }
     }).catch(cause => { if (current) setDetailError(pinterestError(cause)); });
     return () => { current = false; void api.cancel(requestId).catch(() => {}); };
   }, [api, detail?.pin.id, detail?.pin.summaryOnly, detailRevision]);
@@ -362,7 +366,15 @@ export function PinterestWorkspace({ active, runtime, privacyMode, view, preview
   const visiblePage = Math.min(listPage, pageCount - 1);
   const visibleEntries = entries.slice(visiblePage * 48, (visiblePage + 1) * 48);
   const downloadIds = new Set(downloads.map(item => item.pin.id));
-  const selectedPins = entries.filter(item => selected.has(pinterestFavoriteKey(item.pin.id, item.page))).map(item => item.pin);
+  const picked = entries.filter(item => selected.has(pinterestFavoriteKey(item.pin.id, item.page)));
+  const selectedPins = picked.map(item => item.pin);
+  const clearSelection = () => { setSelected(new Set()); anchor.current = null; };
+  const changeFilter = (value: string) => {
+    setFilter(value);
+    clearSelection();
+    rememberListPage(0, 0);
+    if (workspace.current) workspace.current.scrollTop = 0;
+  };
   const discovery = tabs.find(tab => tab.key === currentTab)?.result;
   const activateTab = (key: string) => {
     const tab = tabs.find(item => item.key === key); if (!tab) return;
@@ -410,29 +422,37 @@ export function PinterestWorkspace({ active, runtime, privacyMode, view, preview
   };
   return <section ref={workspace} hidden={!active} className={`pinterest-workspace${privacyMode ? " is-private" : ""}`} style={{ "--pinterest-preview-width": `${normalizeImagePreviewWidth(previewWidth)}px` } as CSSProperties} aria-label="Pinterest" onScroll={event => { if (event.target === event.currentTarget) viewPositions.current[`${view}:${favoriteCategory}`] = { scroll: event.currentTarget.scrollTop, page: listPage }; }} onKeyDown={event => {
     if (!active || event.defaultPrevented || detail || removedOpen || confirmArchive.length || event.nativeEvent.isComposing || isCardControl(event.target)) return;
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") { event.preventDefault(); setSelected(new Set(entryIds)); }
-    if (event.key === "Escape") { setSelected(new Set()); (document.activeElement as HTMLElement)?.blur?.(); }
-    if (event.key === "Enter" && selected.size > 1) { event.preventDefault(); if (event.ctrlKey || event.metaKey) void downloadMany(selectedPins); else openDetails(entries.filter(item => selected.has(pinterestFavoriteKey(item.pin.id, item.page)))); }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") { event.preventDefault(); anchor.current = null; setSelected(new Set(event.shiftKey ? [] : entryIds)); }
+    if (event.key === "Escape") { clearSelection(); (document.activeElement as HTMLElement)?.blur?.(); }
+    if (event.key === "Enter" && picked.length > 1) { event.preventDefault(); if (event.ctrlKey || event.metaKey) void downloadMany(selectedPins); else openDetails(picked); }
   }}>
     <header className="pinterest-toolbar" data-tour="pinterest-input">
-      {view === "explore" ? <button type="button" className="secondary-button" aria-label="Pinterest 홈 피드" onClick={() => void load("", "home")}>홈</button> : null}
-      {view === "explore" ? <form className="pinterest-input" onSubmit={event => { event.preventDefault(); void load(); }}>
-        <div className="pinterest-search-field"><input aria-label="Pinterest 검색어·프로필·핀 링크" placeholder={discoveryKind === "profile" ? "@프로필 이름 또는 보드 주소" : "검색어 또는 핀 링크"} value={draft} onChange={event => setDraft(event.target.value)} onFocus={() => setHistoryOpen(true)} onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setHistoryOpen(false); } }} onBlur={event => { if (!event.currentTarget.parentElement?.contains(event.relatedTarget as Node | null)) setHistoryOpen(false); }} maxLength={2048} />
-          {historyOpen && history.length ? <div className="pinterest-history" aria-label="최근 탐색 기록" onBlur={event => { if (!event.currentTarget.parentElement?.contains(event.relatedTarget as Node | null)) setHistoryOpen(false); }}>{history.map(item => <div key={`${item.kind}:${item.input}`}><button type="button" onClick={() => { setDraft(item.input); setDiscoveryKind(item.kind); void load(item.input, item.kind); }}>{item.input}</button><button type="button" aria-label={`${item.input} 기록 삭제`} onClick={() => setHistory(previous => previous.filter(value => value !== item))}><Icon kind="close" /></button></div>)}<button type="button" className="pinterest-history-clear" onClick={() => setHistory([])}>기록 모두 지우기</button></div> : null}
-        </div>
-        <select aria-label="Pinterest 탐색 종류" value={discoveryKind} onChange={event => setDiscoveryKind(event.target.value as "keyword" | "profile")}><option value="keyword">키워드</option><option value="profile">프로필·보드</option></select>
-        <button type="submit" className="primary-button" title={request ? "불러오기 취소" : "핀 불러오기"}>{request ? <><span className="spinner" /> 취소</> : "불러오기"}</button>
-      </form> : <><h1>{view === "favorites" ? "즐겨찾기" : "다운로드"}</h1><input className="pinterest-local-search" aria-label="저장한 핀 검색" placeholder="제목·작가 검색" value={filter} onChange={event => { setFilter(event.target.value); rememberListPage(0); }} /></>}
-      {view === "explore" && (runtime === "tauri" || providedBrowser) ? <button type="button" className="secondary-button" disabled={!draft.trim() || !!request} onClick={() => {
+      {view === "explore" ? <form className="pinterest-input workspace-search" onSubmit={event => { event.preventDefault(); void load(); }}>
+        <WorkspaceSearchField>
+          <div className="pinterest-search-field"><input aria-label="Pinterest 검색어·프로필·핀 링크" placeholder={discoveryKind === "profile" ? "@프로필 이름 또는 보드 주소" : "검색어 또는 핀 링크"} value={draft} onChange={event => setDraft(event.target.value)} onFocus={() => setHistoryOpen(true)} onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setHistoryOpen(false); } }} onBlur={event => { if (!event.currentTarget.parentElement?.contains(event.relatedTarget as Node | null)) setHistoryOpen(false); }} maxLength={2048} />
+            {historyOpen && history.length ? <div className="pinterest-history" aria-label="최근 탐색 기록" onBlur={event => { if (!event.currentTarget.parentElement?.contains(event.relatedTarget as Node | null)) setHistoryOpen(false); }}>{history.map(item => <div key={`${item.kind}:${item.input}`}><button type="button" onClick={() => { setDraft(item.input); setDiscoveryKind(item.kind); void load(item.input, item.kind); }}>{item.input}</button><button type="button" aria-label={`${item.input} 기록 삭제`} onClick={() => setHistory(previous => previous.filter(value => value !== item))}><Icon kind="close" /></button></div>)}<button type="button" className="pinterest-history-clear" onClick={() => setHistory([])}>기록 모두 지우기</button></div> : null}
+          </div>
+          <select aria-label="Pinterest 탐색 종류" value={discoveryKind} onChange={event => setDiscoveryKind(event.target.value as "keyword" | "profile")}><option value="keyword">키워드</option><option value="profile">프로필·보드</option></select>
+        </WorkspaceSearchField>
+        <WorkspaceSearchAction type="submit" action={request ? "cancel" : "search"} label={request ? "취소" : "불러오기"} title={request ? "불러오기 취소" : "핀 불러오기"} />
+      </form> : <>{view === "downloads" && <h1>다운로드</h1>}<WorkspaceSearchField><input className="pinterest-local-search" aria-label="저장한 핀 검색" placeholder="제목·작가 검색" value={filter} onChange={event => { changeFilter(event.target.value); }} /></WorkspaceSearchField></>}
+      {view === "explore" ? <WorkspaceSearchAction action="home" label="홈" title="Pinterest 홈 피드" aria-label="Pinterest 홈 피드" onClick={() => void load("", "home")} /> : null}
+      {view === "explore" && (runtime === "tauri" || providedBrowser) ? <WorkspaceSearchAction action="web" label="공식 웹에서 검색" disabled={!draft.trim() || !!request} onClick={() => {
         setHistoryOpen(false); setError(null); setOfficialVisible(true);
         setOfficialSearch(previous => previous?.query === draft.trim() ? previous : { query: draft.trim(), revision: (previous?.revision ?? 0) + 1 });
-      }}>공식 웹에서 검색</button> : null}
-      {view === "favorites" ? <div className="pinterest-segment" aria-label="즐겨찾기 종류">{(["album", "page"] as const).map(category => <button type="button" key={category} aria-pressed={favoriteCategory === category} onClick={() => setFavoriteCategory(category)}>{category === "album" ? "앨범" : "페이지"}</button>)}</div> : null}
-      {view === "favorites" && sessionEnabled ? <button type="button" className="secondary-button" disabled={accountStatus !== "signedIn"} aria-pressed={isBoards} onClick={() => setFavoriteCategory("boards")}>내 보드</button> : null}
+      }} /> : null}
       {view === "downloads" ? <button type="button" className="secondary-button" disabled={downloadsLoading} onClick={() => setListRevision(value => value + 1)}>{downloadsLoading ? <span className="spinner" /> : "새로고침"}</button> : null}
       {view === "downloads" ? <button type="button" className="secondary-button" onClick={() => setRemovedOpen(true)}>제외된 핀</button> : null}
     </header>
-    <PinterestAccountControls api={accountApi} active={active && !privacyMode} enabled={sessionEnabled && !privacyMode} onSnapshot={receiveAccount} />
+    {view === "favorites" && <FavoritesHeading />}
+    <div className={view === "favorites" ? "context-row favorites-controls" : "workspace-account-row"}>
+      {view === "favorites" && (
+        <FavoriteKinds className="pinterest-segment" value={favoriteCategory === "boards" ? null : favoriteCategory} onChange={setFavoriteCategory}>
+          {sessionEnabled && <button type="button" disabled={accountStatus !== "signedIn"} aria-pressed={isBoards} onClick={() => setFavoriteCategory("boards")}>내 보드</button>}
+        </FavoriteKinds>
+      )}
+      <PinterestAccountControls api={accountApi} active={active && !privacyMode} enabled={sessionEnabled && !privacyMode} onSnapshot={receiveAccount} />
+    </div>
     {officialSearch ? <PinterestOfficialSearch api={browserApi} query={officialSearch.query} revision={officialSearch.revision} active={active && view === "explore" && officialVisible && !detail && !removedOpen && !confirmArchive.length && !historyOpen} privacyMode={privacyMode} onImport={importOfficialPin} onReturn={() => { cancelLoad(); setOfficialVisible(false); }} /> : null}
     <div hidden={view === "explore" && officialVisible}>
     {isBoards ? <div className="pinterest-saved-boards">
@@ -450,24 +470,32 @@ export function PinterestWorkspace({ active, runtime, privacyMode, view, preview
     {downloadsLoading ? <div className="pinterest-empty" data-tour="pinterest-content" role="status"><span className="spinner" /> 다운로드 목록 불러오는 중</div>
       : entries.length ? <PinterestMasonry previewWidth={previewWidth} contextKey={`${view}:${favoriteCategory}:${savedBoards.path}:${visiblePage}:${currentTab ?? ""}:${filter}:${sessionRevision}`} tour="pinterest-content">{visibleEntries.map(item => {
         const key = pinterestFavoriteKey(item.pin.id, item.page);
-        return <PinCard key={key} api={api} item={item} selected={selected.has(key)} multiple={selected.size > 1} favorite={favoriteKeys.has(pinterestFavoriteKey(item.pin.id, item.page))}
+        return <PinCard key={key} api={api} item={item} selected={selected.has(key)} multiple={picked.length > 1} favorite={favoriteKeys.has(pinterestFavoriteKey(item.pin.id, item.page))}
           pending={pending.has(item.pin.id)} downloaded={downloadIds.has(item.pin.id)} onOpen={() => openDetail(item)}
           missingFiles={downloads.some(record => record.pin.id === item.pin.id && record.missingFiles)}
           onSelect={event => { if (isCardControl(event.target)) return; const next = selectPinterestCard(entryIds, selected, key, anchor.current, event); setSelected(next); if (!next.size) event.currentTarget.blur(); if (!event.shiftKey) anchor.current = key; }}
           onFavorite={() => toggleFavorite(item.pin, item.page)} onDownload={() => void download(item.pin)}
           onFolder={downloadIds.has(item.pin.id) ? () => void libraryAction("folder", item.pin.id).catch(cause => setError(pinterestError(cause))) : undefined}
           onArchive={view === "downloads" ? () => setConfirmArchive([item.pin]) : undefined} />;
-      })}</PinterestMasonry> : isBoards ? <div className="pinterest-empty" data-tour="pinterest-content" role="status">{savedBoards.loading ? <><span className="spinner" />보드 불러오는 중</> : savedBoards.root?.boards.length && !savedBoards.path ? "보드를 선택해 저장한 핀을 확인하세요." : savedBoards.error ? "보드 목록을 불러오지 못했습니다." : savedBoards.result && !savedBoards.result.limited ? "표시할 항목이 없습니다." : "로그인한 계정의 보드를 확인합니다."}</div> : <div className="pinterest-empty" data-tour="pinterest-content"><h2>{view === "explore" ? request ? "홈·핀 불러오는 중" : "마음에 드는 핀을 찾아보세요" : view === "favorites" ? "즐겨찾기가 없습니다" : "저장한 핀이 없습니다"}</h2><p>{view === "explore" ? "로그인 후 홈 피드를 보거나, 검색어·프로필·핀 링크로 탐색하세요." : view === "favorites" ? "핀 또는 페이지의 책갈피 버튼으로 추가하세요." : "핀의 원본 저장을 선택하면 여기에 표시됩니다."}</p>{view === "explore" ? <button type="button" className="secondary-button" disabled={!!request} onClick={() => void load("", "home")}>{request ? <span className="spinner" /> : null}홈 피드 불러오기</button> : null}</div>}
-    {pageCount > 1 ? <nav className="pinterest-pagination" aria-label="핀 목록 페이지"><button type="button" aria-label="이전 목록 페이지" disabled={visiblePage === 0} onClick={() => rememberListPage(visiblePage - 1)}><Icon kind="left" /></button><span>{visiblePage + 1} / {pageCount}</span><button type="button" aria-label="다음 목록 페이지" disabled={visiblePage === pageCount - 1} onClick={() => rememberListPage(visiblePage + 1)}><Icon kind="right" /></button></nav> : null}
-    {view === "explore" && discovery?.cursor ? <div className="pinterest-load-more"><button type="button" className="secondary-button" disabled={!!request} onClick={() => void loadMore()}>{request ? <span className="spinner" /> : null}핀 더 불러오기</button></div> : null}
-    {isBoards && savedBoards.result?.cursor ? <div className="pinterest-load-more"><button type="button" className="secondary-button" disabled={savedBoards.loading || privacyMode} onClick={() => void savedBoards.more()}>{savedBoards.loading ? <span className="spinner" /> : null}{savedBoards.path ? "핀 더 불러오기" : "보드 더 불러오기"}</button></div> : null}
-    {selected.size > 1 ? <div className="pinterest-selection" role="toolbar" aria-label="선택한 핀 작업"><b>{selected.size}개 선택</b><button type="button" onClick={() => {
-      const picked = entries.filter(item => selected.has(pinterestFavoriteKey(item.pin.id, item.page)));
+      })}</PinterestMasonry> : view !== "explore" && filter.trim() && unfilteredEntries.length > 0 ?
+      <NoSearchMatches label={view === "favorites" ? "일치하는 즐겨찾기가 없습니다." : "일치하는 핀이 없습니다."} clear={() => changeFilter("")} /> : isBoards ? <div className="pinterest-empty" data-tour="pinterest-content" role="status">{savedBoards.loading ? <><span className="spinner" />보드 불러오는 중</> : savedBoards.root?.boards.length && !savedBoards.path ? "보드를 선택해 저장한 핀을 확인하세요." : savedBoards.error ? "보드 목록을 불러오지 못했습니다." : savedBoards.result && !savedBoards.result.limited ? "표시할 항목이 없습니다." : "로그인한 계정의 보드를 확인합니다."}</div> : <div className="pinterest-empty" data-tour="pinterest-content"><h2>{view === "explore" ? request ? "홈·핀 불러오는 중" : "마음에 드는 핀을 찾아보세요" : view === "favorites" ? "즐겨찾기가 없습니다" : "저장한 핀이 없습니다"}</h2><p>{view === "explore" ? "로그인 후 홈 피드를 보거나, 검색어·프로필·핀 링크로 탐색하세요." : view === "favorites" ? "핀 또는 페이지의 책갈피 버튼으로 추가하세요." : "핀의 원본 저장을 선택하면 여기에 표시됩니다."}</p>{view === "explore" ? <button type="button" className="secondary-button" disabled={!!request} onClick={() => void load("", "home")}>{request ? <span className="spinner" /> : null}홈 피드 불러오기</button> : null}</div>}
+    <ListPager className="pinterest-pagination" ariaLabel="핀 목록 페이지"
+      previousLabel="이전 목록 페이지" nextLabel="다음 목록 페이지"
+      page={visiblePage + 1} totalPages={pageCount} busy={downloadsLoading || (isBoards ? savedBoards.loading : !!request)}
+      onPageChange={target => {
+        rememberListPage(target - 1, 0);
+        if (workspace.current) workspace.current.scrollTop = 0;
+      }} />
+    {view === "explore" && discovery?.cursor ? <LoadMoreButton ariaLabel="핀 더 불러오기" busy={!!request} onClick={() => void loadMore()} /> : null}
+    {isBoards && savedBoards.result?.cursor ? <LoadMoreButton ariaLabel={savedBoards.path ? "핀 더 불러오기" : "보드 더 불러오기"} busy={savedBoards.loading} disabled={privacyMode} onClick={() => void savedBoards.more()} /> : null}
+    {picked.length > 1 ? <div className="pinterest-selection" role="toolbar" aria-label="선택한 핀 작업"><b>{picked.length === entries.length && pageCount > 1 ? "전체 결과 " : ""}{picked.length}개 선택</b><button type="button" onClick={() => {
+      const pickedKeys = new Set(picked.map(item => pinterestFavoriteKey(item.pin.id, item.page)));
       const localFavorites = view === "favorites" && !isBoards;
-      const next = localFavorites ? favorites.filter(item => !selected.has(pinterestFavoriteKey(item.pin.id, item.page))) : [...favorites];
+      const current = loadPinterestFavorites();
+      const next = localFavorites ? current.filter(item => !pickedKeys.has(pinterestFavoriteKey(item.pin.id, item.page))) : current;
       if (!localFavorites) for (const item of picked) if (!next.some(value => pinterestFavoriteKey(value.pin.id, value.page) === pinterestFavoriteKey(item.pin.id, item.page))) next.push(item);
-      if (savePinterestFavorites(next)) { setFavorites(next); if (localFavorites) setSelected(new Set()); } else setError("즐겨찾기를 저장하지 못했습니다.");
-    }}>{view === "favorites" && !isBoards ? "즐겨찾기 해제" : "즐겨찾기 추가"}</button><button type="button" disabled={batch?.running} onClick={() => void downloadMany(selectedPins)}>원본 다운로드</button>{view === "downloads" ? <button type="button" onClick={() => setConfirmArchive(selectedPins)}>보관함에서 제외</button> : null}<button type="button" onClick={() => { setSelected(new Set()); (document.activeElement as HTMLElement)?.blur?.(); }}>선택 해제</button></div> : null}
+      if (savePinterestFavorites(next)) { setFavorites(next); if (localFavorites) clearSelection(); } else setError("즐겨찾기를 저장하지 못했습니다.");
+    }}>{view === "favorites" && !isBoards ? "즐겨찾기 해제" : "즐겨찾기 추가"}</button><button type="button" disabled={batch?.running} onClick={() => void downloadMany(selectedPins)}>원본 다운로드</button>{view === "downloads" ? <button type="button" onClick={() => setConfirmArchive(selectedPins)}>보관함에서 제외</button> : null}<button type="button" onClick={() => { clearSelection(); (document.activeElement as HTMLElement)?.blur?.(); }}>선택 해제</button></div> : null}
     </div>
     {detail ? <PinDetail key={detail.key} api={api} pin={detail.pin} initialPage={detail.page} initialPreview={detail.preview} privacyMode={privacyMode} favorites={favoriteKeys}
       pending={pending.has(detail.pin.id)} downloaded={downloadIds.has(detail.pin.id)} onClose={() => setDetail(null)} onMove={moveDetail}
@@ -504,7 +532,9 @@ function RemovedPins({ api, privacyMode, previewWidth, favorites, onFavorite, on
     return () => { current = false; if (listRequest.current === id) listRequest.current = null; void api.cancel(id).catch(() => {}); };
   }, [api, revision]);
   const visible = records.filter(item => `${item.record.pin.title} ${item.record.pin.creatorName ?? ""} ${item.record.pin.id}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
+  const removedScroll = useRef<HTMLDivElement>(null);
   const ids = visible.map(item => item.token), pageCount = Math.max(1, Math.ceil(visible.length / 48)), currentPage = Math.min(page, pageCount - 1);
+  const picked = visible.filter(item => selected.has(item.token));
   const restore = async (items: PinterestRemoved[]) => {
     if (restoring || !items.length) return;
     stop.current = false; setRestoring(true); setError(null); setProgress({ done: 0, total: items.length });
@@ -539,26 +569,32 @@ function RemovedPins({ api, privacyMode, previewWidth, favorites, onFavorite, on
         if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog.current)) { event.preventDefault(); last?.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
       }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" && !isCardControl(event.target)) { event.preventDefault(); setSelected(new Set(ids)); }
-      if (event.key === "Enter" && selected.size > 1 && !isCardControl(event.target)) {
-        event.preventDefault(); const items = visible.filter(item => selected.has(item.token));
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" && !isCardControl(event.target)) { event.preventDefault(); anchor.current = null; setSelected(new Set(event.shiftKey ? [] : ids)); }
+      if (event.key === "Enter" && picked.length > 1 && !isCardControl(event.target)) {
+        event.preventDefault(); const items = picked;
         if (event.ctrlKey || event.metaKey) void restore(items);
         else if (items[0]) { open(items[0]); setDetailTabs(items); }
       }
     }}>
       <header><h2>제외된 핀</h2><button type="button" className="icon-button" aria-label="제외된 핀 닫기" title="닫기" onClick={onClose}><Icon kind="close" /></button></header>
-      <div className="pinterest-removed-tools"><input className="pinterest-local-search" aria-label="제외된 핀 검색" placeholder="제목·작가 검색" value={filter} onChange={event => { setFilter(event.target.value); setPage(0); }} /><button type="button" className="secondary-button" disabled={restoring} onClick={() => loading && listRequest.current ? void api.cancel(listRequest.current).catch(() => {}) : setRevision(value => value + 1)}>{loading ? <><span className="spinner" /> 취소</> : "새로고침"}</button></div>
+      <div className="pinterest-removed-tools"><WorkspaceSearchField><input className="pinterest-local-search" aria-label="제외된 핀 검색" placeholder="제목·작가 검색" value={filter} onChange={event => { setFilter(event.target.value); setPage(0); setSelected(new Set()); anchor.current = null; }} /></WorkspaceSearchField><button type="button" className="secondary-button" disabled={restoring} onClick={() => loading && listRequest.current ? void api.cancel(listRequest.current).catch(() => {}) : setRevision(value => value + 1)}>{loading ? <><span className="spinner" /> 취소</> : "새로고침"}</button></div>
       <p className="pinterest-hint">원본을 보관 중입니다. 복원하면 다운로드 목록으로 돌아갑니다.</p>
       {error ? <div className="pinterest-message is-error" role="alert">{error}</div> : null}
-      <div className="pinterest-removed-scroll">
+      <div className="pinterest-removed-scroll" ref={removedScroll}>
         {loading ? <div className="pinterest-empty" role="status"><span className="spinner" />제외 목록 불러오는 중</div> : visible.length ? <PinterestMasonry previewWidth={previewWidth} contextKey={`removed:${currentPage}:${filter}`}>{visible.slice(currentPage * 48, (currentPage + 1) * 48).map(item => <PinCard key={item.token} api={api} item={{ pin: item.record.pin, page: null }}
           selected={selected.has(item.token)} multiple={selected.size > 1} favorite={favorites.has(pinterestFavoriteKey(item.record.pin.id, null))} pending={restoring} downloaded removedToken={item.token} missingFiles={item.record.missingFiles}
           onSelect={event => { if (isCardControl(event.target)) return; const next = selectPinterestCard(ids, selected, item.token, anchor.current, event); setSelected(next); if (!next.size) event.currentTarget.blur(); if (!event.shiftKey) anchor.current = item.token; }}
           onOpen={() => open(item)} onFavorite={() => onFavorite(item.record.pin, null)} onDownload={() => {}} onRestore={() => void restore([item])} />)}</PinterestMasonry> : <div className="pinterest-empty"><h2>{filter ? "일치하는 핀이 없습니다" : "제외된 핀이 없습니다"}</h2></div>}
+        <ListPager className="pinterest-pagination" ariaLabel="제외 목록 페이지"
+          previousLabel="이전 제외 목록 페이지" nextLabel="다음 제외 목록 페이지"
+          page={currentPage + 1} totalPages={pageCount} busy={loading || restoring}
+          onPageChange={target => {
+            setPage(target - 1);
+            if (removedScroll.current) removedScroll.current.scrollTop = 0;
+          }} />
       </div>
       <footer>{progress ? <span role="status">{restoring ? "복원 중" : "복원 종료"} · {progress.done}/{progress.total}</span> : <span>{records.length}개</span>}
-        {pageCount > 1 ? <nav className="pinterest-pagination" aria-label="제외 목록 페이지"><button type="button" aria-label="이전 제외 목록 페이지" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}><Icon kind="left" /></button><span>{currentPage + 1}/{pageCount}</span><button type="button" aria-label="다음 제외 목록 페이지" disabled={currentPage === pageCount - 1} onClick={() => setPage(currentPage + 1)}><Icon kind="right" /></button></nav> : null}
-        <button type="button" className="primary-button" disabled={!restoring && !selected.size} onClick={() => restoring ? cancelRestore() : void restore(visible.filter(item => selected.has(item.token)))}>{restoring ? <><span className="spinner" /> 취소</> : `선택 복원${selected.size ? ` (${selected.size})` : ""}`}</button>
+        <button type="button" className="primary-button" disabled={!restoring && !picked.length} onClick={() => restoring ? cancelRestore() : void restore(picked)}>{restoring ? <><span className="spinner" /> 취소</> : `선택 복원${picked.length ? ` (${picked.length})` : ""}`}</button>
       </footer>
     </section>
     {detail ? <PinDetail key={detail.token} api={api} pin={detail.record.pin} removedToken={detail.token} initialPage={0} initialPreview privacyMode={privacyMode} favorites={favorites} pending={restoring} downloaded

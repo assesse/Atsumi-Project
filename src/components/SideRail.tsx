@@ -1,6 +1,6 @@
 import { BrowserLauncher } from "../features/browser/BrowserLauncher";
 import atsumiLogo from "../assets/atsumi.svg";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   workspaceRegistry,
   hasCommunity,
@@ -64,6 +64,29 @@ export function SideRail<Source extends ContentSource>({
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const common = useCommonNavigation();
   const railRef = useRef<HTMLElement>(null);
+  const navigationRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const nav = navigationRef.current;
+    if (!nav) return;
+    const selected = nav.querySelector<HTMLElement>(".nav-item.is-active");
+    if (!selected) {
+      nav.removeAttribute("data-indicator");
+      return;
+    }
+    // Live-channel disclosures can wrap a button in a separate row.
+    const measure = () => {
+      const rect = selected.getBoundingClientRect();
+      nav.style.setProperty("--item-top", rect.top - nav.getBoundingClientRect().top + nav.scrollTop + "px");
+      nav.style.setProperty("--item-height", rect.height + "px");
+      nav.toggleAttribute("data-indicator", rect.height > 0);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(nav);
+    observer.observe(selected);
+    return () => observer.disconnect();
+  }, [view, source, collapsed, personalLibraryOpen, common?.communityOpen, liveChannelsOpen]);
   useEffect(() => {
     if (!sourceMenuOpen) return;
     const close = (event: KeyboardEvent) => {
@@ -103,6 +126,7 @@ export function SideRail<Source extends ContentSource>({
     };
   }, [sourceMenuOpen]);
   const workspace = workspaceRegistry[source];
+  const personalLibraryItem = onOpenPersonalLibrary ? <button type="button" data-tour={`${source}-favorites`} className={`nav-item${personalLibraryOpen ? " is-active" : ""}`} aria-label="내 즐겨찾기" aria-current={personalLibraryOpen ? "page" : undefined} onClick={onOpenPersonalLibrary}><FluentIcon glyph="\uE8A4" /><span className="nav-label">내 즐겨찾기</span></button> : null;
   const visibleItems = workspace.navigation as readonly WorkspaceNavigationItem<WorkspaceViewId<Source>>[];
   const badgeCounts = { autoFindCount, attentionCount };
   return (
@@ -143,7 +167,7 @@ export function SideRail<Source extends ContentSource>({
         </div>
       ) : null}
 
-      <nav className="main-nav">
+      <nav className="main-nav" ref={navigationRef}>
         {visibleItems.map((item) => {
           const count = item.badgeKey ? badgeCounts[item.badgeKey] : 0;
           const liveDisclosure = source === "chzzk" && item.view === "live" && !!onOpenLiveChannels;
@@ -167,9 +191,12 @@ export function SideRail<Source extends ContentSource>({
               {liveDisclosure ? <span className="nav-live-disclosure" data-tour="chzzk-channels" aria-hidden="true" data-expanded={liveChannelsOpen}><FluentIcon glyph="\uE76C" /></span> : null}
             </button>
           );
+          if (item.view === "downloads" && personalLibraryItem) {
+            return <Fragment key={item.view}>{personalLibraryItem}{navigation}</Fragment>;
+          }
           return liveDisclosure ? <div className="nav-live-item" key={item.view}>{navigation}</div> : navigation;
         })}
-        {onOpenPersonalLibrary ? <button type="button" data-tour={`${source}-favorites`} className={`nav-item${personalLibraryOpen ? " is-active" : ""}`} aria-label="내 즐겨찾기" aria-current={personalLibraryOpen ? "page" : undefined} onClick={onOpenPersonalLibrary}><FluentIcon glyph="\uE8A4" /><span className="nav-label">내 즐겨찾기</span></button> : null}
+        {!visibleItems.some(item => item.view === "downloads") && personalLibraryItem}
         {common && hasCommunity(source) ? <button type="button" data-tour="community-nav" className={`nav-item community-nav${common.communityOpen ? " is-active" : ""}`} aria-label="커뮤니티" aria-current={common.communityOpen ? "page" : undefined} onClick={() => common.openCommunity()}><FluentIcon glyph="\uE8F2" /><span className="nav-label">커뮤니티</span></button> : null}
       </nav>
 

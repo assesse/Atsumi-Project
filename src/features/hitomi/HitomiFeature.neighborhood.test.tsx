@@ -208,38 +208,18 @@ it("pins only the anchor gallery during neighborhood exploration while letting n
     expect(anchorCard).not.toHaveAttribute("data-processing-muted");
     expect(anchorCard.querySelector(".neighborhood-anchor-badge")).toHaveTextContent("기준");
 
-    // Visibility checkboxes are available inside the neighborhood context strip.
-    const findVisibilityCheckbox = (labelText: string) =>
-      [...container.querySelectorAll<HTMLLabelElement>(".neighborhood-context-strip .explore-visibility label")]
-        .find((label) => label.textContent?.includes(labelText))
-        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
-    const completedCheckbox = findVisibilityCheckbox("다운로드 완료")!;
-    const excludedCheckbox = findVisibilityCheckbox("제외됨")!;
-    expect(completedCheckbox).toBeDefined();
-    expect(excludedCheckbox).toBeDefined();
-    expect(completedCheckbox.checked).toBe(false);
-    expect(excludedCheckbox.checked).toBe(false);
-
-    // Toggling "다운로드 완료" ON re-queries and reveals the completed neighbor (#4239593) while keeping excluded (#4239584) hidden.
+    // The single shared filter restores both neighbors in one search.
+    const controls = container.querySelectorAll<HTMLInputElement>(".neighborhood-context-strip .explore-visibility input");
+    expect(controls).toHaveLength(1);
+    expect(controls[0]).toHaveAccessibleName("처리분 포함");
+    expect(controls[0]!.checked).toBe(false);
+    const calls = nbSubmit.mock.calls.length;
     await act(async () => {
-      completedCheckbox.click();
+      controls[0]!.click();
       await flush();
     });
-    expect(nbSubmit).toHaveBeenLastCalledWith(
-      expect.objectContaining({ anchorId, scope: "selected_languages" }),
-      [neighborExcludedId],
-    );
-    expect([...container.querySelectorAll<HTMLElement>(".gallery-grid > .gallery-card")].map((card) => Number(card.dataset.galleryId))).toEqual([
-      4_239_600,
-      4_239_596,
-      4_239_593,
-    ]);
-
-    // Toggling "제외됨" ON reveals the excluded neighbor (#4239584) WITH its normal blind overlay, while anchor stays un-blinded.
-    await act(async () => {
-      excludedCheckbox.click();
-      await flush();
-    });
+    expect(nbSubmit).toHaveBeenCalledTimes(calls + 1);
+    expect(nbSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ anchorId, scope: "selected_languages" }));
     expect([...container.querySelectorAll<HTMLElement>(".gallery-grid > .gallery-card")].map((card) => Number(card.dataset.galleryId))).toEqual([
       4_239_600,
       4_239_596,

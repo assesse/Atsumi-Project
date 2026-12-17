@@ -1,3 +1,5 @@
+import { LoadMoreButton } from "../../components/ListNavigation";
+import { FavoritesHeading, FavoriteKinds } from "../../components/FavoritesHeader";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { GalleryThumbnail } from "../../components/GalleryThumbnail";
 import { ViewHeader } from "../../components/ViewHeader";
@@ -90,10 +92,16 @@ export function PersonalLibraryWorkspace({ previewWidth, pageSize, privacyMode, 
       onDraft={setSearch} onCommit={(value) => setQuery((value ?? search).trim())} onSuggestions={noop} onSelectSuggestion={noop} onCompleteSuggestion={setSearch} onLanguages={noop} onTagSuggestionQuery={noop}
       activityCount={0} activityOpen={activityOpen} onActivity={onActivity} queueProgress={queueProgress} queueActiveCount={queueActiveCount}
       randomOpenPending={opening !== null} randomOpenAvailable={!loading && availableItems.length > 0} onRandomOpen={() => { const item = availableItems[Math.floor(Math.random() * availableItems.length)]; if (item) void open(item); }} />
-    <section className="page-heading"><div><span className="eyebrow">MY FAVORITES</span><h1>내 즐겨찾기</h1></div></section>
-    <div className="context-row personal-library-controls">
-      <div className="context-left"><div className="segmented" role="group" aria-label="즐겨찾기 종류"><button className={kind === "albums" ? "is-active" : ""} aria-pressed={kind === "albums"} onClick={() => setKind("albums")}>앨범 {savedKeys.filter((key) => key.page === 0).length}</button><button className={kind === "pages" ? "is-active" : ""} aria-pressed={kind === "pages"} onClick={() => setKind("pages")}>페이지 {savedKeys.filter((key) => key.page > 0).length}</button></div>
-        <span className="context-summary">최근 등록순</span></div>
+    <FavoritesHeading />
+    <div className="context-row personal-library-controls favorites-controls">
+      <div className="context-left">
+        <FavoriteKinds
+          value={kind === "albums" ? "album" : "page"}
+          onChange={next => setKind(next === "album" ? "albums" : "pages")}
+          counts={{ album: savedKeys.filter(key => key.page === 0).length, page: savedKeys.filter(key => key.page > 0).length }}
+        />
+        <span className="context-summary">최근 등록순</span>
+      </div>
       <span className="context-summary">{total}개 · 나만 보는 기록</span>
     </div>
     <div className="personal-library-layout">
@@ -132,8 +140,8 @@ export function PersonalLibraryWorkspace({ previewWidth, pageSize, privacyMode, 
               <div className="saved-card-info"><strong title={item.snapshot.title}>{splitGalleryTitle(item.snapshot.title).primary}</strong><span title={item.snapshot.artists.join(", ") || item.snapshot.artist}>{item.snapshot.artists.join(", ") || item.snapshot.artist}</span><small>#{item.galleryId} · {referenceLabel[item.reference.status]}</small></div>
             </article>; })}
           </div>
-          {loading ? <p role="status">불러오는 중…</p> : null}
-          {items.length < total ? <button className="personal-library-more" disabled={loading} onClick={() => void more()}>더 보기 · {items.length}/{total}</button> : null}
+          {loading && items.length >= total ? <p role="status">불러오는 중…</p> : null}
+          {items.length < total ? <LoadMoreButton busy={loading} count={<> · {items.length}/{total}</>} onClick={() => void more()} /> : null}
         </div>
       </section>
     </div>

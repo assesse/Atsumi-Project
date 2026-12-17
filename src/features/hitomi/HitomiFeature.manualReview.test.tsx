@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { backend } from '../../api/backend';
 import { AppShell } from '../../app/AppShell';
 import { HitomiFeature } from './HitomiFeature';
-import { ThumbnailProvider,ThumbnailClient } from '../../thumbnail';
+import { ThumbnailProvider, ThumbnailClient, type ThumbnailAsset, type ThumbnailRequest } from '../../thumbnail';
 import { overlapAi } from '../../downloadOverlap/ai';
 import { pairFixture } from '../../test/overlapReviewFixture';
 import type { ApiResult, DownloadEntry, DownloadOverlapDecisionResult } from '../../api/contracts';
@@ -30,7 +30,9 @@ async function mountReviews() {
   vi.spyOn(backend,'downloadOverlapDisplayMatches').mockImplementation(async req=>{const r=reviews.find(r=>r.reviewId===req.reviewId)!;return {ok:true,data:{reviewId:r.reviewId,candidateId:req.candidateId,revision:r.revision,incomingFingerprint:r.incomingFingerprint,existingFingerprint:r.candidates[0]!.existingFingerprint,additionalPairs:[]}};});
   const gates=[deferred<ApiResult<DownloadOverlapDecisionResult>>(),deferred<ApiResult<DownloadOverlapDecisionResult>>()];
   const decision=vi.spyOn(backend,'downloadOverlapDecisionApply').mockImplementation(req=>gates[req.reviewId==='first'?0:1]!.promise);
-  const thumbnails=new ThumbnailClient({resolve:()=>({kind:'missing',reason:'fixture'})});
+  const resolve = vi.fn((_request: ThumbnailRequest): ThumbnailAsset | Promise<ThumbnailAsset> =>
+    ({ kind: "missing" as const, reason: "fixture" }));
+  const thumbnails=new ThumbnailClient({ resolve });
   const container=document.createElement('div');document.body.append(container);const root=createRoot(container);
   disposers.push(async()=>{await act(async()=>root.unmount());thumbnails.dispose();container.remove();});
   await act(async()=>root.render(<ThumbnailProvider client={thumbnails}><AppShell api={backend}><HitomiFeature active>{bridge=><>{bridge.workspace}<button onClick={bridge.onActivity}>fixture activity</button></>}</HitomiFeature></AppShell></ThumbnailProvider>));
@@ -43,8 +45,42 @@ async function mountReviews() {
     reviews[index]=completed;
     return {ok:true as const,data:{review:completed,cancelled:false,resumed:true}};
   };
-  return {container, reviews, gates, decision, click, button, flush, finish};
+  return {container, reviews, gates, decision, click, button, flush, finish, resolve };
 }
+
+it("waits for the current comparison and hands off its one prepared successor without a new read", async () => {
+  const { container, click, flush, decision, resolve } = await mountReviews();
+  const first = deferred<ThumbnailAsset>();
+  const analyze = vi.spyOn(overlapAi, "start");
+  vi.stubGlobal("IntersectionObserver", undefined);
+  resolve.mockImplementation((request) => {
+    const k = request.key;
+    if (k.kind !== "overlap-review-page") return { kind: "missing", reason: "fixture" };
+    return k.reviewId === "first" ? first.promise
+      : { kind: "image", url: "blob:second", width: 100, height: 150 };
+  });
+  const second = () => resolve.mock.calls.filter(([r]) => r.key.kind === "overlap-review-page" && r.key.reviewId === "second");
+  await click("검토 필요 목록");
+  await flush(); await flush();
+  expect(second()).toHaveLength(0);
+  expect(backend.downloadOverlapDisplayMatches).toHaveBeenCalledTimes(1);
+  await act(async () => first.resolve({ kind: "missing", reason: "fixture" }));
+  for (let i=0; i<10 && !second().length; i++) await flush();
+  expect(second()).toHaveLength(10);
+  expect(second().every(([r]) => r.priority === "prefetch")).toBe(true);
+  expect(backend.downloadOverlapDisplayMatches).toHaveBeenCalledTimes(2);
+  const modal = container.querySelector("dialog.download-overlap-dialog")!;
+  expect(modal).toHaveTextContent("New edition");
+  expect(modal).not.toHaveTextContent("Second current review");
+  await act(async () => modal.querySelector<HTMLButtonElement>('[aria-label="다음 검토"]')!.click());
+  await flush(); await flush();
+  expect(modal).toHaveTextContent("Second current review");
+  expect(modal.querySelectorAll('.overlap-group-grid-cell img[src="blob:second"]')).toHaveLength(10);
+  expect(backend.downloadOverlapDisplayMatches).toHaveBeenCalledTimes(2);
+  expect(second()).toHaveLength(10);
+  expect(analyze).not.toHaveBeenCalled();
+  expect(decision).not.toHaveBeenCalled();
+}, 20000);
 
 it.each([{firstFails:true,background:false},{firstFails:false,background:false},{firstFails:true,background:true},{firstFails:false,background:true}])('keeps the dialog flow stable through delayed work: %j',async({firstFails,background})=>{
   const {container, gates, decision, click, button, flush, finish} = await mountReviews();
@@ -94,7 +130,7 @@ it.each(['complete', 'failure', 'queue'] as const)('keeps AI comparisons and the
     }));
     return {
       rows,reviewIds:rows.map(row=>row.reviewId),counts:{extra:rows.length},filtered:rows.length,
-      models:[],model:'gpt-5.4-mini',token:'test',batch:[],images:0,requests:0,page:1,keySaved:false,waitingImages:0,
+      models:[],model:'gpt-6.1-terra',token:'test',batch:[],images:0,requests:0,page:1,keySaved:false,waitingImages:0,
       progress:{running:false,stopping:false,scope:null,model:null,total:0,done:0,skipped:0,calls:0,images:0,tokens:0,error:null},
     };
   });
@@ -147,7 +183,7 @@ it.each(['complete', 'failure', 'queue'] as const)('keeps AI comparisons and the
     await flush();
     expect(decision).toHaveBeenCalledTimes(1);
     expect(container.querySelector('.overlap-batch-status')).toHaveTextContent('대기 1건');
-  } else await click('일치 보기');
+  } else await click('동일함');
   await act(async () => gates[0]!.resolve(scenario === 'failure'
     ? {ok:false,error:{code:'FIXTURE_FAILURE',message:'Synthetic verification failure',retryable:false,action:'none'}}
     : finish(0)));

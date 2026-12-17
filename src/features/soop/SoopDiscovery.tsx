@@ -1,3 +1,5 @@
+import { LoadMoreButton } from "../../components/ListNavigation";
+import { NoSearchMatches, WorkspaceSearchField, WorkspaceSearchAction } from "../../components/WorkspaceSearch";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import type { SoopApi, SoopHomePage, SoopSearchItem, SoopSearchKind, SoopSearchRequest } from "../../api/soop";
 import { platformMediaApi, type PlatformMediaApi } from "../platforms/platformMedia";
@@ -55,14 +57,14 @@ export function SoopDiscovery({ api, active, privacyMode, legacyFavoritesView = 
   onNotice?: (message: string) => void; mediaApi?: PlatformMediaApi; previewWidth?: number; vodApi?: SoopVodApi;
   supportedLinkRequest?: SupportedLinkRequest | null;
 }) {
-  const [query, setQuery] = useState(""); const [kind, setKind] = useState<SoopSearchKind | "saved">(legacyFavoritesView ? "saved" : "all");
+  const [query, setQuery] = useState(""); const [kind, setKind] = useState<SoopSearchKind>("all");
   const [home, setHome] = useState<SoopHomePage | null>(null), [homeLoading, setHomeLoading] = useState(false), [homeError, setHomeError] = useState("");
   const [homeRetry, setHomeRetry] = useState(0);
   const homeAttempted = useRef(false);
   const handledSupportedLink = useRef<string | null>(null);
-  const [savedDraft, setSavedDraft] = useState(""), [savedQuery, setSavedQuery] = useState("");
-  const savedOnly = kind === "saved";
-  useEffect(() => { if (legacyFavoritesView) setKind("saved"); }, [legacyFavoritesView]);
+  const [savedQuery, setSavedQuery] = useState("");
+  const [savedOnly, setSavedOnly] = useState(legacyFavoritesView);
+  useEffect(() => { if (legacyFavoritesView) setSavedOnly(true); }, [legacyFavoritesView]);
   const [history, setHistory] = useState<string[]>(() => { const v = read<unknown>(HISTORY, []); return Array.isArray(v) ? v.filter((s): s is string => typeof s === "string").slice(0, 10) : []; });
   const [historyOpen, setHistoryOpen] = useState(false);
   const [tabs, setTabs] = useState<Tab[]>([]); const tabsRef = useRef(tabs); tabsRef.current = tabs;
@@ -134,7 +136,7 @@ export function SoopDiscovery({ api, active, privacyMode, legacyFavoritesView = 
     if (!request.keyword.trim() && !request.channelId) { switchTab(""); return; }
     const id = JSON.stringify([request.kind, request.channelId ?? "", request.keyword.trim()]);
     const old = tabsRef.current.find(tab => tab.id === id);
-    if (!background) { setKind(request.kind); switchTab(id); }
+    if (!background) { setSavedOnly(false); setKind(request.kind); switchTab(id); }
     setHistoryOpen(false);
     if (!request.channelId) storeHistory([request.keyword.trim(), ...history.filter(s => s !== request.keyword.trim())].slice(0, 10));
     if (old && (old.items.length || old.loading)) return;
@@ -205,15 +207,41 @@ export function SoopDiscovery({ api, active, privacyMode, legacyFavoritesView = 
     window.addEventListener("keydown", keydown, true);
     return () => { window.removeEventListener("keydown", keydown, true); if (previous?.isConnected && active) previous.focus({ preventScroll: true }); };
   }, [visible, menu, detail, active]);
-  return <section ref={surface} className="soop-discovery" aria-label="SOOP 탐색" style={{ "--soop-preview-width": `${[240, 320, 400].includes(previewWidth) ? previewWidth : 320}px` } as CSSProperties}>
-      <form className="soop-search" data-tour="soop-search" onSubmit={event => { event.preventDefault(); if (kind === "saved") { setSavedQuery(savedDraft); setSelected([]); anchor.current = null; } else search({ kind, keyword: query, page: 1 }); }}>
-        <div className="soop-search-input"><input aria-label="SOOP 검색어" placeholder={savedOnly ? "저장한 영상 검색" : "방송·영상·채널 검색"} value={privacyMode ? "" : savedOnly ? savedDraft : query} disabled={privacyMode} onChange={event => savedOnly ? setSavedDraft(event.target.value) : setQuery(event.target.value)} onFocus={() => setHistoryOpen(true)} onKeyDown={event => { if (event.key === "Escape") setHistoryOpen(false); }} />
-          {!savedOnly && historyOpen && history.length && !privacyMode ? <div className="soop-search-history" onMouseLeave={() => setHistoryOpen(false)}>{history.map(item => <div key={item}><button type="button" onClick={() => { setQuery(item); search({ kind, keyword: item, page: 1 }); }}>{item}</button><button type="button" aria-label={`${item} 기록 삭제`} onClick={() => storeHistory(history.filter(v => v !== item))}>×</button></div>)}<button type="button" onClick={() => storeHistory([])}>기록 모두 지우기</button></div> : null}
-        </div>
-        <select aria-label="SOOP 검색 종류" value={kind} onChange={event => { setKind(event.target.value as SoopSearchKind | "saved"); setHistoryOpen(false); }}>{Object.entries(labels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}<option value="saved">저장한 영상</option></select>
-        <button type="submit" disabled={privacyMode}>검색</button>
+  function filterSaved(value: string) {
+    setSavedQuery(value);
+    setSelected([]);
+    anchor.current = null;
+    setMenu(null);
+    scrolls.current.set("saved-videos", 0);
+    const scroller = surface.current?.closest<HTMLElement>(".soop-workspace");
+    if (scroller) scroller.scrollTop = 0;
+  }
+  return <section ref={surface} onKeyDown={event => {
+    if (!visible || menu || detail || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (historyOpen && history.length && !savedOnly) { setHistoryOpen(false); return; }
+    if (!(event.target as Element).closest("input, textarea, select")) { setSelected([]); anchor.current = null; }
+  }} className="soop-discovery" aria-label="SOOP 탐색" style={{ "--soop-preview-width": `${[240, 320, 400].includes(previewWidth) ? previewWidth : 320}px` } as CSSProperties}>
+      <form className="soop-search workspace-search" data-tour="soop-search" onSubmit={event => { event.preventDefault(); if (!savedOnly) search({ kind, keyword: query, page: 1 }); }}>
+        <WorkspaceSearchField>
+          <div className="soop-search-input" onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHistoryOpen(false);
+          }}>
+            <input type={savedOnly ? "search" : "text"} aria-label={savedOnly ? "SOOP 즐겨찾기 검색" : "SOOP 검색어"}
+              placeholder={savedOnly ? "즐겨찾기에서 영상 제목·채널 검색" : "방송·영상·채널 검색"}
+              value={privacyMode ? "" : savedOnly ? savedQuery : query} disabled={privacyMode}
+              onChange={event => savedOnly ? filterSaved(event.target.value) : setQuery(event.target.value)}
+              onFocus={() => setHistoryOpen(!savedOnly)} />
+            {!savedOnly && historyOpen && history.length && !privacyMode ? <div className="soop-search-history" onMouseLeave={() => setHistoryOpen(false)}>{history.map(item => <div key={item}><button type="button" onClick={() => { setQuery(item); search({ kind, keyword: item, page: 1 }); }}>{item}</button><button type="button" aria-label={`${item} 기록 삭제`} onClick={() => storeHistory(history.filter(v => v !== item))}>×</button></div>)}<button type="button" onClick={() => storeHistory([])}>기록 모두 지우기</button></div> : null}
+          </div>
+          {!savedOnly && <select aria-label="SOOP 검색 종류" value={kind} onChange={event => { setKind(event.target.value as SoopSearchKind); setHistoryOpen(false); }}>{Object.entries(labels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>}
+        </WorkspaceSearchField>
+        {!savedOnly && <WorkspaceSearchAction type="submit" disabled={privacyMode} />}
       </form>
-      <div className="soop-search-tabs" role="tablist" hidden={savedOnly}><div className={showHome ? "is-current" : ""}><button type="button" role="tab" aria-selected={showHome} onClick={() => switchTab("")}>홈</button></div>{tabs.map(tab => <div key={tab.id} className={tab.id === selectedTab ? "is-current" : ""}><button type="button" role="tab" aria-selected={tab.id === selectedTab} onClick={() => switchTab(tab.id)}>{privacyMode ? "탐색" : tab.title}{tab.loading ? <span className="soop-spinner" aria-label="불러오는 중" /> : null}</button><button type="button" aria-label="탐색 닫기" onClick={() => closeTab(tab.id)}>×</button></div>)}</div>
+      <div className="workspace-segments soop-browse-scope" role="group" aria-label="탐색 범위">
+        <button type="button" aria-pressed={!savedOnly} onClick={() => setSavedOnly(false)}>전체 탐색</button>
+        <button type="button" aria-pressed={savedOnly} onClick={() => setSavedOnly(true)}>즐겨찾기</button>
+      </div>
+      <div className="soop-search-tabs" role="tablist" hidden={savedOnly}><div className={showHome ? "is-current" : ""}><button type="button" role="tab" aria-selected={showHome} onClick={() => switchTab("")}>홈</button></div>{tabs.map(tab => <div key={tab.id} className={tab.id === selectedTab ? "is-current" : ""}><button type="button" role="tab" aria-selected={tab.id === selectedTab} onClick={() => switchTab(tab.id)}><span>{privacyMode ? "탐색" : tab.title}</span>{tab.loading ? <span className="soop-spinner" aria-label="불러오는 중" /> : null}</button><button type="button" aria-label="탐색 닫기" onClick={() => closeTab(tab.id)}>×</button></div>)}</div>
     {showHome && !privacyMode ? <><div className="soop-home-status"><span>{homeLoading ? <span className="soop-spinner" aria-label="메인 불러오는 중" /> : null}</span><button type="button" aria-label="메인 새로고침" disabled={homeLoading} onClick={() => { homeAttempted.current = false; setHomeRetry(value => value + 1); }}>↻</button></div>{homeError ? <p role="alert">{homeError}</p> : home?.notice ? <p className="soop-feed-notice">{home.notice}</p> : null}</> : null}
     {operationError && !privacyMode ? <p role="alert">{operationError}</p> : null}
     {currentTab?.error && !savedOnly && !privacyMode ? <div role="alert">{currentTab.error}<button type="button" onClick={() => void load(currentTab.id, { ...currentTab.request, page: currentTab.requestedPage }, currentTab.requestedPage > 1)}>다시 시도</button></div> : null}
@@ -238,8 +266,10 @@ export function SoopDiscovery({ api, active, privacyMode, legacyFavoritesView = 
         {!privacyMode && item.tags?.length ? <div className="soop-card-tags">{item.tags.slice(0, 8).map((tag, index) => <span key={`${tag}:${index}`}>{tag}</span>)}</div> : null}</div>
       </div>
     </article>)}</div></section>)}
-    {!items.length && (savedOnly || (!currentTab?.loading && !homeLoading)) ? <p className="soop-discovery-empty">{privacyMode ? "프라이버시 모드" : savedOnly ? savedQuery ? "검색 결과가 없습니다." : "영상의 별표를 눌러 저장하세요." : !currentTab ? homeError ? "" : "메인 콘텐츠를 불러오세요." : currentTab.error ? "" : "검색 결과가 없습니다."}</p> : null}
-    {!savedOnly && currentTab?.more ? <button type="button" className="soop-load-more" disabled={currentTab.loading} onClick={() => void load(currentTab.id, { ...currentTab.request, page: currentTab.page + 1 }, true)}>{currentTab.loading ? <span className="soop-spinner" aria-label="불러오는 중" /> : "더 보기"}</button> : null}
+    {!privacyMode && savedOnly && favorites.length > 0 && savedNeedle && !items.length ?
+      <NoSearchMatches label="일치하는 즐겨찾기가 없습니다." clear={() => filterSaved("")} /> :
+      !items.length && (savedOnly || (!currentTab?.loading && !homeLoading)) ? <p className="soop-discovery-empty">{privacyMode ? "프라이버시 모드" : savedOnly ? "영상의 별표를 눌러 저장하세요." : !currentTab ? homeError ? "" : "메인 콘텐츠를 불러오세요." : currentTab.error ? "" : "검색 결과가 없습니다."}</p> : null}
+    {!savedOnly && currentTab?.more ? <LoadMoreButton busy={currentTab.loading} onClick={() => void load(currentTab.id, { ...currentTab.request, page: currentTab.page + 1 }, true)} /> : null}
     {menu && visible ? <><div className="soop-context-scrim" onPointerDown={() => setMenu(null)} /><div className="soop-context-menu" role="menu" style={{ left: menu.x, top: menu.y }} onKeyDown={event => { if (event.key === "Escape") setMenu(null); }}>
       <button role="menuitem" onClick={() => { open(menu.item); setMenu(null); }}><ContextMenuLabel icon="open">열기</ContextMenuLabel></button><button role="menuitem" onClick={() => { favorite(menu.item); setMenu(null); }}><ContextMenuLabel icon="favorite">{saved(menu.item) ? "즐겨찾기 해제" : "즐겨찾기 추가"}</ContextMenuLabel></button>
       {menu.item.kind === "video" ? <button role="menuitem" disabled={menu.item.restricted} onClick={() => { void download([menu.item]); setMenu(null); }}><ContextMenuLabel icon="download">다운로드</ContextMenuLabel></button> : null}<button role="menuitem" onClick={() => { creator(menu.item, false); setMenu(null); }}><ContextMenuLabel icon="creator">채널 영상</ContextMenuLabel></button>

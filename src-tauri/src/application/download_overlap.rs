@@ -226,7 +226,11 @@ fn blocking_candidate_from_record(
 
     Some(DownloadOverlapCandidate {
         trusted_match: false,
+        edition_choice: None,
+        personal_scene: false,
+        readability_sample: vec![],
         ai_pairs: Vec::new(),
+        ai_finding: None,
         candidate_id: overlap_candidate_id(review_id, &existing.gallery.entry_id),
         existing: DownloadOverlapGalleryRef {
             entry_id: existing.gallery.entry_id.clone(),

@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Atsumi Ink 1.0 · 디자인 명세</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--ink:#f2eff3;--muted:#b1abb7;--rose:#e8a0ae;--line:#45404c;--surface:#211e26;--hover:#34313d;--wash:#2a252e;--paper:#17151b;font:15px/1.72 "Pretendard Variable",Pretendard,"Segoe UI","Malgun Gothic",sans-serif;background:var(--paper);color:var(--ink);scroll-padding-top:22px}
+body{margin:0;word-break:keep-all;overflow-wrap:anywhere}button,input{color:inherit;font:inherit}a{color:var(--rose);text-decoration-thickness:1px;text-underline-offset:4px}button,a,input{outline-offset:4px}button{cursor:pointer}a:hover{color:white}:focus-visible{outline:2px solid var(--rose)}
+body>div{margin:auto;max-width:1620px;display:grid;grid-template-columns:248px minmax(0,1fr)}
+aside{background:#151319;padding:30px 20px;height:100vh;position:sticky;top:0;overflow:auto;border-right:1px solid var(--line);font-size:14px}
+.brand{display:flex;align-items:center;gap:12px;text-decoration:none;color:inherit;font-size:18px;font-weight:700;letter-spacing:-.5px}
+.brand i{background:#d97a8d;color:#211e26;width:32px;height:32px;line-height:32px;text-align:center;border-radius:9px;font-weight:800;font-style:normal}
+.brand b{font-size:12px;color:var(--rose);margin-left:auto}
+aside input{width:100%;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:24px auto 4px}aside input:focus{outline:none;border-color:var(--rose);box-shadow:0 0 0 3px #d97a8d26}#hits{min-height:22px;margin:0 0 6px;font-size:13px;color:var(--muted)}
+nav a,.source{display:block;padding:8px 10px;color:#d5d0d7;text-decoration:none;border-radius:7px;margin:1px 0}
+nav a:hover,.source:hover{background:var(--surface)}nav a[aria-current]{background:#3b252e;color:var(--rose)}
+nav a span{color:var(--muted);margin-right:13px;font:12px Consolas,monospace}
+aside footer{border-top:1px solid var(--line);padding-top:12px;margin-top:18px}
+main{min-width:0;padding:clamp(20px,4.5vw,72px);max-width:1290px;margin-inline:auto}
+header{padding:0 0 36px}header>small,h2>span,.eyebrow{display:block;color:var(--rose);font:600 13px/20px "Segoe UI",sans-serif;letter-spacing:1.4px}
+h1{font-size:clamp(34px,4.5vw,64px);line-height:1.06;margin:18px 0;font-weight:700;letter-spacing:-.04em}
+header>p{max-width:650px;font-size:17px;margin:0 0 24px}
+.lead{font-size:14px;color:var(--muted)}.start{display:flex;gap:10px;flex-wrap:wrap}.start a{font-size:14px;font-weight:600;background:#29252e;border:1px solid var(--line);padding:7px 14px;border-radius:8px;color:#f2eff3;text-decoration:none}.start a:first-child,.start a:hover{background:#d97a8d;color:#17151b;border-color:#d97a8d}
+section{padding:38px 0;border-top:1px solid var(--line);min-width:0}h2{font-size:clamp(24px,2.4vw,32px);letter-spacing:-.04em;line-height:1.35;margin:0 0 24px}h2 span{margin-bottom:6px}h3{font-size:20px;margin:32px 0 10px;letter-spacing:-.02em}p,li{color:#dad5dd}p{max-width:84ch}strong{color:#fff}ol,ul{padding-left:22px}li{margin:8px 0;padding-left:5px}li::marker{color:var(--rose)}
+.grid{margin:20px 0;border-radius:10px;border:1px solid var(--line);overflow:auto}
+table{background:#1e1b22;border-collapse:collapse;width:100%;font-size:14px;line-height:1.65;min-width:555px}
+td,th{padding:13px 16px;text-align:left;vertical-align:top}thead{background:var(--wash)}th{white-space:nowrap}td{border-top:1px solid #3c3742;color:#d5d0d7}tr:hover td{background:#29252f}td:first-child{font-weight:600;color:var(--ink);min-width:112px}td:not(:last-child){border-right:1px solid #39343e}
+code,.measure figcaption{font:14px/1.5 Consolas,monospace;color:#e9dfe6}
+.swatch{display:inline-block;width:21px;height:21px;margin-right:10px;vertical-align:middle;border:1px solid #ffffff40;border-radius:5px}
+#s02 table:first-of-type td:nth-child(2){white-space:nowrap}#s13 table{min-width:680px}#s13 td:first-child{min-width:50px;color:var(--rose)}#s13 td:nth-child(2){width:20%}
+tr:target{background:#452933}
+.specimen,.gallery{background:var(--surface);padding:clamp(13px,2vw,23px);border-radius:12px;border:1px solid var(--line);margin:20px 0}
+.measure{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-evenly;gap:18px}
+figure{margin:0}figcaption{font-size:14px;color:var(--muted);margin-top:9px}
+.measure figure{text-align:center;min-width:54px}.measure figure>div{height:52px;display:grid;place-items:center}.shape{width:54px;height:44px;background:#d97a8d26;border:1px solid var(--rose)}
+.strip{display:flex;height:42px;overflow:hidden;border-radius:8px;margin:12px 0}.strip i{flex:1}
+.gallery figure+figure{margin-top:20px}.gallery img{display:block;max-width:100%;height:auto;width:auto;border-radius:7px;margin:auto}.gallery a{display:block;cursor:zoom-in}
+.panes{display:grid;grid-template-columns:1fr 1fr;gap:18px}.panes figure+figure{margin:0}
+.specimen p,.gallery p{font-size:14px;margin-top:6px}.gallery .eyebrow{margin-bottom:14px}
+.ring{display:inline-block;border-radius:100%;border-style:solid;border-color:#645360;border-top-color:#e8a0ae;animation:spin .8s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(1turn)}}[data-still] .ring{animation:none;border-color:#e8a0ae;border-right-color:transparent}
+@media(prefers-reduced-motion:reduce){.ring{animation:none!important}}
+#wait{display:flex;align-items:center;gap:12px;min-height:54px;font-size:15px;padding:12px;background:#17151b;border-radius:8px;margin-top:12px}
+.knobs{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:20px;font-size:14px}
+input{accent-color:#d97a8d}input[type=range]{width:100%}output{font-variant-numeric:tabular-nums;color:var(--rose)}
+.inspect{display:flex;gap:8px;flex-wrap:wrap}.inspect button{background:var(--surface);border:1px solid #5a5361;border-radius:8px;padding:0 10px;height:32px;line-height:1;font-size:13px;font-weight:600}
+.inspect [aria-pressed=true]{color:var(--rose);background:#d97a8d26;border-color:var(--rose)}.inspect button:enabled:hover{background:var(--hover)}.inspect button:disabled{opacity:.45;cursor:default}
+.branch{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}.branch div{display:grid;gap:6px}.branch small{font-size:13px;color:var(--muted)}.branch b{color:var(--rose)}
+[hidden]{display:none!important}
+@media(max-width:850px){body>div{display:block}aside{height:auto;position:relative;padding:16px;border:0;border-bottom:1px solid var(--line)}aside footer{display:none}nav{display:flex;overflow:auto;gap:6px}nav a{flex:none}aside input{margin:12px 0 0}#hits:empty{display:none}.panes{grid-template-columns:1fr}.grid{border-radius:6px}td,th{padding:10px}header{padding-top:10px}}
+@media print{aside,.start,.knobs{display:none}body>div{display:block}main{padding:0}section{break-before:page}tr,figure,.specimen{break-inside:avoid}table{min-width:0!important;font-size:10pt}*{background-color:white;color:black!important}.grid{overflow:visible}}
+</style></head>
+<body id="top"><div>
+<aside><a class="brand" href="#top"><i>A</i> Atsumi Ink <b>1.0</b></a>
+<input id="filter" type="search" aria-label="명세 검색" placeholder="검색　로딩, 아이콘, 색상…"><div id="hits" role="status"></div>
+<nav aria-label="장 선택"><a href="#s01"><span>01</span>사용 원칙</a>
+<a href="#s02"><span>02</span>색상과 레이어</a>
+<a href="#s03"><span>03</span>치수와 글자</a>
+<a href="#s04"><span>04</span>아이콘 제작과 검수</a>
+<a href="#s05"><span>05</span>대기와 움직임</a>
+<a href="#s06"><span>06</span>공통 컴포넌트</a>
+<a href="#s07"><span>07</span>탐색과 검색 표준</a>
+<a href="#s08"><span>08</span>판본 비교와 설정</a>
+<a href="#s09"><span>09</span>콘텐츠와 화면 크기</a>
+<a href="#s10"><span>10</span>UI와 백엔드의 책임</a>
+<a href="#s11"><span>11</span>접근성·문구·검수</a>
+<a href="#s12"><span>12</span>적용 범위와 이력</a>
+<a href="#s13"><span>13</span>공개 디자인 시스템 20종</a></nav>
+<footer><a class="source" href="ATSUMI_INK_V1.md">명세 원문 ↗</a><a class="source" href="DECISION_HISTORY.md">결정 이력 ↗</a></footer></aside>
+<main><header><small>ATSUMI　/　DESIGN SYSTEM　　1.0</small><h1>제품 디자인 명세</h1>
+<p>같은 행동을 같은 위치에서 찾을 수 있도록, 화면의 치수부터 처리 결과를 확인하는 방법까지 정합니다.</p>
+<p class="lead">2026.12.17　·　데스크톱　·　13개 장　·　공개 설계 기준 20종<br>원형 외의 화면은 실제 앱 컴포넌트와 검증용 데이터로 촬영했습니다.</p>
+<div class="start"><a href="#s07">검색창 비교</a><a href="#s08">판본과 설정</a><a href="#s05">로딩 실험</a><a href="#s13">근거 20종</a></div></header>
+<p hidden id="empty">일치하는 장이 없습니다. 검색어를 줄이거나 Esc를 눌러 보세요.</p>
+<section id="s01"><h2><span>INK　/　01</span>사용 원칙</h2><p><strong>작품을 확인하고 다음 행동을 결정하는 시간을 줄인다.</strong> 같은 목적의 조작은 위치와 모양을 유지한다. 작업을 시작하기 전에는 대상과 영향을, 실행 중에는 진행과 취소 가능 여부를, 실행 뒤에는 실제 결과를 알 수 있어야 한다.</p>
+<div class="grid" tabindex="0" role="region" aria-label="표기 · 효력 · 검토 방법"><table><thead><tr><th scope="col">표기</th><th scope="col">효력</th><th scope="col">검토 방법</th></tr></thead><tbody><tr><td>필수</td><td>신규 화면과 변경한 조작이 지켜야 할 계약</td><td>예외가 필요하면 이유, 대체 동작, 만료 조건, 테스트를 결정 이력에 쓴다.</td></tr>
+<tr><td>기본</td><td>별도 사유가 없을 때 적용하는 치수와 시간</td><td>실제 문구, 창 폭, 입력 장치로 확인한다.</td></tr>
+<tr><td>현재 적용</td><td>이번 구현과 기존 실측으로 확인한 범위</td><td>12장의 적용표와 검증 기록을 확인한다.</td></tr>
+<tr><td>제안</td><td>선택 전 대화형 시안</td><td>Floating Detail의 크기와 열 수에는 적용하지 않는다.</td></tr></tbody></table></div>
+<p>새 화면을 설계할 때는 먼저 사용자 목표와 되돌릴 수 없는 행동을 기록한다. 이어서 레이아웃, 컴포넌트, 상태와 입력, 오류 복구, 백엔드 계약, 테스트 순으로 결정한다. 원본 파일 보존, 개인정보 보호, 비용 승인, 녹화 지속성은 시각 효과보다 우선한다.</p>
+<p>기존 명세는 변경 이력을 설명한다. v0.3의 판본 열별 세로선과 상시 개수, v0.2의 차이만 조작은 폐기한다. 이 문서에서 다루지 않은 기존 플랫폼 기능과 저장 규칙은 유지한다.</p></section>
+<section id="s02"><h2><span>INK　/　02</span>색상과 레이어</h2><div class="specimen"><span class="eyebrow">INK PALETTE</span><div class="strip"><i style="background:#100f13" title="#100f13"></i><i style="background:#151319" title="#151319"></i><i style="background:#17151b" title="#17151b"></i><i style="background:#211e26" title="#211e26"></i><i style="background:#26232b" title="#26232b"></i><i style="background:#2b2831" title="#2b2831"></i><i style="background:#34313d" title="#34313d"></i><i style="background:#45404c" title="#45404c"></i><i style="background:#5a5361" title="#5a5361"></i><i style="background:#f2eff3" title="#f2eff3"></i><i style="background:#d5d0d7" title="#d5d0d7"></i><i style="background:#aaa4ae" title="#aaa4ae"></i><i style="background:#d97a8d" title="#d97a8d"></i><i style="background:#e8a0ae" title="#e8a0ae"></i><i style="background:#3b252e" title="#3b252e"></i><i style="background:#63b7b4" title="#63b7b4"></i><i style="background:#67c59b" title="#67c59b"></i><i style="background:#e6aa58" title="#e6aa58"></i><i style="background:#e6aa58" title="#e6aa58"></i><i style="background:#f08386" title="#f08386"></i><i style="background:#0c0b0e" title="#0c0b0e"></i></div><p>바탕과 경계 → 글자 → 강조와 상태 색상</p></div><p><strong>역할로 선택한다.</strong> 원본은 <code>src/atsumi-ink.css</code>다. --surface, --text, --line, --primary 등의 기존 별칭을 우선 사용한다. 새 화면에서 임의의 유사 색을 만들지 않는다. 의미가 다르면 같은 HEX라도 토큰은 구분한다. <a href="#R01">[R01]</a> <a href="#R02">[R02]</a></p>
+<div class="grid" tabindex="0" role="region" aria-label="토큰 · 색상 · 사용하는 위치"><table><thead><tr><th scope="col">토큰</th><th scope="col">색상</th><th scope="col">사용하는 위치</th></tr></thead><tbody><tr><td><code>--ink-canvas</code></td><td><i class="swatch" style="background:#100f13"></i>#100f13</td><td>앱의 맨 아래 배경</td></tr>
+<tr><td><code>--ink-rail</code></td><td><i class="swatch" style="background:#151319"></i>#151319</td><td>왼쪽 내비게이션</td></tr>
+<tr><td><code>--ink-workspace</code></td><td><i class="swatch" style="background:#17151b"></i>#17151b</td><td>본문 작업 영역</td></tr>
+<tr><td><code>--ink-surface</code></td><td><i class="swatch" style="background:#211e26"></i>#211e26</td><td>입력 필드와 카드</td></tr>
+<tr><td><code>--ink-surface-soft</code></td><td><i class="swatch" style="background:#26232b"></i>#26232b</td><td>묶음 안의 보조 표면</td></tr>
+<tr><td><code>--ink-raised</code></td><td><i class="swatch" style="background:#2b2831"></i>#2b2831</td><td>대화상자와 떠 있는 메뉴</td></tr>
+<tr><td><code>--ink-hover</code></td><td><i class="swatch" style="background:#34313d"></i>#34313d</td><td>마우스가 올라간 보조 버튼</td></tr>
+<tr><td><code>--ink-line</code></td><td><i class="swatch" style="background:#45404c"></i>#45404c</td><td>구획선과 기본 경계</td></tr>
+<tr><td><code>--ink-line-strong</code></td><td><i class="swatch" style="background:#5a5361"></i>#5a5361</td><td>강조 구분선</td></tr>
+<tr><td><code>--ink-text</code></td><td><i class="swatch" style="background:#f2eff3"></i>#f2eff3</td><td>제목과 본문</td></tr>
+<tr><td><code>--ink-text-soft</code></td><td><i class="swatch" style="background:#d5d0d7"></i>#d5d0d7</td><td>아이콘과 보조 조작</td></tr>
+<tr><td><code>--ink-muted</code></td><td><i class="swatch" style="background:#aaa4ae"></i>#aaa4ae</td><td>설명과 단위</td></tr>
+<tr><td><code>--accent-rose</code></td><td><i class="swatch" style="background:#d97a8d"></i>#d97a8d</td><td>주요 실행과 입력 포커스</td></tr>
+<tr><td><code>--accent-rose-strong</code></td><td><i class="swatch" style="background:#e8a0ae"></i>#e8a0ae</td><td>선택 글자와 키보드 초점</td></tr>
+<tr><td><code>--accent-rose-soft</code></td><td><i class="swatch" style="background:#3b252e"></i>#3b252e</td><td>선택 영역의 바탕</td></tr>
+<tr><td><code>--source-teal</code></td><td><i class="swatch" style="background:#63b7b4"></i>#63b7b4</td><td>출처와 정보</td></tr>
+<tr><td><code>--success</code></td><td><i class="swatch" style="background:#67c59b"></i>#67c59b</td><td>검증된 완료</td></tr>
+<tr><td><code>--warning</code></td><td><i class="swatch" style="background:#e6aa58"></i>#e6aa58</td><td>검토 필요와 차이 눈금</td></tr>
+<tr><td><code>--favorite</code></td><td><i class="swatch" style="background:#e6aa58"></i>#e6aa58</td><td>저장한 항목을 나타내는 책갈피·별</td></tr>
+<tr><td><code>--danger</code></td><td><i class="swatch" style="background:#f08386"></i>#f08386</td><td>오류와 위험 작업</td></tr>
+<tr><td><code>--thumbnail-frame</code></td><td><i class="swatch" style="background:#0c0b0e"></i>#0c0b0e</td><td>이미지 여백</td></tr></tbody></table></div>
+<h3>조합과 대비</h3>
+<div class="grid" tabindex="0" role="region" aria-label="전경과 배경 · 계산 대비 · 사용 규칙"><table><thead><tr><th scope="col">전경과 배경</th><th scope="col">계산 대비</th><th scope="col">사용 규칙</th></tr></thead><tbody><tr><td>#f2eff3 / #211e26</td><td>14.41 대 1</td><td>본문</td></tr>
+<tr><td>#aaa4ae / #211e26</td><td>6.75 대 1</td><td>설명과 단위</td></tr>
+<tr><td>#e8a0ae / #3b252e</td><td>6.76 대 1</td><td>선택한 필터</td></tr>
+<tr><td>#201b20 / #d97a8d</td><td>5.75 대 1</td><td>주요 실행 버튼</td></tr>
+<tr><td>#f2eff3 / #d97a8d</td><td>2.59 대 1</td><td>작은 글자에는 사용 금지</td></tr>
+<tr><td>#45404c / #211e26</td><td>1.64 대 1</td><td>장식 경계 전용. 상태의 유일한 단서로 쓰지 않는다</td></tr></tbody></table></div>
+<p>sRGB 상대 휘도로 계산한 불투명 조합이다. 반투명 상태는 실제 배경에 합성한 뒤 다시 측정한다. 본문 4.5 대 1, 필수 기호와 상태 경계 3 대 1 이상을 기준으로 한다. <a href="https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html">일반 텍스트</a> · <a href="https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html">비문자 요소</a> · <a href="#R20">[R20]</a></p>
+<ul><li>선택은 로즈 배경과 누름 상태, 오류는 위험색과 원인 문구, 즐겨찾기는 채운 책갈피로 함께 표현한다. 성공은 검증 결과를 받은 뒤에만 표시한다.</li><li>입력 초점은 외곽선 1px과 --primary-soft 15% 바깥 빛 3px이다. 복합 필드는 그룹 하나가 소유한다. 내부 드롭다운의 키보드 초점은 해당 조작 안에서 별도로 구분한다.</li><li>본문 → 고정 헤더 → 제안 목록 → 메뉴 → 모달 → 보호 레이어 순이다. 같은 영역의 그림자는 한 번만 쓴다. 검색은 아래 4px, 흐림 14px, 검정 16%다. 모달은 아래 20px, 흐림 54px, 검정 50%, 배경 차광 62%를 기본으로 한다.</li><li>네이티브 영상·웹 표면은 CSS 쌓임 순서만으로 가려지지 않는다. 메뉴와 모달이 덮으면 가림 영역을 반영한다. 보호 모드 전환 시 노출 가능한 프레임부터 숨긴다.</li></ul></section>
+<section id="s03"><h2><span>INK　/　03</span>치수와 글자</h2><div class="specimen"><div class="measure"><figure><div><div class="shape" style="border-radius:4px"></div></div><figcaption>4 px</figcaption></figure><figure><div><div class="shape" style="border-radius:6px"></div></div><figcaption>6 px</figcaption></figure><figure><div><div class="shape" style="border-radius:8px"></div></div><figcaption>8 px</figcaption></figure><figure><div><div class="shape" style="border-radius:9px"></div></div><figcaption>9 px</figcaption></figure><figure><div><div class="shape" style="border-radius:12px"></div></div><figcaption>12 px</figcaption></figure></div><p>같은 54×44px 면에 적용한 모서리 반경이다. 가운데 8px은 버튼, 그 옆 9px은 검색창에 쓴다.</p></div><p>모든 치수는 100% 배율에서 CSS px이며 테두리를 포함한다. 시각적 크기와 누를 수 있는 영역을 구분한다. 4px 단위로 시작해 기존 검색창의 10px 간격처럼 근거 있는 예외를 기록한다.</p>
+<div class="grid" tabindex="0" role="region" aria-label="대상 · 기본값 · 쓰임"><table><thead><tr><th scope="col">대상</th><th scope="col">기본값</th><th scope="col">쓰임</th></tr></thead><tbody><tr><td>간격</td><td>4 / 8 / 12 / 16 / 24 / 32</td><td>아이콘과 배지, 조작 사이, 행 안쪽, 패널 안쪽, 섹션 사이, 큰 영역 사이</td></tr>
+<tr><td>모서리</td><td>4 / 6 / 8 / 9 / 12</td><td>작은 배지, 목록·썸네일, 버튼·카드, 주 검색창, 대화상자 외곽</td></tr>
+<tr><td>원형</td><td>50%</td><td>원형 진행·상태 점·프로필. 작업 버튼에는 적용하지 않는다.</td></tr>
+<tr><td>선</td><td>기본 1 / 키보드 2 / 선택 밑줄 3</td><td>마우스 이동이나 포커스로 전체 크기가 변하지 않는다.</td></tr>
+<tr><td>누름 영역</td><td>밀집 28 / 표준 32 / 일반 36 / 상단 48</td><td>아이콘 자체를 확대하지 않고 영역을 확보한다. 터치 대상은 44 이상을 우선한다.</td></tr>
+<tr><td>정렬</td><td>왼쪽 제목과 설명, 오른쪽 값과 동작</td><td>수량은 tabular-nums. 변경 시 이웃 버튼이 밀리지 않게 한다.</td></tr></tbody></table></div>
+<div class="grid" tabindex="0" role="region" aria-label="위계 · 크기 / 줄높이 / 굵기 · 용도"><table><thead><tr><th scope="col">위계</th><th scope="col">크기 / 줄높이 / 굵기</th><th scope="col">용도</th></tr></thead><tbody><tr><td>화면 제목</td><td>28 / 36 / 700</td><td>한 화면 한 번, 보조 영문은 독립된 작은 줄</td></tr>
+<tr><td>대화상자</td><td>22 / 30 / 700</td><td>작업 대상과 창 이름</td></tr>
+<tr><td>주제</td><td>17 / 24 / 700</td><td>설정 묶음, 상세 구역</td></tr>
+<tr><td>항목</td><td>15 / 22 / 600–700</td><td>설정 이름과 소제목</td></tr>
+<tr><td>본문</td><td>14 / 21 / 400</td><td>일반 안내와 메뉴</td></tr>
+<tr><td>보조</td><td>13 / 18 / 400–600</td><td>옵션, 도움말, 판본 버튼, 수량</td></tr>
+<tr><td>검색어</td><td>16 / 24 / 400</td><td>주소·태그 혼합 입력, 한글 조합</td></tr></tbody></table></div>
+<p>제품의 기존 시스템 글꼴을 상속한다. 한글은 어절 단위로 줄바꿈하고 긴 URL·해시는 필요한 곳에서 끊는다. 글자를 13px 아래로 줄여 맞추지 않는다. 위험 경고와 설정명은 줄바꿈을 우선한다. 목록 한 줄 생략에는 전체 이름을 키보드로도 확인할 수 있는 경로가 필요하다. 기존 카드 확대 프리셋은 카드 전용 예외다.</p></section>
+<section id="s04"><h2><span>INK　/　04</span>아이콘 제작과 검수</h2><div class="specimen"><div class="measure"><figure><div><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.25"><circle cx="10.2" cy="10.2" r="7.2"/><path d="m15.5 15.5 5.5 5.5"/></svg></div><figcaption>14 px</figcaption></figure><figure><div><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.25"><circle cx="10.2" cy="10.2" r="7.2"/><path d="m15.5 15.5 5.5 5.5"/></svg></div><figcaption>16 px</figcaption></figure><figure><div><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2"><circle cx="10.2" cy="10.2" r="7.2"/><path d="m15.5 15.5 5.5 5.5"/></svg></div><figcaption>18 px</figcaption></figure><figure><div><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2"><circle cx="10.2" cy="10.2" r="7.2"/><path d="m15.5 15.5 5.5 5.5"/></svg></div><figcaption>20 px</figcaption></figure><figure><div><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2"><circle cx="10.2" cy="10.2" r="7.2"/><path d="m15.5 15.5 5.5 5.5"/></svg></div><figcaption>24 px</figcaption></figure><figure><div><svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2"><circle cx="10.2" cy="10.2" r="7.2"/><path d="m15.5 15.5 5.5 5.5"/></svg></div><figcaption>32 px</figcaption></figure></div><p>새 검색 기호의 판독성 검수 예시다. 작은 크기에서 렌즈와 손잡이가 갈라지거나 뭉개지는지 본다. 32px은 빈 화면 안내용이다.</p></div><p><strong>우선순위는 동작 예측 → 작은 크기에서 구별 → 플랫폼 간 일관성 → 장식이다.</strong> 검색 버튼을 누르면 검색이 실행돼야 한다. 같은 돋보기가 입력 안에 있으면 장식으로 처리한다. <a href="#R03">[R03]</a> <a href="#R04">[R04]</a> <a href="#R05">[R05]</a> <a href="#R06">[R06]</a></p>
+<div class="grid" tabindex="0" role="region" aria-label="기호 크기 · 기본 영역 · 용도"><table><thead><tr><th scope="col">기호 크기</th><th scope="col">기본 영역</th><th scope="col">용도</th></tr></thead><tbody><tr><td>14</td><td>28 이상</td><td>펼침, 정렬, 보조 상태</td></tr>
+<tr><td>16</td><td>32</td><td>본문 옆, 닫기, 행 동작</td></tr>
+<tr><td>18</td><td>36 또는 48</td><td>기존 Windows Fluent 글꼴의 검색, 언어, 랜덤, 활동과 내비게이션</td></tr>
+<tr><td>20</td><td>36 또는 48</td><td>같은 용도로 새로 제작하는 윤곽선 SVG의 기본 크기</td></tr>
+<tr><td>24</td><td>48 이상</td><td>상태 일러스트와 드문 단독 동작</td></tr>
+<tr><td>32</td><td>조작 없음</td><td>빈 상태와 최초 안내</td></tr></tbody></table></div>
+<ol><li>기존 Fluent 기호와 앱 전용 SVG를 먼저 찾는다. 같은 명령은 같은 기호를 쓴다. 서비스 로고는 원형과 비율을 보존한다.</li><li>새 원본은 24×24 격자에서 사방 2px을 비운다. 기본 획 2px, 16px 전용 원본은 1.5px부터 검토한다. 선 끝과 모서리는 둥글게 하고 색은 currentColor를 상속한다.</li><li>선과 면을 한 아이콘에서 무리하게 섞지 않는다. 채움은 저장됨·선택됨의 단서로 쓴다. 재생과 시간 순서 같은 물리적 방향은 임의로 뒤집지 않는다.</li><li>명령형 이름과 접근 가능한 이름을 함께 정한다. 의미가 생소한 아이콘은 텍스트를 붙인다. 같은 페이지에서 검색과 웹 검색처럼 다른 행동은 도구 설명과 기호를 구분한다.</li><li>100%, 125%, 150%, 200%에서 흐림과 잘림, 16px에서 내부 간격, 어두운 면의 대비, 비활성·누름·강제 색상 상태를 확인한다. 새 기호 등록에는 용도, 중복 검토, 원본, 소형 예시와 대체 문구를 남긴다.</li></ol></section>
+<section id="s05"><h2><span>INK　/　05</span>대기와 움직임</h2><div class="specimen" id="timing"><div class="measure"><figure><div><i class="ring" aria-hidden="true" style="width:14px;height:14px;border-width:2px"></i></div><figcaption>14 px</figcaption></figure><figure><div><i class="ring" aria-hidden="true" style="width:18px;height:18px;border-width:2px"></i></div><figcaption>18 px</figcaption></figure><figure><div><i class="ring" aria-hidden="true" style="width:24px;height:24px;border-width:2.5px"></i></div><figcaption>24 px</figcaption></figure><figure><div><i class="ring" aria-hidden="true" style="width:32px;height:32px;border-width:3px"></i></div><figcaption>32 px</figcaption></figure></div><div class="knobs"><label for="elapsed">총량을 모르는 작업의 경과 시간　<output for="elapsed"></output></label><label><input type="checkbox" id="reduce"> 움직임 줄이기</label></div><input id="elapsed" type="range" min="0" max="12000" step="50" value="1250"><div role="status" id="wait"></div><p>슬라이더를 움직여 표시 시점을 비교한다. 위의 네 원은 크기 표본이며 아래 한 줄이 해당 시점의 화면이다.</p></div><p><strong>모든 입력에는 즉시 피드백이 필요하다. 짧은 작업에 애니메이션을 의무화하지 않는다.</strong> 아래는 Atsumi의 신규 작업 기준이다. 사용자가 응답을 기다리는 시간과 모션 자체의 재생 시간을 따로 측정한다. <a href="#R13">[R13–19]</a></p>
+<div class="grid" tabindex="0" role="region" aria-label="경과 시간 · 반드시 보이는 정보 · 움직임과 조작"><table><thead><tr><th scope="col">경과 시간</th><th scope="col">반드시 보이는 정보</th><th scope="col">움직임과 조작</th></tr></thead><tbody><tr><td>0–100ms 미만</td><td>누름, 포커스, 선택 등 입력 접수</td><td>별도 대기 애니메이션 생략. 중복 실행 위험은 즉시 잠근다.</td></tr>
+<tr><td>100–250ms 미만</td><td>누른 항목 또는 변경 중인 값 유지</td><td>짧은 상태 전환은 허용한다. 전체 화면 가리개를 띄우지 않는다.</td></tr>
+<tr><td>250ms–1초 미만</td><td>필요한 경우 해당 위치에 준비 중 문구 또는 자리 유지</td><td>이전 결과를 유지할 수 있으면 유지한다. 완료되면 예약된 표시를 취소한다.</td></tr>
+<tr><td>1초–3초 미만</td><td>진행 중 표시 필수. 총량이 있으면 실제 진행률, 없으면 이름 있는 로딩 원</td><td>일반 모드에서는 미확정 작업의 원을 회전한다. 움직임 줄이기는 정적 기호와 상태 문구로 대체한다.</td></tr>
+<tr><td>3초–10초 미만</td><td>무엇을 처리하는지와 영향 범위</td><td>대기 주체를 구분한다. 차단되는 영역만 가리고 사용 가능한 다른 조작은 유지한다.</td></tr>
+<tr><td>10초 이상</td><td>현재 단계, 확인 가능한 수량, 중단·백그라운드 여부</td><td>지원되는 취소와 복귀 경로를 표시한다. 지연만으로 실패 처리하지 않는다.</td></tr></tbody></table></div>
+<p>기존 시작 준비 상태의 250ms 표시 지연과 20초 지연 안내는 유지한다. 기록·결제·삭제처럼 오입력 비용이 큰 명령은 클릭 즉시 접수 상태를 표시한다. 1초가 지나도 총량을 모르면 이름 있는 로딩 원으로 전환한다. 타이머가 실제 완료를 지연시키면 안 된다.</p>
+<div class="grid" tabindex="0" role="region" aria-label="원 지름 · 획 · 배치 · 제한"><table><thead><tr><th scope="col">원 지름</th><th scope="col">획</th><th scope="col">배치</th><th scope="col">제한</th></tr></thead><tbody><tr><td>14px</td><td>2px</td><td>행과 작은 보조 동작</td><td>28–32px 안에서 기존 기호를 교체한다.</td></tr>
+<tr><td>18px</td><td>2px</td><td>실행·검색 버튼</td><td>36–48px 영역의 기본값이다.</td></tr>
+<tr><td>24px</td><td>2.5px</td><td>아직 비어 있는 패널</td><td>제목 또는 작업 설명 하나를 붙인다.</td></tr>
+<tr><td>32px</td><td>3px</td><td>최초 진입과 독립 대화상자</td><td>빈 본문 중앙에 하나만 둔다.</td></tr></tbody></table></div>
+<p>회전은 800ms 등속 1회다. 한 작업을 같은 영역에 중복 표시하지 않는다. 회전 기호는 장식으로 숨기고 상태 영역 하나가 작업명을 전달한다. 3/8 처리 중에 1건이 실패하면 완료 2건, 실패 1건, 남은 5건을 구분한다. 100% 수신과 검증 완료를 분리한다.</p>
+<div class="grid" tabindex="0" role="region" aria-label="모션 · 시간 · 규칙"><table><thead><tr><th scope="col">모션</th><th scope="col">시간</th><th scope="col">규칙</th></tr></thead><tbody><tr><td>스크롤, 리사이즈, 마스킹, 드래그</td><td>0ms</td><td>실제 좌표와 함께 갱신한다.</td></tr>
+<tr><td>색과 누름</td><td>120ms</td><td>크기를 바꾸지 않는다.</td></tr>
+<tr><td>포커스</td><td>140ms</td><td>경계가 먼저 식별돼야 한다.</td></tr>
+<tr><td>선택 배경</td><td>165ms</td><td>하나의 배경이 한 곳에서 멈춘다.</td></tr>
+<tr><td>메뉴와 패널</td><td>최대 180ms</td><td>열림은 ease-out. 연속 입력 시 직전 애니메이션을 취소한다.</td></tr></tbody></table></div>
+<p><a href="https://www.w3.org/WAI/WCAG22/Understanding/animation-from-interactions.html">움직임 줄이기</a>에서는 확대·회전·이동·반짝임을 생략한다. 문자로 진행 상황을 전달하고 초점과 선택은 즉시 바꾼다.</p></section>
+<section id="s06"><h2><span>INK　/　06</span>공통 컴포넌트</h2><div class="specimen"><div class="inspect"><button type="button" aria-pressed="true">동일함</button><button type="button" disabled>선택 해제</button></div><p>왼쪽은 누르면 바뀌는 필터다. 오른쪽은 선택한 항목이 없어 실행할 수 없는 예시다.</p></div><div class="grid" tabindex="0" role="region" aria-label="종류 · 해부와 기본값 · 동작과 예외"><table><thead><tr><th scope="col">종류</th><th scope="col">해부와 기본값</th><th scope="col">동작과 예외</th></tr></thead><tbody><tr><td>주요 실행</td><td>32px, 좌우 10px, 1px 선, 8px 모서리, 13px 600</td><td>결정 영역 하나에 한 개. 비활성인 이유를 인접 텍스트로 알린다. <a href="#R07">[R07]</a></td></tr>
+<tr><td>보조 실행</td><td>같은 외곽 치수, 표면색과 선</td><td>닫기·해제·복원은 이 규격을 공유한다. 레이블이 바뀌어도 기준선을 유지한다.</td></tr>
+<tr><td>위험 동작</td><td>위험색 글자와 대상 동사</td><td>취소·삭제·제외를 구분한다. 되돌릴 수 없으면 영향 수와 보존 대상을 확인시킨다.</td></tr>
+<tr><td>누름 필터</td><td>독립적인 aria-pressed 버튼</td><td>동시에 여러 개를 켤 수 있다. 모두 끄면 필터는 그대로 두고 빈 결과를 표시한다.</td></tr>
+<tr><td>단일 선택</td><td>탭 또는 분할 선택</td><td>다른 내용을 여는 탭과 값 하나를 고르는 선택을 구분한다. 키보드로 현재 위치를 복구할 수 있어야 한다. <a href="#R09">[R09]</a></td></tr>
+<tr><td>입력·드롭다운</td><td>설정에서 32px, 13px. 라벨 15px</td><td>단위는 값에 붙인다. 잘못된 값과 원인을 가까이 두고 입력은 유지한다.</td></tr>
+<tr><td>슬라이더</td><td>선 6px, 손잡이 16px, 입력 영역 24px</td><td>키보드 한 단계와 실제 눈금을 일치시킨다. 포인터를 놓아도 현재 수치가 남는다.</td></tr>
+<tr><td>도구 설명</td><td>이름 이외의 보충 정보</td><td>동작에 필수인 정보는 호버에 숨기지 않는다. 같은 기능의 보충 정보는 키보드·보조 기술로도 접근할 수 있게 한다.</td></tr>
+<tr><td>모달</td><td>제목, 대상, 본문, 결정 영역</td><td>열기 전 초점을 기억한다. 닫으면 원래 조작으로 돌아간다. Escape는 가장 위 레이어부터 닫는다. 확인 없이 적용하지 않는다.</td></tr>
+<tr><td>토스트와 오류</td><td>일시 결과는 상태 영역, 지속 오류는 본문</td><td>재시도가 필요한 실패를 사라지는 알림에만 남기지 않는다. 원인과 다음 행동을 한 문장씩 제시한다.</td></tr></tbody></table></div>
+<h3>상태 계약</h3>
+<p>기본 → 마우스 진입 → 누름 → 작업 접수 → 처리 → 결과 순으로 검토한다. 초점은 선택과 독립적이다. busy 상태의 재입력은 무시하되 취소할 수 있다면 별도 취소 동작을 유지한다. 취소 요청 이후 실제 중단 응답 전까지는 중단 중으로 표시한다. 비활성 상태로 숨겨 놓은 버튼을 키보드 순서에 남기지 않는다.</p></section>
+<section id="s07"><h2><span>INK　/　07</span>탐색과 검색 표준</h2><div class="gallery"><span class="eyebrow">원형 · 사용자가 제공한 Hitomi Explore</span><figure><a href="images/ink1-hitomi.png" target="_blank" rel="noopener"><img src="images/ink1-hitomi.png" alt="검색 → 조건 → 실행과 부가 기능. 이미지를 누르면 원래 배율로 열린다."></a><figcaption>검색 → 조건 → 실행과 부가 기능. 이미지를 누르면 원래 배율로 열린다.</figcaption></figure></div><div class="gallery"><span class="eyebrow">구현 화면 · 동일한 1,280px 창에서 캡처</span><figure><a href="images/ink1-search-Danbooru-1280.png" target="_blank" rel="noopener"><img src="images/ink1-search-Danbooru-1280.png" alt="Danbooru　태그·번호, 랜덤과 활동"></a><figcaption>Danbooru　태그·번호, 랜덤과 활동</figcaption></figure><figure><a href="images/ink1-search-SOOP-1280.png" target="_blank" rel="noopener"><img src="images/ink1-search-SOOP-1280.png" alt="SOOP　검색 종류"></a><figcaption>SOOP　검색 종류</figcaption></figure><figure><a href="images/ink1-search-YouTube-1280.png" target="_blank" rel="noopener"><img src="images/ink1-search-YouTube-1280.png" alt="YouTube　종류와 정렬"></a><figcaption>YouTube　종류와 정렬</figcaption></figure><figure><a href="images/ink1-search-Pinterest-1280.png" target="_blank" rel="noopener"><img src="images/ink1-search-Pinterest-1280.png" alt="Pinterest　검색, 홈, 공식 웹"></a><figcaption>Pinterest　검색, 홈, 공식 웹</figcaption></figure><figure><a href="images/ink1-search-pixiv-1280.png" target="_blank" rel="noopener"><img src="images/ink1-search-pixiv-1280.png" alt="pixiv　검색 아래 별도 줄에 계정 상태 표시"></a><figcaption>pixiv　검색 아래 별도 줄에 계정 상태 표시</figcaption></figure><figure><a href="images/ink1-search-Archive-1280.png" target="_blank" rel="noopener"><img src="images/ink1-search-Archive-1280.png" alt="녹화 목록　제목과 채널을 입력 즉시 필터링"></a><figcaption>녹화 목록　제목과 채널을 입력 즉시 필터링</figcaption></figure><div class="panes" style="margin-top:20px"><figure><a href="images/ink1-search-YouTube-400.png" target="_blank" rel="noopener"><img src="images/ink1-search-YouTube-400.png" alt="400px 예시 · 조건을 다음 줄에 표시"></a><figcaption>400px 예시 · 조건을 다음 줄에 표시</figcaption></figure><figure><a href="images/ink1-search-Pinterest-400.png" target="_blank" rel="noopener"><img src="images/ink1-search-Pinterest-400.png" alt="400px 예시 · 부가 동작을 다음 줄에 표시"></a><figcaption>400px 예시 · 부가 동작을 다음 줄에 표시</figcaption></figure></div></div><div class="gallery"><span class="eyebrow">검색 범위 · 같은 위치에서 전환</span><figure><a href="images/ink1-parity-youtube-explore.png" target="_blank" rel="noopener"><img src="images/ink1-parity-youtube-explore.png" alt="전체 탐색 · 외부 검색과 정렬"></a><figcaption>전체 탐색 · 외부 검색과 정렬</figcaption></figure><figure><a href="images/ink1-parity-youtube-favorites.png" target="_blank" rel="noopener"><img src="images/ink1-parity-youtube-favorites.png" alt="즐겨찾기 · 영상과 채널의 저장 목록에서만 검색"></a><figcaption>즐겨찾기 · 영상과 채널의 저장 목록에서만 검색</figcaption></figure></div><div class="gallery"><span class="eyebrow">내 즐겨찾기 · 목록과 분류의 왼쪽 맞춤</span><figure><a href="images/ink1-parity-hitomi-favorites.png" target="_blank" rel="noopener"><img src="images/ink1-parity-hitomi-favorites.png" alt="Hitomi · 수량이 여섯 자리가 돼도 분류 위치 유지"></a><figcaption>Hitomi · 수량이 여섯 자리가 돼도 분류 위치 유지</figcaption></figure><figure><a href="images/ink1-parity-pinterest-favorites.png" target="_blank" rel="noopener"><img src="images/ink1-parity-pinterest-favorites.png" alt="Pinterest · 계정 연결을 지원할 때 내 보드 추가"></a><figcaption>Pinterest · 계정 연결을 지원할 때 내 보드 추가</figcaption></figure><figure><a href="images/ink1-parity-pixiv-favorites.png" target="_blank" rel="noopener"><img src="images/ink1-parity-pixiv-favorites.png" alt="pixiv · 계정 확인 안내는 분류 아래에 표시"></a><figcaption>pixiv · 계정 확인 안내는 분류 아래에 표시</figcaption></figure></div><div class="gallery"><span class="eyebrow">목록별 도구</span><figure><a href="images/ink1-parity-soop-screenshots.png" target="_blank" rel="noopener"><img src="images/ink1-parity-soop-screenshots.png" alt="SOOP · 스크린샷 새로고침과 저장 폴더 열기"></a><figcaption>SOOP · 스크린샷 새로고침과 저장 폴더 열기</figcaption></figure><figure><a href="images/ink1-parity-youtube-downloads.png" target="_blank" rel="noopener"><img src="images/ink1-parity-youtube-downloads.png" alt="YouTube · 녹화 목록과 저장 수량"></a><figcaption>YouTube · 녹화 목록과 저장 수량</figcaption></figure><figure><a href="images/ink1-parity-hitomi-downloads.png" target="_blank" rel="noopener"><img src="images/ink1-parity-hitomi-downloads.png" alt="Hitomi · 세 검사는 한 묶음으로 배치하고 전체 다운로드까지 16px 간격 유지"></a><figcaption>Hitomi · 세 검사는 한 묶음으로 배치하고 전체 다운로드까지 16px 간격 유지</figcaption></figure></div><div class="gallery"><span class="eyebrow">목록의 마지막 카드 아래 · 1,280px 앱 화면</span><div class="panes"><figure><a href="images/ink1-list-numbered.png" target="_blank" rel="noopener"><img src="images/ink1-list-numbered.png" alt="Hitomi · 현재 번호를 직접 입력하고 전체 페이지 수를 확인한다."></a><figcaption>Hitomi · 현재 번호를 직접 입력하고 전체 페이지 수를 확인한다.</figcaption></figure><figure><a href="images/ink1-list-open.png" target="_blank" rel="noopener"><img src="images/ink1-list-open.png" alt="Danbooru · 전체 페이지 수가 없어도 현재 번호를 입력할 수 있다."></a><figcaption>Danbooru · 전체 페이지 수가 없어도 현재 번호를 입력할 수 있다.</figcaption></figure></div><figure><a href="images/ink1-list-more.png" target="_blank" rel="noopener"><img src="images/ink1-list-more.png" alt="YouTube 스크린샷 · 다음 묶음은 이미 본 결과 아래에 추가한다."></a><figcaption>YouTube 스크린샷 · 다음 묶음은 이미 본 결과 아래에 추가한다.</figcaption></figure></div><p><strong>원형은 2026-12-17 제공된 Hitomi Explore 화면이다.</strong> 입력창이 남은 폭을 채우고 오른쪽 끝에 지원하는 조작만 놓는다. 검색창, 화면 제목과 열린 세션, 보기 옵션과 결과 수 순으로 읽는다. <a href="#R10">[R10–12]</a></p>
+<div class="grid" tabindex="0" role="region" aria-label="영역 · 기본 규격 · 동작"><table><thead><tr><th scope="col">영역</th><th scope="col">기본 규격</th><th scope="col">동작</th></tr></thead><tbody><tr><td>주 검색</td><td>높이 48px, 모서리 9px, 선 1px, 유동 폭</td><td>왼쪽 여백 16px → 돋보기 → 13px 간격 → 입력. 안쪽에 별도 박스를 그리지 않는다.</td></tr>
+<tr><td>조건</td><td>세로 구분선, 13px 라벨, 32px 높이</td><td>범위 또는 종류를 먼저, 정렬을 뒤에 둔다. 입력과 같은 면에서 선택한다.</td></tr>
+<tr><td>실행</td><td>오른쪽 10px 간격, 48×48px, 모서리 8px</td><td>검색과 언어는 옅은 로즈, 랜덤은 중립 채움, 활동은 표면색. 실행·취소 중에도 폭은 유지한다.</td></tr>
+<tr><td>좁은 창</td><td>검색어가 먼저 폭을 확보한다</td><td>조건은 다음 줄로 내릴 수 있다. 긴 계정·연결 도구는 별도 줄에 둔다. 내부 목록과 초점선이 잘리지 않게 한다.</td></tr>
+<tr><td>검색 제안</td><td>입력 아래 표시, 본문 위 레이어</td><td>한글 조합 중인 키는 확정에 쓰지 않는다. 제안 선택과 검색 실행을 구분하고 Escape는 열린 제안부터 닫는다.</td></tr>
+<tr><td>제목·결과</td><td>활성 탭 밑줄 3px, 보기 선택과 처리 상태 분리</td><td>탭 전환 시 이전 쿼리와 스크롤을 복원한다. 결과 수는 목록 필터 범위와 일치시킨다.</td></tr></tbody></table></div>
+<div class="grid" tabindex="0" role="region" aria-label="플랫폼 · 왼쪽 첫 항목 · 공통 형태에서 달라지는 기능"><table><thead><tr><th scope="col">플랫폼</th><th scope="col">왼쪽 첫 항목</th><th scope="col">공통 형태에서 달라지는 기능</th></tr></thead><tbody><tr><td>Hitomi</td><td>Explore</td><td>번호 범위·정렬·언어·랜덤·활동. 내 즐겨찾기도 바깥 초점 하나를 쓴다.</td></tr>
+<tr><td>Danbooru</td><td>Explore</td><td>태그·post ID와 제안, 랜덤·활동을 유지한다. 검색 한도와 전용 필터는 원래 위치에서 작동한다.</td></tr>
+<tr><td>YouTube</td><td>Explore</td><td>종류·정렬·입력 지우기·최근 검색. 즐겨찾기 범위는 별개로 유지한다.</td></tr>
+<tr><td>SOOP</td><td>Explore</td><td>방송·영상·채널·저장 범위를 구분한다. 비공개 모드의 입력 차단을 보존한다.</td></tr>
+<tr><td>Pinterest</td><td>Explore</td><td>종류·홈·공식 웹 검색과 진행 중 취소를 유지한다.</td></tr>
+<tr><td>pixiv</td><td>Explore</td><td>정렬·태그 제안·계정 상태와 취소를 유지한다. 제안 패널은 검색 필드의 왼쪽에 맞추고 폭은 필드 너비와 760px 중 작은 값으로 한다.</td></tr>
+<tr><td>X</td><td>피드</td><td>기본 피드는 X의 공식 화면을 표시한다. 웹 내부 검색은 원형을 유지한다. 미디어 찾기의 결과 내 찾기는 별도 도구다.</td></tr>
+<tr><td>CHZZK</td><td>라이브</td><td>탐색 메뉴가 없다. 채널 연결은 라이브에서 제공한다. 녹화 목록의 제목·채널 필터는 입력 즉시 적용한다.</td></tr></tbody></table></div>
+<p>탐색이 있는 플랫폼에서는 이를 먼저 둔다. 영상은 이어서 라이브 → 스크린샷 → 녹화 목록, 이미지 플랫폼은 탐색 기능 → 내 즐겨찾기 → 다운로드 순으로 정렬한다. 계정·커뮤니티·설정은 기존 용도를 따른다. 이미 선택한 화면과 시작 화면 정책을 레일 순서로 덮어쓰지 않는다.</p>
+<h3>플랫폼을 전환할 때 유지할 위치</h3>
+<p>측정의 기준은 본문 영역의 왼쪽과 앱 콘텐츠의 위쪽이다. 측면 메뉴, 스크롤바, 기본 창 테두리는 여백에 포함하지 않는다. 960 × 640, 1,280 × 820, 1,920 × 1,080에서 확인한다.</p>
+<div class="grid" tabindex="0" role="region" aria-label="대상 · 배치와 규격 · 전환 시 유지할 동작"><table><thead><tr><th scope="col">대상</th><th scope="col">배치와 규격</th><th scope="col">전환 시 유지할 동작</th></tr></thead><tbody><tr><td>YouTube 탐색 범위</td><td>검색 줄 아래에 전체 탐색과 즐겨찾기를 같은 폭, 32px 높이의 한 줄 버튼으로 둔다.</td><td>양방향 전환 시 버튼 중심 이동은 1px 이내다. 즐겨찾기는 영상·채널의 로컬 제목과 작성자만 필터링한다. 원격 검색, 검색 이력과 로컬 필터를 분리하고 복귀 시 기존 결과와 스크롤을 유지한다.</td></tr>
+<tr><td>이미지 플랫폼의 내 즐겨찾기</td><td>검색창 → 내 즐겨찾기 제목 → 앨범·페이지 순서로 읽는다. 목록 왼쪽에 맞춰 32px 높이로 놓는다.</td><td>960px 이상에서 각 버튼 폭을 112px로 맞추고 Hitomi는 여섯 자리 수량까지 위치를 고정한다. Pinterest의 내 보드는 같은 분류 줄에 둔다. 계정 도구는 오른쪽에 배치하고 상태 설명과 오류는 분류 아래에서 줄바꿈한다.</td></tr>
+<tr><td>주 검색의 시작점</td><td>본문 왼쪽 22px, 위 12px를 사용한다. 실측 오차는 1px 이내다. 좁은 창에서는 좌우 12px까지 줄일 수 있다.</td><td>지원되는 도구 수에 따라 입력 폭이 달라진다. pixiv 계정 조작은 별도 줄 오른쪽에 둔다. 언어, 무작위, 활동 기록을 위한 빈 버튼은 만들지 않는다.</td></tr>
+<tr><td>영상 목록</td><td>스크린샷과 녹화 목록의 바깥 여백은 목록이 한 번만 적용한다. 왼쪽에 제목과 수량, 오른쪽에 조작을 둔다.</td><td>스크린샷은 새로고침 → 폴더 또는 파일 위치 열기 순서다. 동급 목록 도구는 높이 32px, 좌우 여백 10px, 간격 8px이다. 새로고침은 최소 106px, 저장 폴더 열기는 최소 116px로 표시해 대기 중에도 너비를 유지한다. CHZZK의 문제 녹화 재시도와 검색·상태 필터는 유지한다.</td></tr>
+<tr><td>Hitomi 다운로드</td><td>파형은 활동 기록에만 쓴다. 무결성 검사, 작가 내 검사, 내부 중복 검사는 텍스트로 묶는다.</td><td>전체 다운로드의 아이콘을 유지하고 검사 묶음과는 16px 간격을 둔다. 보조 설명과 선택에 따른 비활성 조건을 보존한다.</td></tr>
+<tr><td>같은 화면의 이름</td><td>왼쪽 메뉴와 본문 제목에 녹화 목록, 내 즐겨찾기를 동일하게 쓴다. 설정의 플랫폼명은 소스 전환기와 같은 레지스트리를 쓴다.</td><td>CHZZK 표기, X의 피드·마음에 들어요·북마크·로컬 저장소, 기존 시작 화면 정책을 유지한다.</td></tr></tbody></table></div>
+<h3>목록에서 선택하고 검색을 복구하는 규칙</h3>
+<div class="grid" tabindex="0" role="region" aria-label="상황 · 동작 · 확인 기준"><table><thead><tr><th scope="col">상황</th><th scope="col">동작</th><th scope="col">확인 기준</th></tr></thead><tbody><tr><td>다중 선택</td><td>Ctrl+Shift+A는 선택과 범위 기준점을 지운다. 검색 조건을 변경하면 선택을 초기화한다. 전체 선택이 페이지를 넘으면 전체 범위를 표시한다.</td><td>작업 막대의 수량, 체크 표시, 해제·저장·다운로드에 전달하는 대상이 일치한다.</td></tr>
+<tr><td>검색과 재시도</td><td>원격 검색은 제출할 때 실행한다. 실패한 검색 조건, 정렬, 페이지로 다시 요청하고 편집 중인 문구는 보존한다.</td><td>2페이지가 실패한 뒤 초안을 바꿔도 다시 시도는 2페이지를 연다.</td></tr>
+<tr><td>자동완성</td><td>Esc, 바깥 클릭 또는 초점 이탈 시 제안을 닫고 늦은 응답을 무시한다. 제안 안에서 초점을 옮기거나 항목을 선택할 수 있다.</td><td>닫은 직후 아래 도구를 한 번에 조작할 수 있다.</td></tr>
+<tr><td>영상 즐겨찾기</td><td>탐색 상단에 전체 탐색과 즐겨찾기를 같은 순서로 둔다. 저장한 영상은 입력에 따라 즉시 거르고 비우면 복원한다.</td><td>원격 검색어와 검색 탭은 그대로 유지한다.</td></tr>
+<tr><td>빈 화면</td><td>저장한 항목이 없으면 추가 방법, 검색 불일치면 검색 지우기, 불러오기 실패면 복구 동작을 안내한다.</td><td>지우기는 검색어와 선택만 초기화하고 분류와 정렬을 유지한다.</td></tr>
+<tr><td>키보드</td><td>Ctrl+F는 현재 앱 목록의 검색창으로 이동한다. Esc는 맨 앞 메뉴·제안부터 한 겹씩 닫고 목록에서는 선택을 해제한다.</td><td>한글 조합, 대화상자, 원본 사이트, 재생 컨트롤의 입력을 가로채지 않는다.</td></tr>
+<tr><td>스크린샷</td><td>기본 폴더는 ‘저장 폴더 열기’, 항목 위치는 ‘선택한 파일 위치 열기’로 구분한다. 항목이 필요하면 1개 선택 조건을 알린다.</td><td>우클릭은 열기 → 파일 위치 열기 → 삭제 순으로 지원하는 작업을 제공한다.</td></tr>
+<tr><td>초점 표시</td><td>검색어 입력 시 검색창 바깥에 로즈색 테두리 하나만 표시한다.</td><td>Tab으로 이동하면 검색 종류와 검색 버튼의 초점을 각각 구분할 수 있다.</td></tr></tbody></table></div>
+<h3>목록의 페이지 이동과 이어보기</h3>
+<p>목록의 끝에서 사용자가 할 다음 동작에 따라 두 종류의 조작을 구분한다. 두 종류 모두 마지막 항목 아래 본문 중앙에 놓는다. 카드를 덮는 고정 상자를 만들지 않는다. 이전 Danbooru 하단 고정 규칙은 2026년 12월 17일의 목록 통일 요청으로 대체했다.</p>
+<div class="grid" tabindex="0" role="region" aria-label="동작 · 표시와 위치 · 전환 조건"><table><thead><tr><th scope="col">동작</th><th scope="col">표시와 위치</th><th scope="col">전환 조건</th></tr></thead><tbody><tr><td>페이지 교체</td><td>이전 → 현재 번호 입력 → 확인된 전체 페이지 수 → 다음. 한 줄 높이는 64px, 버튼은 최소 64×32px, 숫자 입력은 60×32px, 주요 조작 간격은 12px이다. 너비 420px 이하에서는 버튼 최소 폭을 48px, 간격을 6px로 줄인다.</td><td>첫 페이지에서 이전, 마지막에서 다음을 비활성화한다. 한 페이지뿐이면 줄을 숨긴다. 새 페이지의 첫 결과부터 보여주고 확정한 검색·정렬·필터를 유지한다.</td></tr>
+<tr><td>결과 이어보기</td><td>마지막 항목 아래 같은 중앙선에 최소 112×32px의 더 보기 버튼을 둔다. 남은 수량과 대상 이름은 보조 정보 또는 접근성 이름으로 유지한다.</td><td>현재 목록과 읽던 위치를 보존하고 다음 묶음을 뒤에 붙인다. 다음 묶음이 없으면 버튼을 없앤다. 자동으로 이어지는 피드는 기존 자동 동작을 보존한다.</td></tr></tbody></table></div>
+<ul><li><strong>번호와 범위</strong>　Hitomi 탐색·Auto Find·다운로드, Danbooru 다운로드, Pinterest의 핀과 제외 목록에는 확인된 페이지 수만 표시한다. Pinterest에서 수신한 핀이 여러 페이지면 현재 받은 범위의 페이지 이동과 다음 묶음 불러오기를 구분한다. Danbooru 탐색과 pixiv 검색은 현재 번호만 보여 준다. 요청 가능한 최대 번호를 전체 페이지 수로 표시하지 않는다.</li><li><strong>키보드와 상태</strong>　번호 입력 후 Enter 또는 초점 이탈로 한 번 이동하고 Escape로 취소한다. 빈 값은 원래 번호로 복원하고 범위 밖의 값은 허용 범위로 맞춘다. 요청 중에는 중복 실행을 막고 로딩 상태를 알린다. 실패하면 다시 이동할 수 있다. pixiv 추천의 취소와 다시 시도는 유지한다.</li><li><strong>모양</strong>　중립색 표면과 1px 경계, 8px 모서리, 13px 600 글자, 가운데 정렬을 적용한다. 키보드 초점은 로즈색이고 처리 중인 더 보기에는 14px 로딩 표시를 쓴다. 숫자는 같은 폭으로 표시한다.</li><li><strong>적용 범위</strong>　앱이 그리는 목록에 적용한다. 작품·영상 상세의 장 넘김, AI 검토 패널, 사이트 원본 화면, 재생 채팅의 시간 이동은 기존 조작을 유지한다. 목록 이동에 사용하는 서비스 요청과 페이지당 항목 수는 바꾸지 않는다.</li></ul></section>
+<section id="s08"><h2><span>INK　/　08</span>판본 비교와 설정</h2><div class="gallery"><span class="eyebrow">AI 분류 · 예시 데이터</span><div class="panes"><figure><a href="images/ink1-ai.png" target="_blank" rel="noopener"><img src="images/ink1-ai.png" alt="410px 패널 · 필터 4열, 비교 버튼과 근거 펼치기"></a><figcaption>410px 패널 · 필터 4열, 비교 버튼과 근거 펼치기</figcaption></figure><figure><a href="images/ink1-ai-settings.png" target="_blank" rel="noopener"><img src="images/ink1-ai-settings.png" alt="설정 펼침 · 모델과 분석 한도, 유료 전송 안내"></a><figcaption>설정 펼침 · 모델과 분석 한도, 유료 전송 안내</figcaption></figure></div></div><div class="gallery"><span class="eyebrow">판본 검토 · 테스트 작품 19장</span><figure><a href="images/ink1-comparison.png" target="_blank" rel="noopener"><img src="images/ink1-comparison.png" alt="보이는 구간을 감싸는 창과 세 가지 표시 필터 · 왼쪽 하단은 Ctrl 선택과 Shift 범위 안내"></a><figcaption>보이는 구간을 감싸는 창과 세 가지 표시 필터 · 왼쪽 하단은 Ctrl 선택과 Shift 범위 안내</figcaption></figure><figure><a href="images/ink1-comparison-end.png" target="_blank" rel="noopener"><img src="images/ink1-comparison-end.png" alt="17·18·19장 중 어디를 눌러도 같은 마지막 범위가 보인다. 세로선과 개별 열 강조는 없다."></a><figcaption>17·18·19장 중 어디를 눌러도 같은 마지막 범위가 보인다. 세로선과 개별 열 강조는 없다.</figcaption></figure></div><div class="gallery"><span class="eyebrow">추가됨 위에 포인터를 둔 상태</span><div class="panes"><figure><a href="images/ink1-on-hover.png" target="_blank" rel="noopener"><img src="images/ink1-on-hover.png" alt="켜짐 · 로즈색 글자와 테두리"></a><figcaption>켜짐 · 로즈색 글자와 테두리</figcaption></figure><figure><a href="images/ink1-off-hover.png" target="_blank" rel="noopener"><img src="images/ink1-off-hover.png" alt="꺼짐 · 중립색 글자와 테두리"></a><figcaption>꺼짐 · 중립색 글자와 테두리</figcaption></figure></div></div><div class="gallery"><span class="eyebrow">설정 · 공통 위계</span><div class="panes"><figure><a href="images/ink1-general.png" target="_blank" rel="noopener"><img src="images/ink1-general.png" alt="일반 · 저장 위치와 시작 동작"></a><figcaption>일반 · 저장 위치와 시작 동작</figcaption></figure><figure><a href="images/ink1-settings.png" target="_blank" rel="noopener"><img src="images/ink1-settings.png" alt="Hitomi · 카드와 목록, 탐색 규칙"></a><figcaption>Hitomi · 카드와 목록, 탐색 규칙</figcaption></figure></div><figure><a href="images/ink1-about.png" target="_blank" rel="noopener"><img src="images/ink1-about.png" alt="프로그램 정보 · 오른쪽 업데이트 확인"></a><figcaption>프로그램 정보 · 오른쪽 업데이트 확인</figcaption></figure><figure><a href="images/ink1-auto-find.png" target="_blank" rel="noopener"><img src="images/ink1-auto-find.png" alt="Auto Find · 라벨 15px과 선택지 13px"></a><figcaption>Auto Find · 라벨 15px과 선택지 13px</figcaption></figure></div><h3>AI 분류 패널</h3>
+<ul><li>상단의 검토 작업은 같은 높이로 배치한다. 수동 검토 수와 로그·새로 고침은 한 행에 놓고 접힐 때는 수량과 동작이 겹치지 않게 한다.</li><li>설정 → 대상과 예상 비용 → 전송 범위와 유료 안내 → 분석 시작 순서로 읽는다. API 키를 노출하지 않는다. 설정, 예상 비용이나 결과 열람으로 분석을 시작하지 않는다.</li><li>결과 필터는 이름과 수량을 한 묶음으로 가운데 정렬한다. 좁은 패널에서는 열 수를 줄이고 긴 수량을 표시한다. 결과의 분류, 제안, A와 B의 정보, 근거를 같은 위치에서 반복한다. 비교 버튼은 각 행 오른쪽 끝이다.</li><li>조작 높이 32px, 모서리 8px, 본문 13px을 사용한다. 기본 버튼 가운데와 글자·아이콘 묶음 가운데의 차이를 가로와 세로 모두 1px 이내로 맞춘다. 같은 행의 동급 버튼은 높이와 수직 중심을 맞춘다. 왼쪽 정렬 메뉴와 끝에 붙인 수량은 각각의 정렬 축을 검사한다. 숫자, 도형, 아이콘은 글꼴의 기준선으로 맞추지 않는다.</li><li>화면 전체의 버튼을 같은 크기로 강제하지 않는다. 카드형 버튼·목록·플레이어·위험 동작 등은 각 용도와 기존 조작 영역을 기준으로 확인한다.</li></ul>
+<h3>판본 비교</h3>
+<ul><li>상단 왼쪽에는 페이지 비교 제목과 선택 상태를 둔다. AI가 추천한 판본별 처리는 각 판본의 남길 범위에서 확인한다. 헤더에는 추천 요약을 반복하지 않는다. 추천 해제와 추천 복원은 같은 버튼으로 오른쪽 끝에 고정한다.</li><li>페이지를 선택할 수 있을 때 하단 작업줄 왼쪽 끝에 <code>Ctrl 선택　Shift 범위</code>를 한 줄로 표시한다. 적용 대상 수는 오른쪽 <code>n개 적용</code> 버튼에 표시한다. 선택한 장수와 비교 대상 번호, 처리 진행 상황은 유지한다.</li><li>대응 페이지가 없는 칸에는 해당 상태를 직접 표시한다. 상단에 같은 뜻의 범례를 반복하지 않는다.</li><li>세 필터는 단색으로 표시한다. 켠 상태는 로즈색 글자와 테두리, 선택 배경색으로 구분한다. 그라데이션과 안쪽 광택은 사용하지 않는다. 키보드 초점선은 유지한다. 마우스를 올려도 켠 필터는 로즈, 끈 필터는 중립색이다. 같은 위치에서 클릭하면 즉시 새 상태가 보여야 한다.</li><li>동일함 → 추가됨 → AI판별 순서로 각각 76×32px의 토글을 둔다. 개수는 툴팁과 접근성 이름으로 제공한다. 켜고 꺼도 라벨과 위치는 고정한다.</li><li>빈칸이 하나라도 있으면 추가됨이다. 나머지 중 AI가 대응시킨 열은 AI판별, 나머지는 동일함으로 구분한다. 동일함은 화면의 대응 분류다. 파일 바이트가 같은지는 SHA-256 근거에서 확인한다.</li><li>로즈 테두리 한 개가 실제 보이는 범위를 감싼다. 고정된 이름 영역과 미리 그린 화면 밖 이미지는 제외한다. 테두리를 끌어 스크롤한다. 바깥을 누르면 해당 범위로 이동한다. 황색은 빈칸이 있는 열이다. 범위 바가 있는 비교표는 하단 가로 스크롤바와 그 여백을 숨긴다. 판본 비교에서 Shift+휠은 가로로, 일반 휠은 세로로 움직인다. 키보드 이동도 유지하며 강제 색상 모드에서는 운영체제의 스크롤바를 따른다.</li><li>범위는 가용 폭 ÷ 스크롤 콘텐츠 폭으로 계산하고 끝에서 고정한다. 별도 세로선, 한 열의 강조, 현재 페이지 설명은 제거한다. 병합할 쪽의 직접 선택과 쪽 번호는 유지한다.</li><li>화살표는 표시 중인 차이만 순회한다. 필터가 초안·직접 수정·Ctrl과 Shift 선택·병합 결정을 바꾸면 실패다. 이력의 독립 셀 필터와 원본 확인 경로는 유지한다.</li></ul>
+<h3>설정</h3>
+<p>같은 목표의 항목은 하나의 제목 아래 둔다. 주제 제목 → 이름과 설명 → 오른쪽 조작 순서로 읽힌다. 동작이 한 개인 설정도 같은 구조를 따른다. 제목을 눌러야 내용을 발견하는 구조를 피한다. <a href="#R08">[R08]</a></p>
+<div class="grid" tabindex="0" role="region" aria-label="탭 · 위에서 아래로 읽는 기준"><table><thead><tr><th scope="col">탭</th><th scope="col">위에서 아래로 읽는 기준</th></tr></thead><tbody><tr><td>일반</td><td>저장 위치 → 시작과 사용 안내 → 저장 공간 → 초기화 → 프로그램 정보와 업데이트</td></tr>
+<tr><td>Hitomi</td><td>카드와 목록 → 탐색 규칙과 Auto Find → 검색 데이터 → 제외 항목 → 다운로드와 판본 → 처리 속도 → 복구</td></tr>
+<tr><td>Danbooru</td><td>카드와 목록 → 검색 기본값 → 초기화</td></tr>
+<tr><td>영상·이미지·X</td><td>해당 플랫폼에 실제로 존재하는 표시·저장·녹화 옵션만 묶는다.</td></tr></tbody></table></div>
+<p>Hitomi 미리보기 상한은 카드와 관련 작품 모두 480px이다. Danbooru와 X는 독립적으로 유지한다. 설정의 수치 변경은 미리보기로 즉시 반영할 수 있다. 저장됨은 최신 요청의 성공 응답에서만 표시하며 실패하면 입력과 다시 시도 경로를 보존한다.</p></section>
+<section id="s09"><h2><span>INK　/　09</span>콘텐츠와 화면 크기</h2><ul><li>상세 카드에서는 이미지와 설명 폭을 함께 계산한다. 요약에서는 이미지 비율을 보존하고 작은 화면에서 열 수부터 줄인다. 즐겨찾기와 처리 상태는 내용을 가리지 않게 한다.</li><li>X 마음함과 북마크는 보기 선택을 각각 기억하고 카드 폭 160–360px을 공유한다. 카드는 원본 전체가 들어가야 한다. 미디어가 없으면 텍스트를 읽을 수 있어야 한다.</li><li>긴 목록은 화면 주변만 렌더링하되 선택한 원본 키와 기준 위치를 유지한다. 재활용된 셀에서 이전 항목이 잠깐 보이면 실패다.</li><li>960×640은 좁은 데스크톱, 1280×720은 일반 화면, 1920×1080과 3200px 이상은 넓은 화면의 검수 기준이다. 320px 안팎의 보조 패널도 따로 확인한다. 전체 창이 가로로 밀리는 대신 검색 옵션, 도구 행, 카드 수를 조절한다.</li><li>Floating Detail은 현재 첫 이미지 크기와 페이지 배치를 유지한다. 세 열을 유지하는 확대 실험은 독립된 검토 시안이다. 채택 전 프리뷰 요청량, 첫 이미지 가시성, 키보드 조작을 비교한다.</li></ul></section>
+<section id="s10"><h2><span>INK　/　10</span>UI와 백엔드의 책임</h2><div class="specimen"><div class="branch"><div><b>01　화면</b><small>사용자 입력과 임시 표시</small></div>→<div><b>02　기능 계층</b><small>진행 중 요청과 취소 의도</small></div>→<div><b>03　백엔드</b><small>검증, 저장, 실행 결과</small></div></div><p>결과는 반대 방향으로 돌아온다. 화면은 응답의 작업 ID와 버전을 확인하고 유효한 결과만 표시한다.</p></div><p>상태는 아래로 전달하고 사용자 의도는 위로 보낸다. <a href="https://developer.android.com/develop/ui/compose/architecture">Android UI 아키텍처의 단방향 흐름</a>을 참고했다. 아래 구분은 Atsumi가 사용하는 React와 Tauri의 계약이다.</p>
+<div class="grid" tabindex="0" role="region" aria-label="책임 · 소유하는 값과 동작 · 금지하는 추론"><table><thead><tr><th scope="col">책임</th><th scope="col">소유하는 값과 동작</th><th scope="col">금지하는 추론</th></tr></thead><tbody><tr><td>화면 컴포넌트</td><td>입력 초안, 포커스, 팝오버, 임시 표시 필터, 실제 폭, 시각적 지연</td><td>경과 시간으로 성공·실패를 확정하거나 UI에서 파일을 수정하지 않는다.</td></tr>
+<tr><td>화면 상태·훅</td><td>활성 쿼리, 요청 세대, 선택 기준, 이전 결과 유지, 취소 의도</td><td>오래된 응답을 새 탭에 덮어쓰지 않는다. 데이터가 다른 플랫폼과 상태를 공유하지 않는다.</td></tr>
+<tr><td>API 어댑터</td><td><code>src/api/contracts.ts</code>의 요청·응답, 이벤트 구독, 실패 변환, 모의 구현과 실제 구현 연결</td><td>모의 성공을 실제 저장 근거로 사용하지 않는다. 플랫폼 내부 객체를 프레젠테이션에 전달하지 않는다.</td></tr>
+<tr><td>Rust 서비스·도메인</td><td>유효 범위, 권한, 중복 확인, revision 충돌, 요청 비용, 승인·작업 수명과 완료 증거</td><td>UI가 비활성화한 것만 믿고 검증을 생략하지 않는다. 닫힌 창을 작업 취소로 간주하지 않는다.</td></tr>
+<tr><td>저장소와 외부 어댑터</td><td>원본 경로, 트랜잭션, 네트워크 응답, 복구 정보와 기록</td><td>실패한 저장을 성공으로 회신하지 않는다. 로그에 키·원본 이미지·보호 대상 텍스트를 남기지 않는다.</td></tr></tbody></table></div>
+<h3>상태별 인수 조건</h3>
+<div class="grid" tabindex="0" role="region" aria-label="상황 · 화면 반응 · 확정 근거와 복구"><table><thead><tr><th scope="col">상황</th><th scope="col">화면 반응</th><th scope="col">확정 근거와 복구</th></tr></thead><tbody><tr><td>최초 조회 / 갱신</td><td>최초에는 자리 유지, 갱신은 기존 결과 유지</td><td>최신 요청과 동일한 응답만 채택한다. 결과 0개, 권한 오류, 연결 오류를 구분한다.</td></tr>
+<tr><td>설정 변경</td><td>로컬 초안 → 저장 중 → 저장됨 또는 재시도</td><td>기대 revision으로 저장한다. 충돌하면 최신 설정과 충돌한 키를 확인하고 다른 변경을 덮지 않는다.</td></tr>
+<tr><td>다운로드</td><td>대기 → 전송 → 검증 → 완료·검토·실패</td><td>수신량과 검증 상태를 분리한다. 부분 실패는 누락 수와 재시도를 제공한다.</td></tr>
+<tr><td>판본 검토</td><td>대응 근거와 AI 제안 → 직접 수정 → 확인 → 처리</td><td>추천은 초안이다. 적용 시 대상과 revision을 재검증한다. 실패한 판본의 선택을 유지한다.</td></tr>
+<tr><td>라이브·녹화</td><td>연결·시청·녹화를 독립적으로 표시</td><td>화면 전환이 녹화를 멈추지 않는다. 중단 가능 여부와 파일 확정은 서비스가 소유한다.</td></tr>
+<tr><td>개인정보·계정</td><td>화면·검색 기록·원본·오버레이 보호</td><td>새 계정의 항목 키와 세션을 확인한다. 이전 계정 결과를 섞지 않는다.</td></tr></tbody></table></div></section>
+<section id="s11"><h2><span>INK　/　11</span>접근성·문구·검수</h2><div class="gallery"><span class="eyebrow">초점 검수</span><figure><a href="images/ink1-favorites-focus.png" target="_blank" rel="noopener"><img src="images/ink1-favorites-focus.png" alt="Hitomi 즐겨찾기 · 로즈색 초점은 바깥 한 겹이다."></a><figcaption>Hitomi 즐겨찾기 · 로즈색 초점은 바깥 한 겹이다.</figcaption></figure></div><ul><li>사용자 동사는 검색, 다시 시도, 선택 해제, 적용처럼 짧게 쓴다. 확인 문구에는 대상과 수량, 파일 보존 여부를 넣는다. 오류에는 실패한 작업과 복구 방법을 제공한다.</li><li>Tab과 Shift+Tab은 읽는 순서대로 이동한다. Enter와 Space는 해당 조작의 의미에 맞게 동작한다. 목록 안의 좌우 키가 전체 앱을 이동시키면 안 된다. <a href="https://www.w3.org/WAI/ARIA/apg/patterns/combobox/">콤보박스 지침</a></li><li>기호만 있는 버튼은 접근성 이름을 갖는다. 누름 필터는 aria-pressed, 현재 화면은 aria-current, 탭은 aria-selected로 구별한다. <a href="https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html">포인터 입력 기준</a></li><li>완료와 저장은 polite 상태 영역으로 전달한다. 즉시 조치가 필요한 실패에만 alert를 쓴다. 진행률 매 프레임을 낭독하지 않는다. <a href="https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html">상태 메시지 지침</a></li><li>예외 요청에는 바뀌는 화면과 사용자의 목표, 기존 조작을 쓸 수 없는 이유, 보존하는 기능, 비교 캡처, 검증 결과, 해결 시점 또는 재검토 조건을 남긴다. 공통 토큰 변경은 영향을 받는 모든 플랫폼에서 확인한다.</li></ul>
+<h3>인계 체크리스트</h3>
+<div class="grid" tabindex="0" role="region" aria-label="담당 · 인수 기준"><table><thead><tr><th scope="col">담당</th><th scope="col">인수 기준</th></tr></thead><tbody><tr><td>제품·디자인</td><td>대표 화면과 좁은 화면, 기본·선택·포커스·오류·비어 있음, 긴 한국어 제목, 비용·복구 문구가 준비되었다.</td></tr>
+<tr><td>UI 개발</td><td>기존 역할과 컴포넌트를 사용했다. 실제 너비와 높이를 측정했고 키보드·한글 입력·자동완성·스크롤 복귀를 확인했다.</td></tr>
+<tr><td>서비스 개발</td><td>UI 검사를 우회한 잘못된 값, 취소 경합, stale 응답, 중복 요청과 재시작 후 읽기를 검토했다.</td></tr>
+<tr><td>QA</td><td>0.05·0.25·1·3·10초 경계, 연속 클릭, 실패 뒤 재시도, 탭 전환, 프라이버시, 높은 배율과 움직임 줄이기를 확인한다. 미실시 항목은 별도로 기록한다.</td></tr>
+<tr><td>릴리스 담당</td><td>예시 데이터와 실제 데이터 검증을 구분하고 사용자 검토와 배포 결정을 분리한다.</td></tr></tbody></table></div></section>
+<section id="s12"><h2><span>INK　/　12</span>적용 범위와 이력</h2><p>판본 탐색, 설정 그룹과 업데이트 정렬, 플랫폼별 탐색 순서와 앱이 직접 그리는 검색 도구에 이 규칙을 적용한다. 2026년 12월 17일에는 07장의 여섯 항목을 적용했다. Hitomi 검색 원형과 즐겨찾기 단일 초점은 보존한다. 모든 기존 로딩 시간·아이콘·비동기 계약의 일괄 변경은 이번 구현 범위에 포함하지 않는다. 미디어 플레이어 내부, 외부 서비스 원본 화면, 계정 연결용 주소 입력은 목적별 예외다.</p>
+<div class="grid" tabindex="0" role="region" aria-label="제품 영역 · 적용 상태 · 검증 기준"><table><thead><tr><th scope="col">제품 영역</th><th scope="col">적용 상태</th><th scope="col">검증 기준</th></tr></thead><tbody><tr><td>판본 비교</td><td>적용</td><td>세 토글 76×32px, 개별 위치 표시 없음, 19장 예시에서 17·18·19장 끝 범위 동일</td></tr>
+<tr><td>일반과 Hitomi 설정</td><td>적용</td><td>주제 5개와 7개, 오른쪽 업데이트, 자동 저장과 재진입 확인</td></tr>
+<tr><td>탐색과 검색</td><td>적용</td><td>Hitomi 원형과 5개 서비스의 입력 높이·버튼 크기·간격, 키보드 초점, 실제 제공 메뉴 순서</td></tr>
+<tr><td>탐색 범위와 내 즐겨찾기</td><td>적용</td><td>YouTube 전환 시 이동 1px 이내, 세 이미지 플랫폼의 분류 위치와 순서, 수량 변화와 계정 오류 확인</td></tr>
+<tr><td>다운로드와 녹화 목록</td><td>적용</td><td>Hitomi 검사 세 개의 기능과 접근성 설명 유지, 세 영상 플랫폼의 제목·수량·버튼 행 비교</td></tr>
+<tr><td>목록 페이지와 이어보기</td><td>적용</td><td>번호 직접 이동과 첫·끝 제한, 카드 가림 방지, 결과 추가 후 기존 항목 유지, 대기·취소·재시도 상태</td></tr>
+<tr><td>X와 CHZZK</td><td>목적별로 구분</td><td>X 공식 피드와 CHZZK 라이브 경로 유지. 녹화 목록의 검색은 로컬 필터로 동작</td></tr>
+<tr><td>로딩·아이콘·상태 계약</td><td>신규 및 변경 작업의 검토 기준</td><td>각 제품 화면을 변경하는 시점에 시간 구간과 입력별 상태를 검증</td></tr>
+<tr><td>Floating Detail</td><td>미적용</td><td>3열 유지, 표지 높이와 정보 보존을 분리한 시안 세 개를 별도로 검토</td></tr></tbody></table></div>
+<p><a href="DECISION_HISTORY.md">의사결정 이력</a> · <a href="../DUPLICATE_FLOWS.md">판본 업무 규칙</a> · <a href="INK_REFERENCE_V0_3.html">이전 화면 기록</a></p></section>
+<section id="s13"><h2><span>INK　/　13</span>공개 디자인 시스템 20종</h2><p>2026-12-17 공식 공개 자료를 확인했다. 오른쪽 열은 Atsumi에 적용하는 판단이다. 시간과 치수는 제품 원형과 사용 흐름에 맞춘 값이다. 접근성 표준과 아키텍처 자료는 20종과 별도로 본문에 연결했다.</p>
+<div class="grid" tabindex="0" role="region" aria-label="번호 · 공식 문서 · 관찰한 원칙 · Atsumi 결정"><table><thead><tr><th scope="col">번호</th><th scope="col">공식 문서</th><th scope="col">관찰한 원칙</th><th scope="col">Atsumi 결정</th></tr></thead><tbody><tr id="R01"><td>R01</td><td><a href="https://atlassian.design/foundations/tokens/design-tokens">Atlassian Design System</a></td><td>값을 용도와 상호작용 상태로 구분한다.</td><td>새 색을 추가하기 전에 기존 역할을 찾는다. <code>--primary-soft</code>는 선택 면과 초점 바깥 빛에 쓴다.</td></tr>
+<tr id="R02"><td>R02</td><td><a href="https://designsystem.backbase.com/2026.03/design-tokens/introduction-5PSH8xS5">Backbase Design System</a></td><td>디자인 결정을 재사용 가능한 값으로 만들어 설계와 구현을 연결한다.</td><td>색상표에 CSS 변수와 용도, 조합 예를 모두 기록한다. 변경 시 코드와 명세를 함께 검토한다.</td></tr>
+<tr id="R03"><td>R03</td><td><a href="https://m3.material.io/components/buttons/overview">Google Material 3</a></td><td>버튼 안의 아이콘과 레이블은 같은 색으로 묶고 텍스트 옆 아이콘 크기를 정한다.</td><td>검색 입력 안의 기호와 실행 버튼을 구분한다. 48px 버튼은 20px 기호를 기준으로 한다.</td></tr>
+<tr id="R04"><td>R04</td><td><a href="https://developer.apple.com/design/human-interface-guidelines/icons">Apple HIG</a></td><td>작은 크기에서도 알아보기 쉽게 익숙한 형태만 남긴다.</td><td>검색, 열기, 닫기는 기존 기호를 쓴다. 범위 선택이나 판본 판정은 글자로 보여준다.</td></tr>
+<tr id="R05"><td>R05</td><td><a href="https://designsystem.line.me/LDSG/foundation/iconography-ex-en">LINE Design System</a></td><td>24px 기준 격자, 2px 내부 여백과 같은 형태의 시각적 무게를 맞춘다.</td><td>새 SVG의 원본 격자는 24×24다. 16px에서 뭉치면 소형 원본을 별도로 만든다.</td></tr>
+<tr id="R06"><td>R06</td><td><a href="https://paste.twilio.design/components/icon/usage-guidelines">Twilio Paste</a></td><td>장식 기호와 정보를 담은 기호를 구별한다.</td><td>검색칸의 돋보기는 읽지 않는다. 실행 버튼은 동작을 읽게 한다. 글자와 아이콘을 중복 낭독하지 않는다.</td></tr>
+<tr id="R07"><td>R07</td><td><a href="https://primer.style/product/components/button/guidelines/">GitHub Primer</a></td><td>결정 영역에서 우선 행동 하나를 강조한다.</td><td>판본 비교의 채움 버튼은 적용 하나다. 추천 해제와 비교 닫기는 같은 보조 버튼이다.</td></tr>
+<tr id="R08"><td>R08</td><td><a href="https://shopify.dev/docs/apps/build/customer-accounts/migrate-to-web-components/heading-group">Shopify Polaris</a></td><td>연관 항목을 이름 있는 영역으로 나누고 내부 제목의 깊이를 맞춘다.</td><td>설정은 탭 → 업무 묶음 → 항목의 세 단계로 읽힌다. 주제 없는 단독 행을 없앤다.</td></tr>
+<tr id="R09"><td>R09</td><td><a href="https://garden.zendesk.com/components/tabs/">Zendesk Garden</a></td><td>탭은 같은 작업 맥락 안의 연관 콘텐츠를 전환한다.</td><td>설정과 탐색 세션은 각각 탭으로 전환한다. 동시에 켜는 판본 분류는 누름 버튼이다.</td></tr>
+<tr id="R10"><td>R10</td><td><a href="https://eui.elastic.co/v113.2.1/docs/components/forms/search-and-filter/search/index.html">Elastic EUI</a></td><td>검색 가능한 대상과 입력 방법을 명료하게 알린다.</td><td>모든 검색창의 외형은 공통으로 두고 입력 예시는 태그, 번호, 채널, 주소처럼 실제 지원 범위에 맞춘다.</td></tr>
+<tr id="R11"><td>R11</td><td><a href="https://design.gitlab.com/components/filter/">GitLab Pajamas</a></td><td>명시적으로 확정하는 검색은 입력과 실행을 분리한다.</td><td>비용이 드는 탐색은 검색 또는 Enter로 시작한다. 이미 불러온 목록의 즉시 필터는 실행 버튼을 만들지 않는다.</td></tr>
+<tr id="R12"><td>R12</td><td><a href="https://opensource.ebay.com/mindpatterns/input/combobox/">eBay MIND Patterns</a></td><td>직접 확정하는 콤보박스에서는 활성 후보와 입력값을 구분한다.</td><td>방향키는 제안을 움직이고 Enter가 선택을 확정한다. 한글 조합을 끝내는 Enter로 검색하지 않는다.</td></tr>
+<tr id="R13"><td>R13</td><td><a href="https://fluent2.microsoft.design/components/web/react/core/spinner/usage">Microsoft Fluent 2</a></td><td>1초를 넘기는 로딩에서 스피너를 사용하고 해당 영역 가까이 둔다.</td><td>1초를 넘긴 미확정 작업은 진행 중이라는 신호가 필요하다. 짧게 끝난 작업에는 스피너를 생략한다.</td></tr>
+<tr id="R14"><td>R14</td><td><a href="https://www.carbondesignsystem.com/building-blocks/foundations/motion/overview">IBM Carbon</a></td><td>작업을 돕는 움직임과 주의를 끄는 움직임을 구분하고 이동 규모에 맞춰 시간을 조정한다.</td><td>hover 120ms, 초점 140ms, 선택 165ms, 패널 180ms로 구분한다. 비교 범위는 지연 없이 따라간다.</td></tr>
+<tr id="R15"><td>R15</td><td><a href="https://ant.design/components/spin/">Ant Group · Ant Design</a></td><td>대기 표시 전 지연 시간 안에 완료되면 로딩 표시를 생략할 수 있다.</td><td>요청이 끝나면 예약된 로딩 표시도 지운다. 이전 요청의 타이머로 다음 요청의 상태를 바꾸지 않는다.</td></tr>
+<tr id="R16"><td>R16</td><td><a href="https://www.sap.com/design-system/fiori-design-web/v1-142/foundations/interaction/timing">SAP Fiori</a></td><td>상태를 보여주는 지연과 안내가 남아 있는 시간을 목적별로 나눈다.</td><td>자동 저장, 최초 로딩, 위험 작업의 피드백을 구별한다. 위험 동작은 확인 직후 중복 입력부터 막는다.</td></tr>
+<tr id="R17"><td>R17</td><td><a href="https://react-spectrum.adobe.com/v3/ProgressCircle.html">Adobe Spectrum</a></td><td>진행률을 아는 경우와 모르는 경우의 원형 표시를 구별한다.</td><td>총량이 있으면 실제 완료 수를, 없으면 진행 중인 동작과 이름 있는 비결정형 표시를 쓴다.</td></tr>
+<tr id="R18"><td>R18</td><td><a href="https://www.lightningdesignsystem.com/2e1ef8501/v/61216/p/7473e0-loading">Salesforce Lightning</a></td><td>가리개 없이 본문 위에 스피너를 바로 겹치지 않는다.</td><td>기존 목록을 갱신할 때 제목 옆에 상태를 놓는다. 입력을 막을 때만 해당 영역을 가린다.</td></tr>
+<tr id="R19"><td>R19</td><td><a href="https://v9.baseweb.design/components/progress-bar/">Uber Base Web</a></td><td>현재값과 목표값을 따로 제공하며 오류를 보조 기술에 전달한다.</td><td>검증 완료, 검토 대기, 실패를 구분한다. 진행이 끝나도 실패 원인과 재시도 대상을 남긴다.</td></tr>
+<tr id="R20"><td>R20</td><td><a href="https://designsystem.morningstar.com/getting-started/accessibility/?tab=design">Morningstar Design System</a></td><td>대비를 확인하고 색 외의 단서를 제공한다.</td><td>초점, 선택, 상태를 테두리·기호·문구로도 구분한다. 색상 검토에는 실제 배경과의 대비가 포함된다.</td></tr></tbody></table></div></section>
+</main></div><script>
+const all = selector => [...document.querySelectorAll(selector)];
+const field=document.querySelector("#filter"), sections=all("main section"), links=all("nav a");
+function match() {
+  const words=field.value.trim().toLowerCase().split(/\s+/);
+  let found=0;
+  sections.forEach((s,i) => {
+    const matches=words.every(w=>s.textContent.toLowerCase().includes(w));
+    s.hidden=links[i].hidden=!matches;
+    if(matches)found++;
+  });
+  document.querySelector("#hits").textContent=field.value ? found+"개 장 일치" : "";
+  document.querySelector("main header").hidden=!!field.value;
+  document.querySelector("#empty").hidden=found!==0;
+}
+field.addEventListener("input",()=>{match();window.scrollTo(0,0)});
+field.addEventListener("keydown",e=>{if(e.key==="Escape"){field.value="";match()}});
+document.addEventListener("click",e=>{
+ const target=e.target.closest('a[href^="#"]');
+ if(target && field.value && !target.closest("nav")){field.value=""; match()}
+});
+function current() {
+ const first=sections.filter(s=>!s.hidden);
+ const here=first.filter(s=>s.getBoundingClientRect().top<120).at(-1)||first[0];
+ links.forEach(a=>{if(here&&a.hash==="#"+here.id)a.setAttribute("aria-current","location");else a.removeAttribute("aria-current")});
+}
+addEventListener("scroll",current,{passive:true});current();
+const timer=document.querySelector("#elapsed"), still=document.querySelector("#reduce");
+function chooseTime(){
+ const t=+timer.value;
+ document.querySelector("output").textContent=t+"ms";
+ const quiet=still.checked||matchMedia("(prefers-reduced-motion:reduce)").matches;
+ document.querySelector("#timing").toggleAttribute("data-still",quiet);
+ const label=t<100?"입력 접수 · 별도 대기 표시 없음":t<250?"변경 중 · 현재 선택 유지":t<1000?"목록 준비 중 · 이전 결과 유지":t<3000?"목록 불러오는 중":t<10000?"서버 응답 대기 중 · 다른 탭 사용 가능":"목록 응답 대기 중 · 지원되는 작업은 취소 가능";
+ const output=document.querySelector("#wait");output.textContent=label;
+ if(t>=1000){const r=document.createElement("i");r.setAttribute("aria-hidden","true");r.className="ring";r.style.cssText="width:18px;height:18px;border-width:2px";output.prepend(r)}
+}
+timer.addEventListener("input",chooseTime);still.addEventListener("change",chooseTime);chooseTime();
+const demo=document.querySelector(".inspect button[aria-pressed]");
+demo.onclick=()=>demo.setAttribute("aria-pressed",String(demo.getAttribute("aria-pressed")!=="true"));
+</script></body></html>

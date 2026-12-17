@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import hitomiWidths from "../../shared/hitomi-preview-widths.json";
 import presetData from "../../shared/gallery-preview-presets.json";
 
 export type GalleryPreviewPreset = Readonly<{
@@ -23,9 +24,19 @@ export const GALLERY_PREVIEW_PRESETS = Object.freeze(
   presetData.map((preset) => Object.freeze({ ...preset })),
 ) as readonly GalleryPreviewPreset[];
 
+// Larger Hitomi previews keep the type ramp and tag density of the 360px card.
+export const HITOMI_PREVIEW_PRESETS = Object.freeze([
+  ...GALLERY_PREVIEW_PRESETS,
+  ...hitomiWidths.extra.map(width => Object.freeze({
+    ...GALLERY_PREVIEW_PRESETS.at(-1)!, key: "hitomi-" + width, width,
+  })),
+]);
+export const RELATED_PREVIEW_WIDTHS = Object.freeze(hitomiWidths.related);
+
 export const DEFAULT_GALLERY_PREVIEW_WIDTH = 220;
 
 export function normalizeGalleryPreviewWidth(value: number): number {
+  if (hitomiWidths.extra.includes(value)) return value;
   const finite = Number.isFinite(value) ? value : DEFAULT_GALLERY_PREVIEW_WIDTH;
   return (GALLERY_PREVIEW_PRESETS.find((preset) =>
     preset.legacyMax !== undefined && finite <= preset.legacyMax)
@@ -34,13 +45,13 @@ export function normalizeGalleryPreviewWidth(value: number): number {
 
 export function galleryPreviewPreset(value: number): GalleryPreviewPreset {
   const normalized = normalizeGalleryPreviewWidth(value);
-  return GALLERY_PREVIEW_PRESETS.find((preset) => preset.width === normalized)
+  return HITOMI_PREVIEW_PRESETS.find((preset) => preset.width === normalized)
     ?? GALLERY_PREVIEW_PRESETS[2]!;
 }
 
 export function galleryPreviewPresetIndex(value: number): number {
   const normalized = normalizeGalleryPreviewWidth(value);
-  return Math.max(0, GALLERY_PREVIEW_PRESETS.findIndex((preset) => preset.width === normalized));
+  return Math.max(0, HITOMI_PREVIEW_PRESETS.findIndex((preset) => preset.width === normalized));
 }
 
 export function galleryPreviewPresetStyle(preset: GalleryPreviewPreset): CSSProperties {

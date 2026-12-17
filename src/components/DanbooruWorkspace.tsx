@@ -1,3 +1,5 @@
+import { ListPager } from "./ListNavigation";
+import { WorkspaceSearchField, WorkspaceSearchAction } from "./WorkspaceSearch";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { DanbooruApi } from "../api/featureClients";
 import type { SupportedLinkRequest } from "../app/supportedLinkNavigation";
@@ -224,7 +226,10 @@ export function DanbooruWorkspace({
   const [searchPage, setSearchPage] = useState<DanbooruSearchPage | null>(null);
   const [downloadsPage, setDownloadsPage] = useState<DanbooruDownloadsPage | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setFailure] = useState<{ message: string; retry?: () => void } | null>(null);
+  const setError = useCallback((message: string | null, retry?: () => void) => {
+    setFailure(message === null ? null : { message, retry });
+  }, []);
   const [detail, setDetail] = useState<DanbooruPost | null>(null);
   useEffect(() => {
     // Replay exposes the targets; completing the guide returns to exploration.
@@ -247,6 +252,13 @@ export function DanbooruWorkspace({
   const [notice, setNotice] = useState<string | null>(null);
   const requestSequence = useRef(0);
   const suggestionSequence = useRef(0);
+  const [suggesting, setSuggesting] = useState(false);
+  const searchForm = useRef<HTMLFormElement>(null);
+  const dismissSuggestions = useCallback(() => {
+    suggestionSequence.current++;
+    setSuggesting(false);
+    setSuggestions([]);
+  }, []);
   const content = useRef<HTMLElement>(null);
   const gridWidth = Math.max(160, Math.min(360, previewWidth));
   const [gridColumns, setGridColumns] = useState(1);
@@ -286,12 +298,9 @@ export function DanbooruWorkspace({
     const result = await backend.danbooruSearch({ tags, page, pageSize: alignedPageSize }).catch(() => null);
     if (sequence !== requestSequence.current) return;
     setLoading(false);
-    if (!result) {
-      setError("Danbooru 검색 요청을 전달하지 못했습니다.");
-      return;
-    }
-    if (!result.ok) {
-      setError(result.error.message);
+    if (!result?.ok) {
+      const message = result ? result.error.message : "Danbooru 검색 요청을 전달하지 못했습니다.";
+      setError(page > 1 ? page + "페이지 · " + message : message, () => void loadExplore(tags, page, true));
       return;
     }
     setSearchPage(result.data);
@@ -310,12 +319,9 @@ export function DanbooruWorkspace({
     const result = await backend.danbooruDownloadsList({ page, pageSize: alignedPageSize, query }).catch(() => null);
     if (sequence !== requestSequence.current) return;
     setLoading(false);
-    if (!result) {
-      setError("Danbooru 다운로드 목록을 불러오지 못했습니다.");
-      return;
-    }
-    if (!result.ok) {
-      setError(result.error.message);
+    if (!result?.ok) {
+      const message = result ? result.error.message : "Danbooru 다운로드 목록을 불러오지 못했습니다.";
+      setError(page > 1 ? page + "페이지 · " + message : message, () => void loadDownloads(page, query, true));
       return;
     }
     setDownloadsPage(result.data);
@@ -373,8 +379,21 @@ export function DanbooruWorkspace({
   }, [active, downloadsCommitted, downloadsPageNumber, exploreCommitted, explorePage, gridMeasured, loadDownloads, loadExplore, view]);
 
   useEffect(() => {
+    if (!suggesting) return;
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !searchForm.current?.contains(event.target)) dismissSuggestions();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("click", outside, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("click", outside, true);
+    };
+  }, [suggesting, dismissSuggestions]);
+
+  useEffect(() => {
     const sequence = ++suggestionSequence.current;
-    if (!active || view !== "explore") {
+    if (!active || !suggesting || view !== "explore") {
       setSuggestions([]);
       return;
     }
@@ -391,7 +410,7 @@ export function DanbooruWorkspace({
       });
     }, 220);
     return () => window.clearTimeout(timeout);
-  }, [active, backend, exploreDraft, view]);
+  }, [active, backend, exploreDraft, view, suggesting]);
 
   const navigate = (next: ViewId) => {
     const nextView: DanbooruView = next === "downloads" ? "downloads" : "explore";
@@ -399,7 +418,7 @@ export function DanbooruWorkspace({
     scrollPositions.current[view] = content.current?.scrollTop ?? 0;
     setView(nextView);
     setError(null);
-    setSuggestions([]);
+    dismissSuggestions();
     if (nextView === "explore") void loadExplore(exploreCommitted, explorePage);
     else void loadDownloads(downloadsPageNumber, downloadsCommitted);
   };
@@ -416,7 +435,7 @@ export function DanbooruWorkspace({
     let cancelled = false;
     restoredPageLoaded.current = true;
     setView("explore"); setExploreDraft(id); setExploreCommitted(id); setExplorePage(1);
-    setDetail(null); setSuggestions([]); setLoading(true); setError(null);
+    setDetail(null); dismissSuggestions(); setLoading(true); setError(null);
     // Numeric search is the existing exact-post backend path; do not copy a
     // URL into a new fetch primitive or let unrelated returned posts open.
     // StrictMode withdraws the first setup before replaying it. Do not consume
@@ -450,7 +469,7 @@ export function DanbooruWorkspace({
     const previous = history.current.pop();
     if (!previous) return;
     ++requestSequence.current;
-    setLoading(false); setError(null); setDetail(null); setSuggestions([]);
+    setLoading(false); setError(null); setDetail(null); dismissSuggestions();
     setView(previous.view); setExploreDraft(previous.draft); setExploreCommitted(previous.committed);
     setExplorePage(previous.page); setFilters(previous.filters); setSearchPage(previous.result);
     committedPresentation.current = { draft: previous.draft, filters: previous.filters };
@@ -464,7 +483,7 @@ export function DanbooruWorkspace({
     nextFilters = filters,
   ) => {
     const query = value.trim();
-    setSuggestions([]);
+    dismissSuggestions();
     if (view === "explore") {
       setExploreDraft(query);
       const dateError = /^\d+$/.test(query) ? null : validateDanbooruSearchDates(nextFilters);
@@ -502,8 +521,8 @@ export function DanbooruWorkspace({
     setError(null);
     const result = await backend.danbooruRandom().catch(() => null);
     setLoading(false);
-    if (!result) setError("랜덤 post를 불러오지 못했습니다.");
-    else if (!result.ok) setError(result.error.message);
+    if (!result) setError("랜덤 post를 불러오지 못했습니다.", openRandom);
+    else if (!result.ok) setError(result.error.message, openRandom);
     else setDetail(result.data);
   };
 
@@ -565,39 +584,56 @@ export function DanbooruWorkspace({
       />
       <main className="danbooru-workspace">
         <header className="danbooru-header">
-          <form onSubmit={(event) => { event.preventDefault(); submit(); }} autoComplete="off">
-            <FluentIcon glyph="\uE721" />
-            <input
-              type="search"
-              value={view === "explore" ? exploreDraft : downloadsDraft}
-              aria-label={view === "explore" ? "Danbooru 태그 또는 post ID 검색" : "저장한 Danbooru post 검색"}
-              placeholder={view === "explore" ? "태그 최대 2개 또는 post ID" : "저장한 post ID·작가·태그 검색"}
-              onChange={(event) => view === "explore" ? setExploreDraft(event.target.value) : setDownloadsDraft(event.target.value)}
-            />
-            <button type="submit" data-tour="danbooru-search" className="icon-button primary-soft" aria-label="검색" title="검색"><FluentIcon glyph="\uE721" /></button>
-            {suggestions.length ? (
-              <div className="danbooru-suggestions" role="listbox" aria-label="Danbooru 태그 제안">
-                {suggestions.map((suggestion) => (
-                  <button
-                    key={`${suggestion.value}-${suggestion.category}`}
-                    type="button"
-                    role="option"
-                    onClick={() => {
-                      const value = replaceActiveToken(exploreDraft, suggestion.value);
-                      setExploreDraft(value);
-                      setSuggestions([]);
-                    }}
-                  >
-                    <span>{formatTag(suggestion.label || suggestion.value)}</span>
-                    <small>{suggestion.postCount.toLocaleString()} posts</small>
-                  </button>
-                ))}
-              </div>
-            ) : null}
+          <form ref={searchForm} className="workspace-search"
+            onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) dismissSuggestions(); }}
+            onKeyDown={event => {
+              if (event.key !== "Escape" || event.nativeEvent.isComposing || !suggesting) return;
+              event.preventDefault();
+              event.stopPropagation();
+              dismissSuggestions();
+              searchForm.current?.querySelector("input")?.focus();
+            }}
+            onSubmit={(event) => { event.preventDefault(); submit(); }} autoComplete="off">
+            <WorkspaceSearchField>
+              <input
+                type="search"
+                value={view === "explore" ? exploreDraft : downloadsDraft}
+                aria-label={view === "explore" ? "Danbooru 태그 또는 post ID 검색" : "저장한 Danbooru post 검색"}
+                placeholder={view === "explore" ? "태그 최대 2개 또는 post ID" : "저장한 post ID·작가·태그 검색"}
+                onChange={(event) => {
+                  if (view !== "explore") { setDownloadsDraft(event.target.value); return; }
+                  suggestionSequence.current++;
+                  setSuggestions([]);
+                  setExploreDraft(event.target.value);
+                  setSuggesting(true);
+                }}
+              />
+              {suggestions.length ? (
+                <div className="danbooru-suggestions" role="listbox" aria-label="Danbooru 태그 제안">
+                  {suggestions.map((suggestion) => (
+                    <button
+                      key={`${suggestion.value}-${suggestion.category}`}
+                      type="button"
+                      role="option"
+                      onClick={() => {
+                        const value = replaceActiveToken(exploreDraft, suggestion.value);
+                        setExploreDraft(value);
+                        dismissSuggestions();
+                        searchForm.current?.querySelector("input")?.focus();
+                      }}
+                    >
+                      <span>{formatTag(suggestion.label || suggestion.value)}</span>
+                      <small>{suggestion.postCount.toLocaleString()} posts</small>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </WorkspaceSearchField>
+            <WorkspaceSearchAction type="submit" data-tour="danbooru-search" />
           </form>
           <div className="danbooru-header-actions">
             {view === "explore" ? (
-              <button type="button" className="icon-button" title="랜덤 post 열기" aria-label="랜덤 post 열기" disabled={loading} onClick={() => void openRandom()}><FluentIcon glyph="\uE8B1" /></button>
+              <button type="button" className="icon-button random-open-button" title="랜덤 post 열기" aria-label="랜덤 post 열기" disabled={loading} onClick={() => void openRandom()}><FluentIcon glyph="\uE8B1" /></button>
             ) : null}
             <button type="button" className="icon-button activity-button" title="활동 기록" aria-label="활동 기록" aria-controls="activity-panel" aria-expanded={activityOpen} onClick={onActivity}>
               <FluentIcon glyph="\uE9D9" />
@@ -664,7 +700,7 @@ export function DanbooruWorkspace({
         </div>
 
         <section ref={content} className="danbooru-content" aria-busy={loading} onScroll={event => { if (active && !loading) scrollPositions.current[view] = event.currentTarget.scrollTop; }}>
-          {error ? <div className="danbooru-search-pending" role="alert"><FluentIcon glyph="\uE7BA" /><span>{error}</span><button type="button" className="text-button" onClick={() => submit()}>다시 시도</button></div> : null}
+          {error ? <div className="danbooru-search-pending" role="alert"><FluentIcon glyph="\uE7BA" /><span>{error.message}</span>{error.retry && <button type="button" className="text-button" onClick={error.retry}>다시 시도</button>}</div> : null}
           {loading && posts.length > 0 ? <div className="danbooru-search-pending" role="status"><span className="spinner" /> 검색 중 · 이전 결과 표시 중</div> : null}
           {loading && !posts.length ? (
             <div className="loading-state" role="status"><span className="spinner" /> Danbooru 결과를 불러오는 중</div>
@@ -685,19 +721,19 @@ export function DanbooruWorkspace({
           ) : !error ? (
             <div className="empty-state"><FluentIcon glyph="\uE11A" /><h2>{view === "explore" ? "검색 결과가 없습니다" : "저장한 Danbooru post가 없습니다"}</h2><p>{view === "explore" ? "태그 또는 post ID를 바꿔 보세요." : "Explore에서 상세 화면을 열고 원본 저장을 선택하세요."}</p></div>
           ) : null}
-          <div className="pager danbooru-pager">
-            <button type="button" className="text-button" disabled={loading || (view === "explore" ? explorePage <= 1 : (downloadsPage?.page ?? 1) <= 1)} onClick={() => {
+          <ListPager
+            className="danbooru-pager"
+            ariaLabel={view === "explore" ? "Danbooru 탐색 페이지" : "Danbooru 다운로드 페이지"}
+            {...(view === "explore"
+              ? { page: explorePage, hasMore: searchPage?.hasMore ?? false, pageLimit: 1000 }
+              : { page: downloadsPage?.page ?? 1, totalPages: downloadsPage?.totalPages ?? 1, pageLimit: 1000 })}
+            busy={loading}
+            onPageChange={target => {
               scrollPositions.current[view] = 0;
-              if (view === "explore") void loadExplore(exploreCommitted, explorePage - 1);
-              else void loadDownloads((downloadsPage?.page ?? 1) - 1, downloadsCommitted);
-            }}>이전</button>
-            <span>{view === "explore" ? `${explorePage} 페이지` : `${downloadsPage?.page ?? 1} / ${downloadsPage?.totalPages ?? 1}`}{loading ? " · 불러오는 중" : ""}</span>
-            <button type="button" className="text-button" disabled={loading || (view === "explore" ? !searchPage?.hasMore : (downloadsPage?.page ?? 1) >= (downloadsPage?.totalPages ?? 1))} onClick={() => {
-              scrollPositions.current[view] = 0;
-              if (view === "explore") void loadExplore(exploreCommitted, explorePage + 1);
-              else void loadDownloads((downloadsPage?.page ?? 1) + 1, downloadsCommitted);
-            }}>다음</button>
-          </div>
+              if (view === "explore") void loadExplore(exploreCommitted, target);
+              else void loadDownloads(target, downloadsCommitted);
+            }}
+          />
         </section>
       </main>
 

@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { galleryId, type DownloadState, type Gallery } from "../core/types";
+import { ThumbnailClient } from "../thumbnail";
 import { ActivityDrawer } from "./ActivityDrawer";
 import { applyDownloadChanged } from "../state/downloadProjection";
 import { mergeDownloadLibraryPage } from "../state/galleryProjection";
@@ -31,6 +32,26 @@ const failedGallery: Gallery = {
 };
 
 describe("ActivityDrawer download controls", () => {
+  it("only uses cached blobs, with an icon fallback when private or evicted", async () => {
+    const host = document.createElement("div"), root = createRoot(host);
+    const resolve = vi.fn(), cache = new ThumbnailClient({ resolve });
+    const snapshot = vi.spyOn(cache, "getSnapshot");
+    const render = (coverCache?: ThumbnailClient) => act(async () => root.render(<ActivityDrawer open coverCache={coverCache}
+      galleries={[failedGallery]} sessionDownloads={[{ galleryId: failedGallery.id, occurredAt: 1 }]} {...actions} />));
+    try {
+      for (const url of ["https://example.test/test.png", "blob:local"]) {
+        snapshot.mockReturnValue({ status: "resolved", asset: { kind: "image", url, width: 80, height: 95 } });
+        await render(cache);
+        expect(!!host.querySelector(".activity-cover img")).toBe(url.startsWith("blob:"));
+      }
+      host.querySelector("img")!.dispatchEvent(new Event("error"));
+      expect(host.querySelector("img")).toHaveAttribute("hidden");
+      await render();
+      expect(host.querySelector("img")).toBeNull();
+      expect(host.querySelector(".gallery-processing-badge")).toBeTruthy();
+      expect(resolve).not.toHaveBeenCalled();
+    } finally { await act(async () => root.unmount()); cache.dispose(); }
+  });
   it("moves a reviewed job through verification to completed and ignores late review snapshots, not newer work", async () => {
     const host=document.createElement("div"), root=createRoot(host);
     const review: Gallery={...failedGallery,download:{entryId:"manual-review",revision:3,state:"review_required",reviewId:"review-42"}};
@@ -68,7 +89,7 @@ describe("ActivityDrawer download controls", () => {
       expect(summary.previousElementSibling?.tagName).toBe("HEADER");
       expect(nav.nextElementSibling).toHaveClass("activity-panel-content");
       const buttons = [...nav.querySelectorAll<HTMLButtonElement>("button")];
-      expect(buttons.map(b => b.textContent)).toEqual(["대기 큐", "작업 중", "자동분류 검토"]);
+      expect(buttons.map(b => b.textContent)).toEqual(["대기 큐", "이번 실행", "자동분류 검토"]);
       const details = container.querySelector(".activity-item-details")!;
       expect(details).not.toHaveAttribute("open");
       expect(details).toHaveTextContent("SOURCE_TIMEOUT");
@@ -142,8 +163,8 @@ describe("ActivityDrawer download controls", () => {
       await act(async () => root.render(
         <ActivityDrawer open galleries={galleries} sessionDownloads={sessionDownloads} {...actions} />,
       ));
-      expect(container.querySelector('[role="tab"][aria-controls="activity-session-panel"]')).toHaveTextContent("작업 중");
-      expect(container).not.toHaveTextContent("이번 실행");
+      expect(container.querySelector('[role="tab"][aria-controls="activity-session-panel"]')).toHaveTextContent("이번 실행");
+      expect(container.querySelector(".activity-session-summary")).toHaveTextContent("최근 13건검토 필요 2건");
       expect(sessionGroups(container)).toEqual(["검토", "해시 · 검증", "다운로드", "실패 · 중단", "완료"]);
       expect(sessionTitles(container)).toEqual([
         "review_required-13", "review_required-7", "verifying-5", "hashing-4", "retry_wait-6", "downloading-3", "resolving_metadata-2", "queued-1",

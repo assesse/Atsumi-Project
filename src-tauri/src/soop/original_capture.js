@@ -157,7 +157,9 @@
       return value instanceof ArrayBuffer ? new Uint8Array(value) : null;
     } catch { return null; }
   };
+  const nativeBase64 = Uint8Array.prototype.toBase64;
   const base64 = (bytes) => {
+    if (typeof nativeBase64 === "function") return nativeBase64.call(bytes);
     let value = "";
     for (let at = 0; at < bytes.length; at += 8192) value += String.fromCharCode(...bytes.subarray(at, at + 8192));
     return btoa(value);

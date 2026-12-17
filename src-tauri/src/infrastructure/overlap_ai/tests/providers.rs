@@ -16,6 +16,126 @@ fn result(provider: Provider, label: &str, confidence: u8) -> Value {
     }
 }
 
+#[test]
+fn diagnostics_pair_the_request_with_only_public_answer_text_for_every_provider() {
+    for model in MODELS {
+        let dir = tempfile::tempdir().unwrap();
+        let data = [image()];
+        let p = pair();
+        let body = provider::body(model, &p, &data);
+        let (log, response) =
+            audit::Exchange::send(dir.path(), model, &p, &data, body, &mut |_, log| {
+                log.status(200);
+                Ok(result(model.provider, "extra", 96))
+            })
+            .unwrap();
+        let (finding, issue) = provider::parse_checked(model, &response, &data);
+        log.finish(&response, issue, json!(finding.category));
+        let raw = fs::read_to_string(dir.path().join("logs/exchanges.jsonl")).unwrap();
+        for private in [
+            "AQID",
+            "data:image",
+            "ignored",
+            "base64",
+            "review-1",
+            "candidate-1",
+        ] {
+            assert!(!raw.contains(private), "{private}");
+        }
+        let rows: Vec<Value> = raw
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["call"], rows[1]["call"]);
+        assert_eq!(rows[0]["task"], "difference");
+        assert_eq!(rows[0]["detail"]["pages"][0]["page"], 4);
+        assert_eq!(rows[0]["detail"]["pages"][0]["label"], "id 1 / B 4쪽");
+        assert!(rows[0]["detail"]["system"].is_string());
+        assert_eq!(rows[1]["detail"]["tokens"], 301);
+        assert_eq!(rows[1]["detail"]["accepted"], true);
+        assert!(rows[1]["detail"]["answer"]
+            .as_str()
+            .unwrap()
+            .contains("페이지 근거"));
+    }
+}
+
+#[test]
+fn incomplete_answers_and_failed_calls_keep_diagnostics_but_not_headers_or_error_messages() {
+    let (temp, service) = fixture();
+    let (plan, cancel) = start(&service);
+    let bad = reply(json!([{"id":1,"label":"same","confidence":95,"peer":3,"reason":"틀린 쌍"}]));
+    let stop = service
+        .run(plan, &cancel, || false, |_| Ok(bad.clone()))
+        .unwrap_err();
+    assert!(stop.contains("추가 전송을 멈췄습니다"));
+    let path = service.root.join("logs/exchanges.jsonl");
+    let model = preset(DEFAULT_MODEL).unwrap();
+    let data = [image()];
+    let body = provider::body(model, &pair(), &data);
+    let failed = audit::Exchange::send(
+        &service.root,
+        model,
+        &pair(),
+        &data,
+        body,
+        &mut |_, log| {
+            log.status(429);
+            log.http_error(&json!({"error":{"code":"quota_exceeded","type":"SENSITIVE","message":"Bearer SENSITIVE"}}),"SENSITIVE");
+            Err("한도".into())
+        },
+    );
+    assert!(failed.is_err());
+    let raw = fs::read_to_string(path).unwrap();
+    assert!(
+        !raw.contains("SENSITIVE")
+            && !raw.contains("PRIVATE_NAME")
+            && !raw.contains(temp.path().to_string_lossy().as_ref())
+    );
+    let rows: Vec<Value> = raw
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 4);
+    let d = &rows[1]["detail"];
+    assert!(d["answer"].as_str().unwrap().contains("틀린 쌍"));
+    assert_eq!(d["validation"]["stage"], "peer_range");
+    assert_eq!(d["validation"]["page"], 4);
+    assert_eq!(d["accepted"], false);
+    assert_ne!(rows[0]["call"], rows[2]["call"]);
+    assert_eq!(rows[3]["call"], rows[2]["call"]);
+    assert_eq!(rows[3]["detail"]["http"]["status"], 429);
+    assert_eq!(rows[3]["detail"]["http"]["code"], "quota_exceeded");
+}
+
+#[test]
+fn refusal_or_invalid_text_is_still_available_for_local_analysis() {
+    for (reason, msg) in [
+        ("refusal", json!({"refusal":"판정 불가"})),
+        ("stop", json!({"content":"{\"pages\":["})),
+    ] {
+        let (_temp, service) = fixture();
+        let (plan, cancel) = start(&service);
+        let response = json!({"choices":[{"finish_reason":reason,"message":msg}]});
+        let error = service
+            .run(plan, &cancel, || false, |_| Ok(response.clone()))
+            .unwrap_err();
+        service.finish(Err(error));
+        let raw = fs::read_to_string(service.root.join("logs/exchanges.jsonl")).unwrap();
+        let event: Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+        let detail = &event["detail"];
+        assert_eq!(detail["accepted"], false);
+        if reason == "refusal" {
+            assert_eq!(detail["refusal"], "판정 불가");
+            assert_eq!(detail["validation"]["stage"], "output");
+        } else {
+            assert_eq!(detail["answer"], msg["content"]);
+            assert_eq!(detail["validation"]["stage"], "schema");
+        }
+    }
+}
+
 fn image() -> Image {
     Image {
         side: 'B',
@@ -31,6 +151,9 @@ fn all_presets_build_one_bounded_structured_request_to_their_own_host() {
     for model in MODELS {
         assert!(ids.insert(model.id));
         let body = provider::body(model, &pair(), &[image()]);
+        let mut reading = pair();
+        reading.samples = vec![(2, 2)];
+        let detailed = provider::body(model, &reading, &[image(), image()]);
         assert_eq!(body["model"], model.id);
         assert_eq!(body.to_string().matches("AQID").count(), 1);
         let key = "fake-credential-for-shape-test";
@@ -52,9 +175,15 @@ fn all_presets_build_one_bounded_structured_request_to_their_own_host() {
                 assert_eq!(body["store"], false);
                 assert_eq!(body["input"][2]["data"], "AQID");
                 assert_eq!(body["input"][2]["mime_type"], "image/jpeg");
+                assert_eq!(body["input"][2]["resolution"], "high");
+                assert_eq!(detailed["input"][2]["resolution"], "ultra_high");
                 assert_eq!(
                     body["generation_config"]["max_output_tokens"],
-                    if model.image_tokens == 280 { 512 } else { 1280 }
+                    if model.id == "gemini-3.5-flash-lite" {
+                        512
+                    } else {
+                        1280
+                    }
                 );
                 assert_eq!(body["response_format"]["mime_type"], "application/json");
                 &body["response_format"]["schema"]
@@ -68,6 +197,9 @@ fn all_presets_build_one_bounded_structured_request_to_their_own_host() {
                 assert!(!headers.contains_key("x-goog-api-key"));
                 assert_eq!(headers["authorization"], format!("Bearer {key}"));
                 assert_eq!(body["messages"][0]["content"][2]["source"]["data"], "AQID");
+                assert!(detailed["messages"][0]["content"][2]
+                    .get("detail")
+                    .is_none());
                 assert_eq!(
                     body["max_tokens"],
                     if model.id == "claude-opus-5-5" {
@@ -89,9 +221,13 @@ fn all_presets_build_one_bounded_structured_request_to_their_own_host() {
                 assert_eq!(body["store"], false);
                 assert_eq!(
                     body["messages"][1]["content"][2]["image_url"]["detail"],
-                    "low"
+                    "high"
                 );
                 assert_eq!(body["max_completion_tokens"], 256);
+                assert_eq!(
+                    detailed["messages"][1]["content"][2]["image_url"]["detail"],
+                    "original"
+                );
                 &body["response_format"]["json_schema"]["schema"]
             }
         };
@@ -100,7 +236,9 @@ fn all_presets_build_one_bounded_structured_request_to_their_own_host() {
             false
         );
     }
-    assert_eq!(ids.len(), 7);
+    assert_eq!(ids.len(), 6);
+    assert_eq!(MODELS[0].id, DEFAULT_MODEL);
+    assert!(preset(LEGACY_MODEL).is_err());
     for name in ["", "https://example.invalid/v1", "unknown-model"] {
         assert!(preset(name).is_err());
     }
@@ -154,10 +292,17 @@ fn selection_is_bound_to_preview_and_cached_across_providers_without_rebilling()
         )
     };
     assert!(choose("no-such-model").is_err());
-    let first = choose(LEGACY_MODEL).unwrap();
+    assert!(choose(LEGACY_MODEL).is_err());
+    assert!(service
+        .readability_preview(Options {
+            model: LEGACY_MODEL.into(),
+            ..options()
+        })
+        .is_err());
+    let first = choose(DEFAULT_MODEL).unwrap();
     let google = choose("gemini-3.5-flash-lite").unwrap();
     let ids = vec!["candidate-1".into()];
-    assert!(service.begin(&first.token, LEGACY_MODEL, &ids).is_err());
+    assert!(service.begin(&first.token, DEFAULT_MODEL, &ids).is_err());
     assert!(service
         .begin(&google.token, "claude-haiku-5-5", &ids)
         .is_err());
@@ -232,6 +377,10 @@ fn credentials_are_vendor_scoped_and_the_legacy_key_and_findings_remain_readable
             false
         )
         .unwrap());
+    let terra = json!(service.preview(options(), None, 1, false).unwrap());
+    assert_eq!(terra["keySaved"], true);
+    assert_eq!(terra["rows"][0]["model"], LEGACY_MODEL);
+    assert_eq!(terra["requests"], 0);
     assert_eq!(preview["keySaved"], true);
     assert_eq!(preview["rows"][0]["model"], LEGACY_MODEL);
     assert_eq!(preview["requests"], 0);

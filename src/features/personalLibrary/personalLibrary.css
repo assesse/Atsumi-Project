@@ -33,7 +33,8 @@
 .personal-library-layout button { border: 1px solid var(--line); border-radius: 7px; background: var(--surface-soft); color: var(--text); padding: 7px 10px; font: inherit; cursor: pointer; }
 .personal-library-layout button:hover { border-color: var(--primary); }
 .personal-library-layout button:disabled { cursor: default; opacity: .5; }
-.personal-library :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+/* ViewHeader paints focus on the whole search field via :focus-within. */
+.personal-library :focus-visible:not(:where(.search-box > input)) { outline: 2px solid var(--primary); outline-offset: 2px; }
 .personal-library { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .personal-library-host { min-height: 0; min-width: 0; height: 100%; }
 .personal-library-host[hidden] { display: none; }
@@ -67,7 +68,6 @@
 .personal-library-empty svg { width: 34px; height: 34px; }
 .personal-library-empty h2 { color: var(--text); font-size: 20px; }
 .personal-library-empty p { font-size: 14px; }
-.personal-library-more { display: block; margin: 20px auto; }
 :root[data-privacy-mode="on"] .saved-thumbnail { visibility: hidden; }
 :root[data-privacy-mode="on"] .saved-card-preview::before { content: "프라이버시 모드"; position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: var(--font-size-min); }
 @media (prefers-reduced-motion: reduce) { .bookmark-toggle, .gallery-card.is-compact .card-bookmark { transition: none; } }

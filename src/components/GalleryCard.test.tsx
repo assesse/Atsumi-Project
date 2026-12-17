@@ -211,6 +211,46 @@ describe("GalleryCard event projection", () => {
     }
   });
 
+  it.each([false, true])("protects compact selections until movement after the reveal (motion reduced: %s)", async reduced => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const gallery = { ...mockGalleries[0]!, tags: ["female:a"] };
+    try {
+      await act(async () => root.render(<GalleryCard gallery={gallery} view="explore" displayMode="compact"
+        selected={false} selectionContext favoriteMetadata={new Set(gallery.tags)} {...callbacks} />));
+      const card = container.querySelector<HTMLElement>(".gallery-card")!;
+      const panel = card.querySelector<HTMLElement>(".compact-favorite-reveal")!;
+      const tag = panel.querySelector<HTMLButtonElement>("button")!;
+      let animating = !reduced;
+      Object.defineProperty(panel, "getAnimations", { value: () => animating ? [{ playState: "running" }] : [] });
+      const move = (type: string, clientX: number, buttons = 0) =>
+        card.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX, buttons }));
+      const click = (ctrlKey = false, shiftKey = false) =>
+        tag.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1, ctrlKey, shiftKey }));
+      move("pointerover", reduced ? 50 : 20);
+      if (!reduced) move("pointermove", 50);
+      click(true);
+      expect(callbacks.onSelect).toHaveBeenCalledWith(gallery.id, { ctrlKey: true, shiftKey: false });
+      animating = false;
+      move("pointermove", 51);
+      click();
+      expect(callbacks.onSelect).toHaveBeenCalledTimes(2);
+      expect(callbacks.onMetadataSearch).not.toHaveBeenCalled();
+      move("pointermove", 68, 1);
+      expect(panel).not.toHaveAttribute("data-pointer-ready");
+      move("pointermove", 72);
+      expect(panel).toHaveAttribute("data-pointer-ready", "true");
+      click(true);
+      expect(callbacks.onMetadataSearch).toHaveBeenCalledWith("female:a", { background: true });
+      click(false, true);
+      expect(callbacks.onSelect).toHaveBeenCalledTimes(3);
+      move("pointerout", 90);
+      expect(panel).not.toHaveAttribute("data-pointer-ready");
+      tag.click();
+      expect(callbacks.onMetadataSearch).toHaveBeenCalledTimes(2);
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it("summarizes every favorite tag by count and exposes the larger compact hover panel", async () => {
     const tags = ["female:a", "female:b", "male:c", "neutral_d", "neutral_e"];
     const favorites = new Set(tags.slice(0, 4));

@@ -1,3 +1,4 @@
+import { LoadMoreButton } from "../../components/ListNavigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { communityError, type CommunityApi, type CommunitySource, type Cursor, type MyReviewPage, type OwnReview, type WorkKey, type Writer } from "./api";
 import { ReviewCard } from "./ReviewCard";
@@ -74,7 +75,7 @@ export function MyReviewsDialog({ source, api, privacyMode, initialWork, onClose
         <section className="community-review-grid" aria-label="내 후기 목록" aria-busy={loading}>
           {page?.items.map((review) => <ReviewCard key={review.id} review={review} privacyMode={privacyMode} hidden={review.hidden} onEdit={() => edit(review)} />)}
         </section>
-        {page?.nextCursor ? <button type="button" className="text-button community-more" disabled={loading} onClick={() => void load(page.nextCursor)}>{loading ? "불러오는 중…" : "내 후기 더 보기"}</button> : null}
+        {page?.nextCursor ? <LoadMoreButton label="내 후기 더 보기" busy={loading} onClick={() => void load(page.nextCursor)} /> : null}
       </>}
     </div>
   </dialog>;

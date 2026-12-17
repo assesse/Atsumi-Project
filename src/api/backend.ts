@@ -6,6 +6,8 @@ import { mergeOutputPages } from "../downloadOverlap/mergeSelection";
 import { automaticUncensoredMerge } from "../state/downloadOverlapAuto";
 import {
   GALLERY_PREVIEW_PRESETS,
+  HITOMI_PREVIEW_PRESETS,
+  RELATED_PREVIEW_WIDTHS,
   normalizeGalleryPreviewWidth,
 } from "../layout/galleryPreviewPresets";
 import type {
@@ -332,7 +334,7 @@ const readPersistedBrowserSettings = (): SettingsSnapshot => {
       ...parsed,
       downloadRoot: windowsPathForDisplay(parsed.downloadRoot ?? defaultSettings.downloadRoot),
       previewWidth: normalizeGalleryPreviewWidth(parsed.previewWidth ?? defaultSettings.previewWidth),
-      relatedPreviewWidth: [180, 200, 220, 240, 260, 280, 300, 320].includes(parsed.relatedPreviewWidth ?? defaultSettings.relatedPreviewWidth)
+      relatedPreviewWidth: RELATED_PREVIEW_WIDTHS.includes(parsed.relatedPreviewWidth ?? defaultSettings.relatedPreviewWidth)
         ? parsed.relatedPreviewWidth ?? defaultSettings.relatedPreviewWidth
         : defaultSettings.relatedPreviewWidth,
       explorePageSize: Number.isInteger(parsed.explorePageSize)
@@ -1051,13 +1053,13 @@ class BrowserMockBackend implements BackendClient {
       validateIntegerRange(next.explorePageSize, "explorePageSize", 10, 200) ??
       validateIntegerRange(next.danbooruPageSize, "danbooruPageSize", 10, 100) ??
       validateIntegerRange(next.maxColumns, "maxColumns", 1, 4) ??
-      (!GALLERY_PREVIEW_PRESETS.some((preset) => preset.width === next.previewWidth)
+      (!HITOMI_PREVIEW_PRESETS.some((preset) => preset.width === next.previewWidth)
         ? validationError("previewWidth", "must be one of the supported preview presets")
         : null) ??
       (!GALLERY_PREVIEW_PRESETS.some((preset) => preset.width === next.danbooruPreviewWidth)
         ? validationError("danbooruPreviewWidth", "must be one of the supported preview presets")
         : null) ??
-      (![180, 200, 220, 240, 260, 280, 300, 320].includes(next.relatedPreviewWidth)
+      (!RELATED_PREVIEW_WIDTHS.includes(next.relatedPreviewWidth)
         ? validationError("relatedPreviewWidth", "must be one of the supported related preview presets")
         : null) ??
       (typeof next.privacyOnStartup !== "boolean" ? validationError("privacyOnStartup", "must be a boolean") : null) ??

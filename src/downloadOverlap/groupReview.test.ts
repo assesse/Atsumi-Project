@@ -36,6 +36,10 @@ describe("group review evidence and alignment",()=>{
   expect(fromHistory.find(r=>r.keeperPage===12)?.pages[edge.key]?.ai).toBe(true);
   expect(fromHistory.find(r=>r.keeperPage===11)?.keeperAi).toBeFalsy();
   expect(fromHistory.find(r=>r.keeperPage===12)?.pages[edge.key]?.pair).toBeUndefined();
+  c.personalScene = true;
+  const confirmed = buildGroupAlignment(group.keeper,[edge]).find(r=>r.keeperPage===12);
+  expect(confirmed?.scene).toBe(true);
+  expect(confirmed?.keeperAi).toBe(false);
   expect(scene.pages[edge.key]?.page).toBe(4);
   expect(scene.pages[edge.key]?.pair).toBeUndefined();
   expect(native).toHaveLength(13);

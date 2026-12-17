@@ -5,9 +5,38 @@ function setup(html=article('123456'),path='/artist/status/123456'){
  const doc=new DOMParser().parseFromString(html,'text/html'),post=vi.fn(),win={top:null as unknown,chrome:{webview:{postMessage:post}},__atsumiXPresentation:undefined as undefined|{update:(ready:boolean)=>void}};win.top=win;
  const loc={protocol:'https:',hostname:'x.com',origin:'https://x.com',pathname:path};
  new Function('window','document','location',script.replace('__ATSUMI_X_PRESENTATION__','{"feed":"preview","nonce":"test"}'))(win,doc,loc);
- return{doc,post,loc,update:(ready=true)=>win.__atsumiXPresentation!.update(ready),value:()=>JSON.parse(new URL(post.mock.calls.at(-1)![0].split('ATSUMI_X_SURFACE_V1:')[1]).searchParams.get('value')!)};
+ return{doc,post,loc,win,update:(ready=true)=>win.__atsumiXPresentation!.update(ready),value:()=>JSON.parse(new URL(post.mock.calls.at(-1)![0].split('ATSUMI_X_SURFACE_V1:')[1]).searchParams.get('value')!)};
 }
 afterEach(()=>vi.restoreAllMocks());
+it('uses the current x-web heading and first line, excluding nested media, quotes and unrelated portraits',()=>{
+ const a=setup(`<main><article data-atsumi-x-web-post>
+   <div data-atsumi-x-web-author><a href="/artist">Display</a><a href="/artist">@artist</a></div>
+   <div role="link"><a href="/artist"><img src="https://pbs.twimg.com/profile_images/654/quote.jpg"></a></div>
+   <a href="/artist"><img src="https://pbs.twimg.com/profile_images/123/face.jpg"></a>
+   <div data-atsumi-x-web-video><div data-atsumi-x-web-text>Injected</div></div>
+   <div data-atsumi-x-web-text>First line\nSecond</div>
+ </article></main>`);
+ Object.assign(a.win,{__atsumiXSurface:{webColumn:()=>a.doc.querySelector('main'),webPost:()=>({path:a.loc.pathname})}});
+ a.update();
+ expect(a.value()).toEqual({path:a.loc.pathname,name:'Display',firstLine:'First line',avatar:'https://pbs.twimg.com/profile_images/123/face.jpg'});
+ a.doc.querySelectorAll('[data-atsumi-x-web-author] a').forEach(n=>n.setAttribute('href','/other'));
+ a.post.mockClear();a.update();
+ expect(a.post).not.toHaveBeenCalled();
+});
+
+it('checks the current handle and portrait before naming an x-web profile tab',()=>{
+ const html=`<main><div><div><a href="/artist/photo"><img src="https://pbs.twimg.com/profile_images/123/face.jpg"></a><div>
+ <span><h1 dir="auto">Display</h1></span><span><span dir="ltr">@Artist</span></span></div></div></div>
+ <article><span dir="ltr">@artist</span></article></main>`;
+ for(const path of ['/artist','/other']){
+   const a=setup(html,path);
+   Object.assign(a.win,{__atsumiXSurface:{webColumn:()=>a.doc.querySelector('main')}});
+   a.update();
+   if(path==='/artist')expect(a.value()).toEqual({path,name:'Display',firstLine:'프로필',avatar:'https://pbs.twimg.com/profile_images/123/face.jpg'});
+   else expect(a.post).not.toHaveBeenCalled();
+ }
+});
+
 it('takes the exact root author/portrait and first line, not a quote or reply',()=>{
  const a=setup(article('123456').replace('</article>','<div data-testid="quoteTweet">'+article('654321','Quoted')+'</div></article>')+article('444444','Reply'));
  a.update();expect(a.value()).toEqual({path:'/artist/status/123456',name:'작가',firstLine:'First',avatar:'https://pbs.twimg.com/profile_images/123/avatar_normal.jpg'});

@@ -71,14 +71,14 @@ describe("SOOP workspace", () => {
     const onViewChange = vi.fn(); const view = setup({ view: "favorites", onViewChange });
     await view.render();
     expect(onViewChange).toHaveBeenCalledExactlyOnceWith("explore");
-    expect(container.querySelector('[aria-label="SOOP 검색 종류"]')).toHaveValue("saved");
+    expect(container.querySelector('[aria-label="탐색 범위"] button:last-child')).toHaveAttribute("aria-pressed", "true");
     expect(container.querySelector(".soop-result")).toHaveTextContent("저장된 영상");
     expect(container.querySelector(".soop-channel-panel")).toBeNull();
     expect(container.querySelector(".soop-connection-panel")).toBeNull();
     expect(localStorage.getItem("atsumi:soop:video-favorites:v1")).toBe(stored);
     expect(playerLifecycle.open).not.toHaveBeenCalled();
     await view.render({ view: "explore" });
-    expect(container.querySelector('[aria-label="SOOP 검색 종류"]')).toHaveValue("saved");
+    expect(container.querySelector('[aria-label="탐색 범위"] button:last-child')).toHaveAttribute("aria-pressed", "true");
     await view.render({ view: "live" }); await openDrawer();
     expect(container.querySelector(".soop-favorite")).toHaveTextContent("LCK");
   });

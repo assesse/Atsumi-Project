@@ -53,6 +53,60 @@ async function mount(start = 1, count = 5, options: Partial<ComponentProps<typeo
     update: async (props: Partial<ComponentProps<typeof DetailWorkspace>>) => { overrides = {...overrides, ...props}; await act(async()=>render()); } };
 }
 
+it("resumes sheet shortcuts after confirming a page and ignores hidden panels and inactive workspaces", async () => {
+  const f = await mount(1, 41, { pageOpenRequest: undefined });
+  const sheet = f.container.querySelector<HTMLElement>(".detail-workspace")!;
+  const start = () => sheet.querySelector(".preview-thumb")?.getAttribute("title");
+  const field = sheet.querySelector<HTMLInputElement>('[aria-label="페이지 번호로 이동"]')!;
+  field.focus();
+  await f.key("ArrowRight", field);
+  expect(start()).toBe("1페이지 확대");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "12");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await f.key("Enter", field);
+  expect(start()).toBe("10페이지 확대");
+  expect(document.activeElement).not.toBe(field);
+  const panel = document.createElement("div");
+  panel.className = "activity-panel";
+  f.container.append(panel);
+  await f.key("ArrowRight");
+  expect(start()).toBe("10페이지 확대");
+  panel.hidden = true;
+  await f.key("ArrowRight");
+  expect(start()).toBe("19페이지 확대");
+  await f.key("ㅁ");
+  expect(start()).toBe("10페이지 확대");
+  await f.key("ㅇ");
+  expect(start()).toBe("19페이지 확대");
+  sheet.setAttribute("inert", "");
+  await f.key("ArrowLeft");
+  expect(start()).toBe("19페이지 확대");
+  sheet.removeAttribute("inert");
+  await f.key("ArrowLeft");
+  expect(start()).toBe("10페이지 확대");
+});
+
+it("displays cached sheet pages without waiting for the viewport observer", async () => {
+  vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} unobserve() {} });
+  const resolve = vi.fn((_request: ThumbnailRequest) => ({
+    kind: "image" as const, url: "https://fixture.test/preview.png", width: 180, height: 240,
+  }));
+  const client = new ThumbnailClient({ resolve });
+  try {
+    const f = await mount(1, 20, { pageOpenRequest: undefined, thumbnailClient: client });
+    const images = () => f.container.querySelectorAll('.preview-thumb img[loading="eager"]');
+    expect(images()).toHaveLength(9);
+    await act(async () => f.container.querySelector<HTMLButtonElement>('[aria-label="다음 미리보기 묶음"]')!.click());
+    expect(images()).toHaveLength(9);
+    expect(images()[0]).toHaveAttribute("alt", f.gallery.title + " 10페이지 미리보기");
+    expect(resolve.mock.calls.filter(([{ key }]) => key.kind === "source-page" && key.page === 10)).toHaveLength(1);
+    await act(async () => f.container.querySelector<HTMLButtonElement>('[aria-label="다음 미리보기 묶음"]')!.click());
+    expect(images()).toHaveLength(2);
+  } finally { client.dispose(); }
+});
+
 describe("page preview overlay and resilient spread", () => {
   it("keeps landscape/portrait pairs and trailing black space in two-page mode", async () => {
     const f = await mount();

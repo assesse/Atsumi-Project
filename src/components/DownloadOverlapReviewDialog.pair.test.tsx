@@ -23,7 +23,71 @@ async function mount(review=pairFixture(), relatedReviews: (typeof review)[] = [
   return {container,render,page,button,click,select,mode,onDecision,onMerge};
 }
 describe('single pair uses the current edition review',()=>{
-  it('identifies just the AI-linked images without changing match filters',async()=>{
+  it('starts from the saved AI draft, preserves overrides and waits for confirmation',async()=>{
+    const review=pairFixture(), c=review.candidates[0]!;
+    c.existing.pageCount=5; c.existingUniquePages=1;
+    c.aiFinding={category:'review',reason:'대조 필요',model:'fixture',ai:true,tokens:88,pages:[
+      {side:'A',number:5,category:'review',peer:null,confidence:73,reason:'대조 필요'},
+      {side:'B',number:5,category:'exclusive',peer:null,confidence:95,reason:'고유 장면'},
+      {side:'B',number:6,category:'extra',peer:null,confidence:97,reason:'광고'},
+    ]};
+    const f=await mount(review);
+    const header=f.container.querySelector('.overlap-group-comparison > header')!;
+    expect(header).not.toHaveTextContent(/AI 추천|A 남기기|B 일부만/);
+    expect(header.querySelector('kbd')).toBeNull();
+    const toggle=header.lastElementChild;
+    expect(toggle).toBe(f.button('추천 해제'));
+    expect(f.page(100,5)).toHaveAccessibleName(/확인 필요 73%/);
+    expect(f.page(200,5)).toHaveAttribute('data-merge-state','source');
+    expect(f.page(200,6)).not.toHaveAttribute('data-merge-state');
+    expect(f.page(200,6)).toHaveTextContent('후기·광고');
+    expect(f.onMerge).not.toHaveBeenCalled();
+    expect(f.onDecision).not.toHaveBeenCalled();
+    await f.click('추천 해제');
+    expect(f.button('추천 복원')).toBe(toggle);
+    expect(header).toHaveTextContent('직접 선택');
+    expect(f.page(200,5)).not.toHaveAttribute('data-merge-state');
+    await f.click('추천 복원');
+    await f.mode(200,'남기기');
+    await f.render({...review});
+    expect(f.page(200,5)).not.toHaveAttribute('data-merge-state');
+    expect(f.container.querySelector('[aria-label="#200 남길 범위"]')).toHaveAttribute('data-mode','keep');
+    await f.click('추천 복원');
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(false);
+    await f.click('적용');
+    expect(f.onMerge).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    await f.click('적용');
+    expect(f.onMerge).toHaveBeenCalledExactlyOnceWith({reviewId:'pair',candidateId:'pair-candidate',expectedRevision:4,
+      sourceSide:'incoming',sourcePages:[5],selectedPages:{existing:[],incoming:[5]},targetSelectionOnly:false,excludeSource:true});
+  });
+  it('never applies an AI exclusion to a second edition or to missing evidence',async()=>{
+    const review=pairFixture(), c=review.candidates[0]!;
+    c.existing.pageCount=5; c.existingUniquePages=1;
+    c.aiFinding={category:'review',reason:'대조 필요',model:'fixture',ai:true,tokens:88,pages:[
+      {side:'A',number:5,category:'review',peer:null,confidence:73,reason:'대조 필요'},
+      {side:'B',number:5,category:'extra',peer:null,confidence:99,reason:'광고'},
+      {side:'B',number:6,category:'extra',peer:null,confidence:97,reason:'광고'},
+    ]};
+    const peer = {...c, candidateId:'peer', existing:{...c.existing,entryId:'other',galleryId:galleryId(101)},aiFinding:undefined};
+    review.candidates.push(peer);
+    const f=await mount(review);
+    expect(f.container.querySelectorAll('.overlap-group-grid-row')).toHaveLength(2);
+    expect(f.container.querySelector('[aria-label="#200 남길 범위"]')).toHaveAttribute('data-mode','remove');
+    expect(f.container.querySelector('.overlap-comparison-header')).not.toHaveTextContent(/AI 추천|A 남기기|B 제거/);
+    await act(async()=>f.container.querySelector<HTMLButtonElement>('[aria-label="#101 비교"]')!.click());
+    expect(f.container.querySelectorAll('.overlap-group-grid-row')).toHaveLength(3);
+    expect(f.container.querySelector('[data-mode="remove"]')).toBeNull();
+    expect(f.container.querySelector('.overlap-comparison-header')).not.toHaveTextContent(/추천 해제|추천 복원/);
+    await act(async()=>f.container.querySelector<HTMLButtonElement>('[aria-label="#101 비교"]')!.click());
+    await f.render({...review,revision:5,candidates:[{...c,aiFinding:{...c.aiFinding!,pages:[],reason:'판정이 불완전합니다.'}}]});
+    expect(f.container.querySelector('[data-mode="remove"]')).toBeNull();
+    expect(f.container.querySelector('.overlap-comparison-header')).not.toHaveTextContent(/추천 해제|추천 복원/);
+    expect(f.container.querySelector('.overlap-ai-focus')).toHaveTextContent('응답 불완전');
+    expect(f.onMerge).not.toHaveBeenCalled();
+    expect(f.onDecision).not.toHaveBeenCalled();
+  });
+  it('filters AI pairs independently of native matches and whole gaps',async()=>{
     const review=pairFixture();
     const edge=review.candidates[0]!;
     edge.pagePairs=edge.pagePairs.slice(0,3);
@@ -32,7 +96,15 @@ describe('single pair uses the current edition review',()=>{
     expect(f.page(100,4).querySelector('.download-overlap-page-status')).toHaveTextContent(/^AI 일치$/);
     expect(f.page(200,5).querySelector('.download-overlap-page-status')).toHaveTextContent(/^AI 일치$/);
     expect(f.page(100,1).querySelector('.download-overlap-page-status')).toHaveTextContent(/^일치$/);
-    await f.click('일치 보기');
+    expect(f.button('AI판별')).toHaveAttribute('data-columns','1');
+    await f.click('동일함');
+    expect(f.page(100,1)).toBeNull();
+    expect(f.page(100,4)).toHaveTextContent('AI 일치');
+    await f.click('추가됨');
+    expect(f.container.querySelectorAll('.overlap-group-grid-cell')).toHaveLength(2);
+    expect(f.page(200,5)).toBeTruthy();
+    await f.click('추가됨');
+    await f.click('AI판별');
     expect(f.page(100,4)).toBeNull();
     expect(f.page(200,5)).toBeNull();
     expect(f.page(200,6)).toHaveClass('is-unique');
@@ -42,30 +114,33 @@ describe('single pair uses the current edition review',()=>{
     expect(f.container.querySelector('[aria-label="두 판본 검토"]')).not.toBeNull();
     expect(f.container.querySelectorAll('.overlap-group-grid-row')).toHaveLength(2);
     expect(f.container.querySelector('.download-overlap-metrics')).toBeNull();
-    expect(f.container.querySelectorAll('.download-overlap-page-filter')).toHaveLength(2);
-    expect(f.button('일치 보기')).toHaveAttribute('aria-pressed','true');
-    expect(f.button('누락·추가 보기')).toHaveAttribute('aria-pressed','true');
+    expect(f.container.querySelectorAll('.difference-nav .download-overlap-page-filter')).toHaveLength(3);
+    expect(f.container.querySelector('.difference-only')).toBeNull();
+    expect(f.button('AI판별')).toHaveAttribute('aria-pressed','true');
+    expect(f.button('동일함')).toHaveAttribute('aria-pressed','true');
+    expect(f.button('추가됨')).toHaveAttribute('aria-pressed','true');
     expect(f.container.querySelectorAll('.is-gap')).toHaveLength(2);
     expect(f.container.querySelector('[data-edition-row="100"] .is-gap')).toHaveTextContent('대응 없음');
-    expect(f.container.querySelector('.overlap-group-selection-guide')).toHaveTextContent('Ctrl 선택 Shift 범위');
-    expect(f.button('누락·추가 보기')).toHaveAttribute('data-columns','2');
+    expect(f.container.querySelector('.overlap-group-comparison > header')).not.toHaveTextContent('대응 없음');
+    expect(f.container.querySelector('.overlap-group-actions > .overlap-group-selection-guide:first-child')).toHaveTextContent(/^Ctrl 선택 Shift 범위$/);
+    expect(f.button('추가됨')).toHaveAttribute('data-columns','2');
     expect(f.container.querySelector('.overlap-group-total')).toBeNull();
     expect(f.container.querySelector('[aria-label="#100 비교"]')).toHaveAttribute('aria-pressed','true');
   });
   it('filters both classes without clearing hidden Ctrl selections or reassigning pages',async()=>{
     const f=await mount();vi.spyOn(window,'confirm').mockReturnValue(true);
-    await f.select(100,3);await f.click('일치 보기');
+    await f.select(100,3);await f.click('동일함');
     expect(f.container.querySelectorAll('.is-matched')).toHaveLength(0);
     expect(f.page(200,5)).toHaveClass('is-unique');
     expect(f.container.querySelectorAll('.is-gap')).toHaveLength(2);
     expect(f.container.querySelector('.is-filtered')).toBeNull();
-    await f.click('누락·추가 보기');
+    await f.click('추가됨');
     expect(f.container.textContent).toContain('표시할 페이지 없음');
     expect(f.container.querySelector('.overlap-group-selection-count[role="status"]')).toHaveTextContent('1장 선택');
     expect(f.button('중복 아님')).toBeDisabled();
     await f.click('적용');
     expect(f.onMerge).toHaveBeenCalledExactlyOnceWith({reviewId:'pair',candidateId:'pair-candidate',expectedRevision:4,sourceSide:'existing',sourcePages:[3],selectedPages:{existing:[3],incoming:[]},targetSelectionOnly:false,excludeSource:true});
-    await f.click('일치 보기');
+    await f.click('동일함');
     expect(f.page(100,3)).toHaveAttribute('data-merge-state','source');
     expect(f.page(200,3)).toHaveAttribute('data-merge-state','target');
   });
@@ -89,7 +164,7 @@ describe('single pair uses the current edition review',()=>{
         existingUniquePages:1, pagePairs:pairs(false, true) },
     ];
     const f = await mount(review, [related]);
-    await f.click('일치 보기');
+    await f.click('동일함');
     const cells = (id: number) => [...f.container.querySelectorAll(`[data-edition-row="${id}"] .overlap-group-grid-cell`)]
       .map(cell => cell.querySelector('.download-overlap-page-number')?.textContent ?? cell.textContent);
     expect(cells(9000301)).toEqual(['대응 없음', '대응 없음', '#9000301 25p']);
@@ -107,15 +182,15 @@ describe('single pair uses the current edition review',()=>{
     await toggle();
     expect(f.container.querySelectorAll('.is-gap')).toHaveLength(4);
     expect(f.container.querySelector('.is-filtered')).toBeNull();
-    await f.click('누락·추가 보기');
+    await f.click('추가됨');
     expect(f.container.textContent).toContain('표시할 페이지 없음');
-    await f.click('일치 보기');
+    await f.click('동일함');
     expect(f.container.querySelector('.is-gap')).toBeNull();
     expect(f.page(9000301,1)).toHaveClass('is-matched');
   });
   it('keeps the Shift anchor across hidden matches and selects the whole source range',async()=>{
-    const f=await mount();await f.select(200,1);await f.click('일치 보기');await f.select(200,6,true);
-    await f.click('일치 보기');
+    const f=await mount();await f.select(200,1);await f.click('동일함');await f.select(200,6,true);
+    await f.click('동일함');
     for(let p=1;p<=6;p++)expect(f.page(200,p)).toHaveAttribute('data-merge-state','source');
     expect(f.container.querySelector('[aria-label="#200 남길 범위"]')).toHaveAttribute('data-mode','partial');
     expect(f.container.querySelector('.overlap-group-selection-count[role="status"]')).toHaveTextContent('6장 선택');
@@ -124,11 +199,11 @@ describe('single pair uses the current edition review',()=>{
   });
   it('preserves the draft across the next review and back, without resetting modes or filters',async()=>{
     const review=pairFixture(),f=await mount(review);
-    await f.mode(100,'제거');await f.select(100,2);await f.click('누락·추가 보기');
+    await f.mode(100,'제거');await f.select(100,2);await f.click('추가됨');
     await f.render(pairFixture('next'));await f.render(review);
     expect(f.page(100,2)).toHaveAttribute('data-merge-state','source');
     expect(f.container.querySelector('[aria-label="#100 남길 범위"]')).toHaveAttribute('data-mode','partial');
-    expect(f.button('누락·추가 보기')).toHaveAttribute('aria-pressed','false');
+    expect(f.button('추가됨')).toHaveAttribute('aria-pressed','false');
     await f.select(100,4,true);
     for(let p=2;p<=4;p++)expect(f.page(100,p)).toHaveAttribute('data-merge-state','source');
   });

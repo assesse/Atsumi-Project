@@ -177,6 +177,8 @@ describe("Pinterest saved boards and direct preview", () => {
     savePinterestFavorites([{ pin: local, page: null }]);
     vi.mocked(api.discover).mockResolvedValueOnce(result()).mockResolvedValueOnce(result([one], "next")).mockResolvedValueOnce(result([one, two]));
     await show(api, auth); expect(api.discover).not.toHaveBeenCalled();
+    expect(button("내 보드").closest(".favorites-controls")?.previousElementSibling).toHaveTextContent("내 즐겨찾기");
+    expect(button("내 보드").closest(".workspace-segments")).toContainElement(button("페이지"));
     await act(async () => button("내 보드").click()); expect(api.discover).toHaveBeenLastCalledWith("", "saved", expect.any(String));
     await act(async () => button("풍경 보드").click()); expect(api.discover).toHaveBeenLastCalledWith("/fixture/landscape/", "profile", expect.any(String));
     const card = container.querySelector<HTMLElement>(".pinterest-card")!; await act(async () => card.click());
@@ -316,6 +318,31 @@ describe("Pinterest workspace", () => {
     expect(api.downloads).toHaveBeenCalledTimes(downloadListCalls);
     expect(localStorage.getItem(PINTEREST_FAVORITES_KEY)).toBe(persisted);
     expect(api.libraryAction).not.toHaveBeenCalled();
+  });
+  it("clears the range and hidden selection when the favorites query changes", async () => {
+    const api = mockApi();
+    savePinterestFavorites([pin(), pin("621004236103700021", "바다")].map(value => ({ pin: value, page: null })));
+    await render(api, "favorites", false, 220);
+    const card = container.querySelector<HTMLElement>(".pinterest-card")!;
+    const key = (shiftKey: boolean) => act(async () => {
+      card.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "A", ctrlKey: true, shiftKey }));
+    });
+    await key(false);
+    expect(container.querySelector(".pinterest-selection")).toHaveTextContent("2개 선택");
+    await key(true);
+    expect(container.querySelector(".pinterest-selection")).toBeNull();
+    await key(false);
+    await act(async () => {
+      const input = container.querySelector<HTMLInputElement>(".pinterest-local-search")!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "missing-qa");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(container.querySelector(".pinterest-selection")).toBeNull();
+    expect(container).toHaveTextContent("일치하는 즐겨찾기가 없습니다");
+    await act(async () => button("검색 지우기").click());
+    expect(container.querySelectorAll(".pinterest-card")).toHaveLength(2);
+    expect(container.querySelector(".pinterest-card.is-selected")).toBeNull();
+    expect(loadPinterestFavorites()).toHaveLength(2);
   });
   it("keeps excluded pins and their selection mounted inside the resized workspace", async () => {
     const api = mockApi();
@@ -753,7 +780,7 @@ describe("Pinterest workspace", () => {
     const api = mockApi(); let resolve!: (pin: PinterestPin) => void;
     vi.mocked(api.get).mockImplementation(() => new Promise(complete => { resolve = complete; }));
     await render(api); await loadPin("621004236103700020");
-    await act(async () => button(" 취소").click());
+    await act(async () => container.querySelector<HTMLButtonElement>('.pinterest-input button[aria-label="취소"]')!.click());
     expect(api.cancel).toHaveBeenCalledTimes(1);
     await act(async () => resolve(pin()));
     expect(container.querySelector(".pinterest-card")).toBeNull();

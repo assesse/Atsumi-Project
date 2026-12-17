@@ -24,7 +24,7 @@
 .x-native-feed,.x-native-preview{position:relative;min-width:0;min-height:0;overflow:hidden}
 .x-native-feed{border-right:1px solid var(--x-line)}
 .x-native-preview{flex:1;display:flex;flex-direction:column}
-.x-workspace .x-refresh{margin-left:auto;font-size:25px;line-height:1;padding:6px 10px;border:0}
+.x-workspace .x-refresh{display:grid;place-items:center;min-width:40px;min-height:40px;margin-left:auto;font-size:25px;line-height:1;padding:6px 10px;border:0}
 .x-refresh+.x-account{margin-left:0}
 .x-skeleton{position:absolute;inset:0;overflow:hidden;padding:4px 16px;pointer-events:none}
 .x-skeleton-post{display:flex;gap:12px;padding:20px 0;border-bottom:1px solid var(--x-line)}
@@ -81,7 +81,8 @@
 .x-clean-toolbar .x-account{flex-shrink:0;max-width:180px}
 .x-flow-skeleton{position:relative;padding:0 16px}
 .x-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:12px 0 0 52px;color:var(--x-muted);font-size:var(--font-size-min)}
-.x-workspace .x-actions button{display:inline-flex;align-items:center;gap:5px;border:0;padding:5px;border-radius:50px;font-size:var(--font-size-min);min-width:24px;min-height:28px}
+.x-workspace .x-actions button>span:empty{display:none}
+.x-workspace .x-actions button{display:inline-flex;align-items:center;justify-content:center;gap:5px;border:0;padding:5px;border-radius:50px;font-size:var(--font-size-min);min-width:24px;min-height:28px}
 .x-actions button[aria-pressed=true]{color:var(--x-accent)}.x-actions button[aria-label="마음에 들어요"][aria-pressed=true]{color:#f36ca4}.x-actions button[aria-pressed=true] svg{fill:color-mix(in srgb,currentColor 20%,transparent)}
 .x-view-count,.x-repost-count{display:flex;align-items:center;gap:5px}.x-repost-context{display:flex;align-items:center;gap:8px;margin:0 0 9px 24px;color:var(--x-muted);font-size:var(--font-size-min)}
 .x-repost-context svg{width:16px;height:16px}
@@ -168,9 +169,18 @@
    Do not round its fractional width through another overflow client box. */
 .x-feed-pane{min-width:0;min-height:0;display:flex;flex-direction:column;background:#000}
 .x-feed-pane>.x-native-feed{flex:1}
-.x-collection-view-controls{display:flex;flex-wrap:wrap;flex:none;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;min-height:52px;box-sizing:border-box;border-bottom:1px solid var(--x-line);background:#000;font-size:var(--font-size-min,14px)}
-.x-collection-view-controls>div{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
-.x-collection-view-controls button{white-space:nowrap;padding:6px 10px;font-size:inherit}
-.x-collection-view-controls button[aria-pressed=true]{border-color:#536471;background:#16181c}
-.x-collection-view-controls select{min-width:74px;max-width:100%;padding:6px;border:1px solid #536471;border-radius:7px;background:#000;color:#e7e9ea;font:inherit}
-.x-collection-view-controls select:disabled{opacity:.5}
+.x-resizable-body[data-expanded=true] > :is(.x-pane-divider,.x-preview){display:none}
+.x-collection-view-controls {
+  display:flex; flex-wrap:wrap; flex:none; align-items:center; gap:8px 12px;
+  padding:8px 12px; min-height:52px; box-sizing:border-box; border-bottom:1px solid var(--x-line);
+  background:var(--ink-rail,#151319); color:var(--ink-text,#f2eff3); font-size:var(--font-size-min,14px);
+}
+.x-collection-view-controls .ink-switch { width:min(100%,282px) }
+.x-collection-view-controls .ink-switch button { padding:4px; min-width:0; word-break:keep-all; overflow-wrap:anywhere }
+.x-card-scale { display:flex; flex:1 1 230px; max-width:340px; min-width:0; align-items:center; flex-wrap:wrap; gap:4px 8px; margin-left:auto }
+.x-card-scale input { flex:1 1 72px; min-width:52px; margin:0; accent-color:var(--accent-rose,#d97a8d); cursor:pointer }
+.x-card-measure { min-width:42px; font-variant-numeric:tabular-nums; font-weight:600 }
+.x-card-measure small { display:inline-block; min-width:50px; text-align:end; color:var(--ink-muted,#aaa4ae); font:inherit; font-weight:400 }
+.x-collection-view-controls .x-split-pin { display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:6px 10px; min-height:32px; border-radius:9px }
+.x-collection-view-controls .x-split-pin[aria-pressed=true] { color:var(--accent-rose-strong,#e8a0ae); border-color:#885465; background:#37242e }
+.x-collection-view-controls :is(button,input):focus-visible { outline-color:var(--accent-rose-strong,#e8a0ae) }

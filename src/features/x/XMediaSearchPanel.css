@@ -45,7 +45,8 @@
 .x-media-search-dialog>footer{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding:10px 16px;border-top:1px solid #23272b;flex:none}
 .x-media-search-dialog .x-media-search-confirm{background:#eff3f4;color:#0f1419;border-color:#eff3f4;font-weight:600}
 .x-media-search-dialog .x-media-search-confirm:hover:not(:disabled){background:#d7dbdc}
-.x-media-search-dialog .x-media-search-reset{margin-right:auto;font-size:12px;color:#8b98a5;border-color:transparent;padding-left:0}
+.x-media-search-dialog>footer button{display:inline-flex;justify-content:center;align-items:center;min-height:38px;padding-block:0}
+.x-media-search-dialog .x-media-search-reset{margin-right:auto;font-size:var(--font-size-min);color:#8b98a5;border-color:transparent}
 .x-media-search-working{display:flex;align-items:center;gap:10px;padding:18px 0;font-size:13px;color:#8b98a5}
 .x-media-search-working>span,.x-media-search-spinner{width:18px;height:18px;flex:none;border:2px solid #2f3336;border-top-color:#1d9bf0;border-radius:50%;animation:x-media-search-spin 1s linear infinite}
 .x-media-search-spinner{width:13px;height:13px}
@@ -67,6 +68,7 @@
 .x-media-search-candidates h3{margin:0;font-size:14px;line-height:1.4;white-space:pre-wrap}
 .x-media-search-dialog button.x-media-search-title{display:inline;padding:0;border:0;border-radius:2px;background:transparent;color:inherit;font:inherit;font-weight:600;line-height:inherit;text-align:left;overflow-wrap:anywhere}
 .x-media-search-dialog .x-media-search-title small,.x-media-search-dialog button.x-media-search-destination{color:#7f8d9a;font-size:12px;font-weight:400}
+.x-media-search-dialog h3>button:is(.x-media-search-title,.x-media-search-destination){line-height:20px;vertical-align:middle}
 .x-media-search-dialog button.x-media-search-destination{display:inline;padding:0;margin-left:8px;border:0;border-radius:2px;background:transparent}
 .x-media-search-dialog button.x-media-search-title:hover:not(:disabled),.x-media-search-dialog button.x-media-search-destination:hover:not(:disabled){background:transparent;text-decoration:underline;text-underline-offset:3px}
 .x-media-search-dialog button.x-media-search-title:focus-visible,.x-media-search-dialog button.x-media-search-destination:focus-visible{outline:2px solid #1d9bf0;outline-offset:3px}

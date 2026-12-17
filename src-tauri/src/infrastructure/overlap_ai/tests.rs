@@ -1,5 +1,7 @@
+mod priority;
 mod providers;
-use super::models::{Provider, LEGACY_MODEL, MODELS};
+mod throughput;
+use super::models::{Provider, DEFAULT_MODEL, LEGACY_MODEL, MODELS};
 use super::*;
 use crate::{
     application::{
@@ -31,6 +33,7 @@ pub(super) fn pair() -> Pair {
         b_unique: 1,
         matches: 3,
         exact: 3,
+        samples: Vec::new(),
     }
 }
 
@@ -55,7 +58,7 @@ fn only_complete_reciprocal_high_confidence_comparisons_are_equivalent() {
     let mut pages = json!([{"id":1,"label":"same","confidence":98,"peer":2,"reason":"같은 본문"},
         {"id":2,"label":"same","confidence":92,"peer":1,"reason":"같은 장면"}]);
     let parsed = provider::parse(
-        preset(LEGACY_MODEL).unwrap(),
+        preset(DEFAULT_MODEL).unwrap(),
         &reply(pages.clone()),
         &images,
     );
@@ -71,7 +74,7 @@ fn only_complete_reciprocal_high_confidence_comparisons_are_equivalent() {
         let mut edited = pages.clone();
         edited[1][field] = bad;
         assert_eq!(
-            provider::parse(preset(LEGACY_MODEL).unwrap(), &reply(edited), &images).category,
+            provider::parse(preset(DEFAULT_MODEL).unwrap(), &reply(edited), &images).category,
             Category::Review
         );
     }
@@ -79,7 +82,7 @@ fn only_complete_reciprocal_high_confidence_comparisons_are_equivalent() {
     pages[0] = json!({"id":1,"label":"exclusive","confidence":91,"peer":0,"reason":"추가 삽화"});
     assert_eq!(
         provider::parse(
-            preset(LEGACY_MODEL).unwrap(),
+            preset(DEFAULT_MODEL).unwrap(),
             &reply(pages.clone()),
             &images
         )
@@ -87,7 +90,7 @@ fn only_complete_reciprocal_high_confidence_comparisons_are_equivalent() {
         Category::Exclusive
     );
     assert_eq!(
-        provider::parse(preset(LEGACY_MODEL).unwrap(), &reply(pages), &images[..1]).category,
+        provider::parse(preset(DEFAULT_MODEL).unwrap(), &reply(pages), &images[..1]).category,
         Category::Review
     );
     for bad in [
@@ -96,13 +99,16 @@ fn only_complete_reciprocal_high_confidence_comparisons_are_equivalent() {
         reply(json!([])),
     ] {
         assert_eq!(
-            provider::parse(preset(LEGACY_MODEL).unwrap(), &bad, &images).category,
+            provider::parse(preset(DEFAULT_MODEL).unwrap(), &bad, &images).category,
             Category::Review
         );
     }
 }
 
 fn fixture() -> (tempfile::TempDir, OverlapAi) {
+    fixture_sizes(3, 4)
+}
+fn fixture_sizes(left: usize, right: usize) -> (tempfile::TempDir, OverlapAi) {
     let temp = tempfile::tempdir().unwrap();
     // Exercise the desktop read-only WAL snapshot, including pre-send checks.
     let repo = Arc::new(SqliteRepository::open(temp.path().join("review.sqlite3")).unwrap());
@@ -154,8 +160,8 @@ fn fixture() -> (tempfile::TempDir, OverlapAi) {
             .unwrap();
         (entry, overlap_artifact_fingerprint(&bundle, 1).unwrap())
     };
-    let (a, af) = seed(101, 3);
-    let (b, bf) = seed(202, 4);
+    let (a, af) = seed(101, left);
+    let (b, bf) = seed(202, right);
     {
         let db = repo.connection().unwrap();
         db.execute("INSERT INTO download_overlap_reviews(review_id,entry_id,incoming_gallery_id,revision,state,profile_version,policy_version,incoming_fingerprint,created_at,updated_at)
@@ -170,14 +176,14 @@ fn fixture() -> (tempfile::TempDir, OverlapAi) {
     let service = OverlapAi::new(
         repo,
         Arc::new(FilesystemArtifactStore::new()),
-        temp.path().join("cache"),
+        temp.path().join("overlap-ai"),
     );
     (temp, service)
 }
 
 fn options() -> Options {
     Options {
-        model: LEGACY_MODEL.into(),
+        model: DEFAULT_MODEL.into(),
         scope: Scope::Manual,
         difference: 4,
         requests: 10,
@@ -187,8 +193,8 @@ fn options() -> Options {
 fn start(service: &OverlapAi) -> (Plan, CancellationToken) {
     let preview = service.preview(options(), None, 1, false).unwrap();
     let ids = vec!["candidate-1".into()];
-    let start = service.begin(&preview.token, LEGACY_MODEL, &ids).unwrap();
-    assert!(service.begin(&preview.token, LEGACY_MODEL, &ids).is_err());
+    let start = service.begin(&preview.token, DEFAULT_MODEL, &ids).unwrap();
+    assert!(service.begin(&preview.token, DEFAULT_MODEL, &ids).is_err());
     start
 }
 fn extra() -> Value {
@@ -208,7 +214,7 @@ fn preview_and_run_send_only_verified_differences_cache_and_never_apply_a_decisi
     assert_eq!((p.requests, p.images), (1, 1));
     assert_eq!(p.counts[&Category::Waiting], 1);
     assert!(service
-        .begin(&p.token, LEGACY_MODEL, &["not-in-plan".into()])
+        .begin(&p.token, DEFAULT_MODEL, &["not-in-plan".into()])
         .is_err());
     let (plan, cancel) = start(&service);
     service
@@ -232,7 +238,7 @@ fn preview_and_run_send_only_verified_differences_cache_and_never_apply_a_decisi
                     image::load_from_memory(&STANDARD.decode(data).unwrap())
                         .unwrap()
                         .width(),
-                    512
+                    600
                 );
                 Ok(extra())
             },
@@ -314,7 +320,7 @@ fn response_cannot_apply_to_changed_review_and_history_is_ineligible() {
     );
     assert_eq!(service.lock().unwrap().progress.skipped, 1);
     assert!(serde_json::from_value::<Options>(serde_json::json!({
-        "scope": "automated", "model": LEGACY_MODEL,
+        "scope": "automated", "model": DEFAULT_MODEL,
         "difference": 4, "requests": 10, "images": 20
     }))
     .is_err());
@@ -351,19 +357,26 @@ fn locally_resolvable_pairs_never_reach_the_provider_even_after_preview() {
 }
 
 #[test]
-fn caps_are_enforced_natively_and_request_errors_stop_without_retry() {
+fn positive_limits_are_user_selected_and_request_errors_stop_without_retry() {
     let (_temp, service) = fixture();
+    let large = Options {
+        difference: 9_000_000_000,
+        requests: 301,
+        images: 9_000_000_000,
+        ..options()
+    };
+    assert_eq!(service.preview(large, None, 1, false).unwrap().requests, 1);
     for options in [
         Options {
-            difference: 9,
+            difference: 0,
             ..options()
         },
         Options {
-            requests: 101,
+            requests: 0,
             ..options()
         },
         Options {
-            images: 201,
+            images: 0,
             ..options()
         },
     ] {
@@ -507,7 +520,7 @@ fn same_scene_edits_require_reciprocal_high_confidence_peers() {
         {"id":1,"label":"variant","peer":2,"confidence":99,"reason":"같은 장면의 표현 차이"},
         {"id":2,"label":"variant","peer":1,"confidence":99,"reason":"같은 장면의 표현 차이"}
     ]);
-    let parse = |pages| provider::parse(preset(LEGACY_MODEL).unwrap(), &reply(pages), &images);
+    let parse = |pages| provider::parse(preset(DEFAULT_MODEL).unwrap(), &reply(pages), &images);
     let finding = parse(pages.clone());
     assert_eq!(finding.category, Category::Variant);
     assert!(finding.pages.iter().all(|p| p.peer == Some(12)));

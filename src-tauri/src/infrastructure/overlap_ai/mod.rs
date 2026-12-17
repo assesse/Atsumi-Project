@@ -1,10 +1,14 @@
 //! Optional, bounded classification of already detected overlap pairs.
 //! Never applies a download decision, merge, exclusion or acknowledgement.
+mod audit;
 mod catalog;
 mod evidence;
 mod models;
 mod provider;
+mod readability;
+mod throttle;
 mod trusted;
+mod usage;
 pub(crate) use trusted::enrich;
 #[cfg(test)]
 mod tests;
@@ -22,44 +26,12 @@ use std::{
 use tauri::{Emitter, Manager};
 
 type Error = &'static str;
-const MAX_DIFF: u32 = 8;
 const BUSY: &str = "이미 AI 분류 중입니다.";
 const INTERNAL: &str = "AI 분류 작업을 시작하거나 확인하지 못했습니다.";
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Category {
-    Review,
-    Variant,
-    Exclusive,
-    Extra,
-    Same,
-    Aligned,
-    Waiting,
-    Unavailable,
-    Over,
-}
+pub(crate) use crate::domain::overlap_ai::Category;
+use crate::domain::overlap_ai::{Finding, Observation};
 
-#[derive(Clone, Serialize, Deserialize)]
-struct Observation {
-    side: char,
-    number: u32,
-    peer: Option<u32>,
-    category: Category,
-    confidence: u8,
-    reason: String,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Finding {
-    category: Category,
-    reason: String,
-    ai: bool,
-    #[serde(default)]
-    model: Option<String>,
-    tokens: Option<u64>,
-    pages: Vec<Observation>,
-}
 impl Finding {
     fn local(category: Category, reason: &str) -> Self {
         Self {
@@ -69,6 +41,7 @@ impl Finding {
             model: None,
             tokens: None,
             pages: vec![],
+            readability: None,
         }
     }
 }
@@ -86,6 +59,8 @@ struct Progress {
     calls: usize,
     images: usize,
     tokens: u64,
+    retries: usize,
+    retry_at_ms: Option<u64>,
     error: Option<Error>,
 }
 
@@ -94,6 +69,7 @@ struct Plan {
     scope: Scope,
     model: &'static Preset,
     pairs: Vec<Pair>,
+    reading_limits: Option<(usize, u64)>,
 }
 impl Plan {
     fn new(scope: Scope, model: &'static Preset) -> Self {
@@ -102,12 +78,14 @@ impl Plan {
             scope,
             model,
             pairs: vec![],
+            reading_limits: None,
         }
     }
 }
 #[derive(Default)]
 struct State {
     plan: Option<Plan>,
+    reading_plan: Option<Plan>,
     progress: Progress,
     cancel: CancellationToken,
 }
@@ -128,6 +106,9 @@ pub(crate) enum Request {
         page: usize,
         retry: bool,
     },
+    Readability {
+        options: Options,
+    },
     Classify {
         candidate: String,
         evidence: String,
@@ -142,6 +123,7 @@ pub(crate) enum Request {
         token: String,
         candidates: Vec<String>,
     },
+    OpenLogs,
     Status,
     Stop,
 }
@@ -175,13 +157,35 @@ impl OverlapAi {
         if state.progress.running {
             return Err(BUSY);
         }
-        if !state.plan.as_ref().is_some_and(|plan| {
+        let slot = if state
+            .reading_plan
+            .as_ref()
+            .is_some_and(|p| p.token == token)
+        {
+            &mut state.reading_plan
+        } else {
+            &mut state.plan
+        };
+        if !slot.as_ref().is_some_and(|plan| {
             plan.token == token && plan.model.id == model && !plan.pairs.is_empty()
         }) {
             return Err("분석 대상이 변경되었습니다. 목록을 새로 고쳐 주세요.");
         }
-        let mut plan = state.plan.take().ok_or(INTERNAL)?;
-        plan.pairs.retain(|p| candidates.contains(&p.candidate));
+        let mut plan = slot.take().ok_or(INTERNAL)?;
+        let selected: std::collections::HashSet<_> = candidates.iter().collect();
+        plan.pairs.retain(|p| selected.contains(&p.candidate));
+        if let Some((requests, images)) = plan.reading_limits {
+            if plan.pairs.len() > requests
+                || plan
+                    .pairs
+                    .iter()
+                    .map(|p| p.samples.len() as u64 * 2)
+                    .sum::<u64>()
+                    > images
+            {
+                return Err("전송 조건을 초과했습니다.");
+            }
+        }
         if plan.pairs.is_empty() || plan.pairs.len() != candidates.len() {
             return Err("분석할 항목을 다시 선택해 주세요.");
         }
@@ -199,12 +203,14 @@ impl OverlapAi {
         if let Ok(mut state) = self.lock() {
             state.progress.error = result.err();
             state.progress.running = false;
+            state.progress.retry_at_ms = None;
         }
     }
     fn current(&self, scope: Scope, pair: &Pair) -> Result<bool, Error> {
         Ok(self.pairs(scope, Some(&pair.candidate))?.first() == Some(pair))
     }
 
+    #[cfg(test)]
     fn run(
         &self,
         plan: Plan,
@@ -212,11 +218,27 @@ impl OverlapAi {
         quitting: impl Fn() -> bool,
         mut send: impl FnMut(Value) -> Result<Value, Error>,
     ) -> Result<(), Error> {
+        self.run_with_log(plan, cancel, quitting, |request, _| {
+            send(request).map_err(Into::into)
+        })
+    }
+
+    fn run_with_log(
+        &self,
+        plan: Plan,
+        cancel: &CancellationToken,
+        quitting: impl Fn() -> bool,
+        mut send: impl FnMut(Value, &mut audit::Exchange) -> Result<Value, throttle::Failure>,
+    ) -> Result<(), Error> {
         let cache = Cache::open(&self.root)?;
         let stop = || cancel.is_cancelled() || quitting();
         for pair in plan.pairs {
             if stop() {
                 break;
+            }
+            if plan.scope == Scope::Readability {
+                self.compare_text(plan.model, &pair, &cache, cancel, &stop, &mut send)?;
+                continue;
             }
             if cache.finished(&pair)? || !self.current(plan.scope, &pair)? {
                 self.lock()?.progress.skipped += 1;
@@ -250,17 +272,17 @@ impl OverlapAi {
                     "페이지 순서를 다시 대조한 결과, 남은 차이가 없습니다.",
                 )
             } else {
-                let request = provider::body(plan.model, &pair, images);
-                {
-                    let mut state = self.lock()?;
-                    if stop() {
-                        break;
-                    }
-                    state.progress.calls += 1;
-                    state.progress.images += images.len();
-                }
-                let response = send(request)?;
-                let finding = provider::parse(plan.model, &response, images);
+                let Some((log, response)) =
+                    self.send_approved(plan.model, &pair, &evidence, &cache, &stop, &mut send)?
+                else {
+                    continue;
+                };
+                let (finding, validation) = provider::parse_checked(plan.model, &response, images);
+                log.finish(
+                    &response,
+                    validation,
+                    json!({"category":finding.category,"reason":finding.reason}),
+                );
                 if let Some(tokens) = finding.tokens {
                     let mut state = self.lock()?;
                     state.progress.tokens = state.progress.tokens.saturating_add(tokens);
@@ -290,12 +312,14 @@ impl OverlapAi {
                 page,
                 retry,
             } => Ok(json!(self.preview(options, filter, page, retry)?)),
+            Request::Readability { options } => self.readability_preview(options),
             Request::Classify {
                 candidate,
                 evidence,
                 category,
             } => {
-                self.classify(&candidate, &evidence, category)?;
+                let review = self.classify(&candidate, &evidence, category)?;
+                let _ = app.emit_to("main", "atsumi:overlap-evidence", vec![review]);
                 Ok(Value::Null)
             }
             Request::Key { model, key } => {
@@ -305,6 +329,16 @@ impl OverlapAi {
                 }
                 Cache::open(&self.root)?.set_key(preset(&model)?.provider, key)?;
                 state.plan = None;
+                state.reading_plan = None;
+                Ok(Value::Null)
+            }
+            Request::OpenLogs => {
+                const ERROR: &str = "AI 로그 폴더를 열지 못했습니다.";
+                let path = self.root.join("logs");
+                std::fs::create_dir_all(&path).map_err(|_| ERROR)?;
+                self.store
+                    .open_with_default_viewer(&path)
+                    .map_err(|_| ERROR)?;
                 Ok(Value::Null)
             }
             Request::Status => Ok(json!(self.lock()?.progress)),
@@ -331,11 +365,11 @@ impl OverlapAi {
                             let provider = plan.model.provider;
                             let key = Cache::open(&worker.root)?.load_key(provider)?;
                             let client = provider::client()?;
-                            worker.run(
+                            worker.run_with_log(
                                 plan,
                                 &cancel,
                                 || app.state::<crate::interface::AppState>().is_quitting(),
-                                |body| provider::send(&client, provider, &key, body),
+                                |body, log| provider::send(&client, provider, &key, body, log),
                             )
                         };
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))

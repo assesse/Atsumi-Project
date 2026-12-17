@@ -102,3 +102,32 @@ it("restores an open related card and handles every live phase without remountin
     expect(subscribe.mock.calls.length).toBe(subscriptions);
   } finally { await act(async () => root.unmount()); store.clear(); client.dispose(); }
 });
+
+it("retains the cancel button while transfer and verification change, and checks only a completed file", async () => {
+  const store = new DownloadProgressStore(), client = new ThumbnailClient({ resolve: () => ({ kind: "missing" }) });
+  const host = document.createElement("div"), root = createRoot(host), cancel = vi.fn();
+  const render = (state: "downloading" | "verifying" | "completed", revision: number) => {
+    const item = { ...parent, download: { entryId: "entry", state, progress: 100, revision } };
+    return act(async () => root.render(<DownloadProgressContext.Provider value={store}>
+      <DetailWorkspace tabs={[parent.id]} activeId={parent.id} minimized={false} galleries={new Map([[parent.id,item]])}
+        favoriteMetadata={new Set()} thumbnailClient={client} onCancelDownload={cancel}
+        onActivate={vi.fn()} onClose={vi.fn()} onCloseAll={vi.fn()} onMinimize={vi.fn()} onRestore={vi.fn()}
+        onOpenRelated={vi.fn()} onQueue={vi.fn()} onMetadataSearch={vi.fn()} onMetadataFavorite={vi.fn()} />
+    </DownloadProgressContext.Provider>));
+  };
+  try {
+    await render("downloading", 1);
+    const action = host.querySelector<HTMLButtonElement>('[aria-label="다운로드 취소"]')!;
+    await act(async () => { store.apply({galleryId:parent.id,entryId:"entry",revision:2,state:"downloading",progress:65},undefined); store.flush(); });
+    expect(action.querySelector("circle")).toHaveAttribute("stroke-dasharray", "65 100");
+    expect(host.querySelector(".detail-download-state")).toHaveTextContent("65%");
+    await render("verifying", 3);
+    expect(action.querySelector("circle")).toBeNull();
+    expect(host.querySelector(".detail-download-state")).toHaveTextContent("검증 중");
+    expect(host.querySelector(".detail-download-complete")).toBeNull();
+    action.click(); expect(cancel).toHaveBeenCalledWith(parent.id);
+    await render("completed", 4);
+    expect(host.querySelector(".detail-download-complete")).toBeTruthy();
+    expect(host.querySelector(".detail-download-cancel")).toBeNull();
+  } finally { await act(async () => root.unmount()); store.clear(); client.dispose(); }
+});

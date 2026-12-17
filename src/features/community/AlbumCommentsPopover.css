@@ -9,7 +9,7 @@
 .album-comments-heading h3 { margin: 0; font-size: 16px; font-weight: 650; }
 .album-comments-heading h3 span { color: var(--muted); font-weight: 400; font-size: var(--font-size-min); }
 .album-comments-average { color: var(--favorite); font-size: var(--font-size-min); }
-.album-comments-close { margin-left: auto; border: 0; background: transparent; color: var(--muted); width: 28px; height: 28px; padding: 0; border-radius: 6px; font-size: 23px !important; line-height: 1 !important; }
+.album-comments-close { display: grid; place-items: center; margin-left: auto; border: 0; background: transparent; color: var(--muted); width: 32px; height: 32px; padding: 0; border-radius: 8px; font-size: 20px !important; line-height: 1 !important; }
 .album-comments-close:hover { color: var(--text); background: var(--surface-hover); }
 .album-comments-list { min-height: 44px; max-height: 194px; overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; }
 .album-comment { padding: 9px 0; border-bottom: 1px solid var(--line); }

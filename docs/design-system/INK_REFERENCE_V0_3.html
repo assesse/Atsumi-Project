@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Atsumi Ink · 화면으로 보는 디자인 규칙</title>
+<style>
+:root{color-scheme:dark;font:15px/1.68 "Segoe UI","Malgun Gothic",sans-serif;color:#f2eff3;background:#100f13;--rose:#e8a0ae}
+*{box-sizing:border-box}
+body{max-width:1260px;margin:auto;padding:40px clamp(14px,3vw,40px) 80px;word-break:keep-all}
+header,section{border-bottom:1px solid #38343e;padding:0 0 30px;margin:0 0 34px}
+h1,h2,p{margin:0 0 12px}
+h1{font-size:clamp(26px,4vw,36px);letter-spacing:-.04em}
+h2{font-size:22px}
+p{color:#c4bdca;max-width:80ch}
+a,small,label:has(:checked),strong{color:var(--rose)}
+a{display:inline-block;text-underline-offset:4px;margin-right:18px}
+a:hover{color:white}
+small{font-size:13px;letter-spacing:.06em;font-weight:650}
+img{display:block;max-width:100%;height:auto;margin:14px 0;border-radius:8px}
+fieldset{background:#17151b;border:1px solid #38343e;border-radius:12px;margin:26px 0 12px;padding:14px;min-width:0}
+fieldset img{border-radius:0;margin-bottom:0;width:100%}
+legend{padding:0 6px;font-weight:700}
+label{display:inline-flex;align-items:center;gap:6px;min-height:34px;cursor:pointer;margin-right:18px}
+input{accent-color:var(--rose);margin:0}
+.frame{display:none}
+fieldset:has(#p17:checked) .p17,fieldset:has(#p18:checked) .p18,fieldset:has(#p19:checked) .p19{display:block}
+@supports not selector(:has(*)){.frame{display:block}}
+.settings{display:grid;gap:26px;grid-template-columns:1.2fr 1fr}
+.settings div{align-self:start}
+.settings div img{margin:18px 0}
+@media(max-width:760px){.settings{display:block}}
+</style>
+<header>
+  <small>ATSUMI INK　/　v0.3</small>
+  <h1>화면으로 보는 디자인 규칙</h1>
+  <p>예시 자료를 넣고 촬영한 Atsumi 화면입니다. 실제 조작은 바탕화면의 <strong>Atsumi (디버그)</strong>에서 해보세요.</p>
+  <nav><a href="#compare">판본 비교</a><a href="#settings">설정</a><a href="#favorites">즐겨찾기</a><a href="#collections">X 모음</a></nav>
+</header>
+<section id="compare">
+  <h2>판본 비교에서 어느 부분을 보고 있나요?</h2>
+  <p>활동 기록 → 자동분류 검토 → AI 분류 → 비교에서 확인하세요. <strong>일치</strong>는 일반 대응, <strong>AI</strong>는 AI가 짝지은 열, <strong>추가</strong>는 빈칸이 있는 열입니다. 보려는 종류만 켜 두면 됩니다.</p>
+  <img src="images/comparison.png" alt="필터 세 개 옆 막대가 두 판본에서 현재 보이는 열의 범위를 가리킵니다">
+  <fieldset>
+    <legend>마지막 세 열의 캡처를 전환해 보세요</legend>
+    <label><input type="radio" id="p17" name="frame" checked>17열</label>
+    <label><input type="radio" id="p18" name="frame">18열</label>
+    <label><input type="radio" id="p19" name="frame">19열</label>
+    <img class="frame p17" src="images/end-17.png" alt="17열 선택, 12–19열 표시">
+    <img class="frame p18" src="images/end-18.png" alt="18열 선택, 12–19열 표시">
+    <img class="frame p19" src="images/end-19.png" alt="19열 선택, 12–19열 표시">
+  </fieldset>
+  <p>끝까지 스크롤한 상태입니다. 긴 테두리는 보이는 12–19열에 머물고 안쪽 선만 움직입니다. 앱에서는 테두리를 끌어 이동하거나, 양쪽 화살표로 다음과 이전 차이를 볼 수 있습니다.</p>
+  <a href="images/comparison-all.png">비교 창 전체 보기</a><a href="images/comparison-end.png">마지막 열 보기</a>
+</section>
+<section id="settings">
+  <h2>설정 → Hitomi</h2>
+  <div class="settings">
+    <img loading="lazy" src="images/settings.png" alt="두 미리보기 크기를 480px로 설정한 창">
+    <div>
+      <p>카드와 Related galleries의 상한을 각각 <strong>480px</strong>로 높였습니다. 관련 작품의 제목이 가려질 만큼 상세 창이 좁으면 표지만 줄어듭니다.</p>
+      <p>슬라이더는 6px 선과 16px 손잡이를 사용합니다. 마우스로 누를 수 있는 영역의 높이는 24px입니다.</p>
+      <img loading="lazy" src="images/auto-find.png" alt="Auto Find 기록 기준 제목과 선택된 설정값의 크기 비교">
+      <p>제목은 15px이고 드롭다운 값은 13px입니다. 선택 상자 높이는 비교 버튼과 같은 32px입니다.</p>
+    </div>
+  </div>
+</section>
+<section id="favorites">
+  <h2>Hitomi → 내 즐겨찾기</h2>
+  <p>검색창에 초점을 두면 검색 아이콘이 밝아지고 검색창 전체에 로즈색 테두리가 한 번 표시됩니다.</p>
+  <img loading="lazy" src="images/favorites-focus.png" alt="내 즐겨찾기에서 바깥 테두리만 강조된 검색창">
+</section>
+<section id="collections">
+  <h2>X → 마음함 또는 북마크</h2>
+  <p>게시물 카드의 폭을 220px로 맞춘 v0.2 예시입니다. 모음마다 보기 방식을 따로 기억하고, 카드 폭은 두 모음이 공유합니다.</p>
+  <img loading="lazy" src="images/x-collection.png" alt="게시물 카드가 선택된 X 모음의 폭과 분할 고정 조작">
+</section>
+<a href="#compare">처음으로</a>
+</html>

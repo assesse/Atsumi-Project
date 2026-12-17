@@ -1621,10 +1621,11 @@ async fn create(
         include_str!("x_surface_ads.js").replace("__ATSUMI_X_ADS__", &config),
         include_str!("x_surface_actions.js").replace("__ATSUMI_X_ACTIONS__", &config),
         include_str!("x_surface_input.js").replace("__ATSUMI_X_INPUT__", &config),
-        include_str!("x_surface.js").replace("__ATSUMI_X_SURFACE__", &config),
+        super::with_web_frame(include_str!("x_surface.js")).replace("__ATSUMI_X_SURFACE__", &config),
         include_str!("x_surface_collection.js").replace("__ATSUMI_X_COLLECTION__", &config)
             .replace("__ATSUMI_X_COLLECTION_CSS__", &serde_json::to_string(include_str!("x_surface_collection.css")).unwrap()),
         include_str!("x_surface_presentation.js").replace("__ATSUMI_X_PRESENTATION__", &config),
+        include_str!("x_surface_web_video.js").into(),
         include_str!("x_surface_video.js").replace("__ATSUMI_X_VIDEO__", &config),
     ].join("\n;\n");
     let target: Url = format!("https://x.com{path}").parse().map_err(|_| ERROR)?;
@@ -1693,6 +1694,11 @@ async fn create(
                         .lock()
                         .unwrap_or_else(|p| p.into_inner()) = Instant::now();
                     conceal(&page_app, &page_pane);
+                    // A full navigation creates a fresh document with no owner proof.
+                    // Bootstrap at desktop width even after reloading a narrow pane.
+                    if let Some(view) = page_app.get_webview(&page_pane.label) {
+                        let _ = view.set_size(LogicalSize::new(1024., 900.));
+                    }
                 } else if finished && is_current(&page_host, &page_pane) {
                     if let Some(view) = page_app.get_webview(&page_pane.label) {
                         let _ = view.eval("window.__atsumiXSurface?.refresh()");

@@ -48,13 +48,41 @@ try {
       @(Get-ChildItem -LiteralPath $taskbarTestBackups -File).Count -ne 1) {
     throw 'Repeated setup must be a no-op.'
   }
+  # A stale checkout can already have the right AppID. Refresh the launcher
+  # separately and keep refusing release, unrelated and appended commands.
+  $canonical = Split-Path -Parent $PSScriptRoot
+  $stale = $taskbarTestShell.CreateShortcut($taskbarTestLink)
+  $stale.WorkingDirectory = $taskbarTestRoot
+  $stale.IconLocation = Join-Path $taskbarTestRoot 'src-tauri\icons\icon.ico,0'
+  $stale.Arguments = $updated.Arguments.Replace($canonical, $taskbarTestRoot)
+  $stale.Save()
+  [AtsumiDebugShortcutIdentity]::Write($taskbarTestLink, $result.AppId)
+  $staleHash = (Get-FileHash -LiteralPath $taskbarTestLink).Hash
+  $refreshParams = @{ShortcutPath=$taskbarTestLink; BackupDirectory=$taskbarTestBackups; RefreshLauncher=$true}
+  & $taskbarTestSetter @refreshParams -WhatIf
+  if ((Get-FileHash -LiteralPath $taskbarTestLink).Hash -cne $staleHash) { throw 'Refresh dry run wrote the link.' }
+  $refresh = & $taskbarTestSetter @refreshParams
+  if (-not $refresh.Changed -or (Get-FileHash -LiteralPath $refresh.Backup).Hash -cne $staleHash) {
+    throw 'Failed to preserve old launcher.'
+  }
+  $current = $taskbarTestShell.CreateShortcut($taskbarTestLink)
+  foreach ($field in @('TargetPath','Arguments','WorkingDirectory','IconLocation','Description','Hotkey','WindowStyle')) {
+    if ($current.$field -cne $updated.$field) { throw "Incorrect launcher field: $field" }
+  }
+  if ((& $taskbarTestSetter @refreshParams).Changed) { throw 'Unexpected repeated refresh.' }
+  $current.Arguments += ' -Unexpected'
+  $current.Save()
+  $rejected = $false
+  try { & $taskbarTestSetter @refreshParams } catch { $rejected = $true }
+  if (-not $rejected) { throw 'Unexpected shortcut arguments accepted.' }
   $mainSource = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'src-tauri\src\main.rs') -Raw
   if (-not $mainSource.Contains('"' + $result.AppId + '"')) { throw 'Shortcut and process taskbar identities differ.' }
-  Write-Output 'PASS: wrong-target refusal, dry run, backup, AppID migration, preserved shortcut fields, idempotence, matching process identity. No app launched.'
+  Write-Output 'PASS: wrong-target refusal, dry run, backup, AppID migration, launcher refresh, preserved fields, idempotence, matching process identity. No app launched.'
   $taskbarTestPassed = $true
 } finally {
   # Only this test's exact files, no recursive cleanup or real shortcut changes.
   if ($taskbarTestPassed) {
+    if ($refresh -and (Test-Path -LiteralPath $refresh.Backup)) { Remove-Item -LiteralPath $refresh.Backup -Force }
     if ($result -and (Test-Path -LiteralPath $result.Backup)) { Remove-Item -LiteralPath $result.Backup -Force }
     if (Test-Path -LiteralPath $taskbarTestLink) { Remove-Item -LiteralPath $taskbarTestLink -Force }
     if (Test-Path -LiteralPath $taskbarTestBackups) { Remove-Item -LiteralPath $taskbarTestBackups }

@@ -2412,7 +2412,7 @@ enum StrictOverlapWinner {
     Existing,
 }
 
-fn overlap_edition_preference(title: &str) -> i8 {
+pub(crate) fn overlap_edition_preference(title: &str) -> i8 {
     let normalized = title
         .nfkc()
         .flat_map(char::to_lowercase)
@@ -2456,16 +2456,17 @@ fn strict_overlap_winner(
     }
     let incoming_page_count = incoming.page_count;
     let existing_page_count = candidate.existing.page_count;
-    if candidate.trusted_match && incoming_page_count == existing_page_count
+    if candidate.trusted_match
         && incoming.language.is_some() && incoming.language == candidate.existing.language
         && overlap_artists_intersect(&incoming.artists, &candidate.existing.artists)
     {
-        return Some(if overlap_edition_preference(&incoming.title)
-            > overlap_edition_preference(&candidate.existing.title) {
-            StrictOverlapWinner::Incoming
-        } else {
-            StrictOverlapWinner::Existing
-        });
+        let choice = candidate.edition_choice.as_ref()?;
+        if choice.matched_body_pages == 0
+            || choice.matched_body_pages.checked_add(choice.existing_extras) != Some(existing_page_count)
+            || choice.matched_body_pages.checked_add(choice.incoming_extras) != Some(incoming_page_count) {
+            return None;
+        }
+        return Some(if choice.incoming { StrictOverlapWinner::Incoming } else { StrictOverlapWinner::Existing });
     }
     if candidate.existing_unique_pages > 0 && candidate.incoming_unique_pages > 0 {
         return None;
@@ -3218,7 +3219,11 @@ mod tests {
             incoming_fingerprint: "b".repeat(64),
             candidates: vec![crate::domain::DownloadOverlapCandidate {
                 trusted_match: false,
+                edition_choice: None,
+                personal_scene: false,
+                readability_sample: vec![],
                 ai_pairs: Vec::new(),
+                ai_finding: None,
                 candidate_id: "strict-candidate".to_owned(),
                 existing: crate::domain::DownloadOverlapGalleryRef {
                     entry_id: "existing-entry".to_owned(),
