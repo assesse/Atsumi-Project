@@ -21,6 +21,30 @@ fn recording(app: &AppHandle, id: &str) -> Result<BrowserRecording, StreamError>
         .ok_or_else(unavailable)
 }
 #[tauri::command]
+pub async fn chzzk_recording_thumbnail(
+    app: AppHandle,
+    window: Webview,
+    recording_id: String,
+) -> ApiResult<Option<String>> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    if let Err(error) = require_main(&window) {
+        return Err::<Option<String>, _>(error).into();
+    }
+    let Ok(permit) = DECODERS.acquire().await else {
+        return Ok::<Option<String>, StreamError>(None).into();
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        Ok::<_, StreamError>(host(&app)?.inner.merges.recording_thumbnail(&recording_id)
+            .map(|bytes| format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes))))
+    })
+    .await
+    .unwrap_or_else(|_| Err(unavailable()))
+    .into()
+}
+
+#[tauri::command]
 pub async fn chzzk_recording_profile(
     app: AppHandle,
     window: Webview,

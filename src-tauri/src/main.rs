@@ -11,6 +11,10 @@ use std::{
 const STARTUP_FAILURE_EXIT_CODE: i32 = 1;
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mobile-worker")) {
+        if atsumi_lib::mobile_worker::run(false).is_err() { std::process::exit(1); }
+        return;
+    }
     if std::env::args().any(|arg| arg == "--atsumi-browser") {
         if let Err(error) = atsumi_lib::general_browser::run() { eprintln!("Browser startup failed: {error}"); std::process::exit(1); }
         return;

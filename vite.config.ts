@@ -67,9 +67,9 @@ export default defineConfig({
         }
       : undefined,
     watch: {
-      // Generated logs/test profiles can be locked by Windows or the compiler.
-      // They are not source; watching them can terminate the development server.
-      ignored: ["**/src-tauri/**", "**/.runtime/**"],
+      // An exclusive Windows lock during a document save can crash fs.watch.
+      // Keep frontend sources and shared mobile-library/pc modules live.
+      ignored: ["**/src-tauri/**", "**/.runtime/**", "**/docs/**", "**/*.md", "**/mobile-library/android/**"],
     },
   },
   build: {

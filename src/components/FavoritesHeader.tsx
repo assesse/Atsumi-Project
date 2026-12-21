@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { RoseSwitch } from "./RoseSwitch";
 
 type FavoriteKind = "album" | "page";
 
@@ -11,22 +11,23 @@ export function FavoritesHeading() {
 }
 
 type FavoriteKindsProps = {
-  value: FavoriteKind | null;
+  value: FavoriteKind | "boards";
   onChange: (kind: FavoriteKind) => void;
   counts?: Record<FavoriteKind, number>;
   className?: string;
-  children?: ReactNode;
+  boards?: { disabled: boolean; onSelect: () => void };
 };
 
-export function FavoriteKinds({ value, onChange, counts, className = "", children }: FavoriteKindsProps) {
+export function FavoriteKinds({ value, onChange, counts, className = "", boards }: FavoriteKindsProps) {
   return (
-    <div className={`workspace-segments ${className}`.trim()} role="group" aria-label="즐겨찾기 종류">
-      {(["album", "page"] as const).map(kind => (
-        <button type="button" key={kind} aria-pressed={value === kind} onClick={() => onChange(kind)}>
-          {kind === "album" ? "앨범" : "페이지"}{counts && ` ${counts[kind]}`}
-        </button>
-      ))}
-      {children}
-    </div>
+    <RoseSwitch<FavoriteKind | "boards">
+      className={`workspace-segments ${className}`.trim()} label="즐겨찾기 종류" value={value}
+      options={[
+        { value: "album", label: "앨범", count: counts?.album },
+        { value: "page", label: "페이지", count: counts?.page },
+        ...(boards ? [{ value: "boards" as const, label: "내 보드", disabled: boards.disabled }] : []),
+      ]}
+      onChange={next => next === "boards" ? boards?.onSelect() : onChange(next)}
+    />
   );
 }

@@ -350,6 +350,10 @@ fn graceful_shutdown(app: &tauri::AppHandle, drain_work: bool) -> (u16, Value) {
 
 fn route(app: &tauri::AppHandle, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
     let recorder = app.state::<Arc<crate::ui_diagnostics::UiDiagnostics>>();
+    if path == "/mobile-library" {
+        if method != "POST" {return (405,json!({"error":"POST required"}));}
+        return crate::mobile_control::handle(app,body);
+    }
     if path == "/shutdown" {
         if method != "POST" {
             return (405, json!({"accepted":false,"error":"POST required"}));

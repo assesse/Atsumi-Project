@@ -52,6 +52,29 @@ impl Profiles {
             presence: Mutex::new(HashMap::new()),
         }
     }
+    fn read_saved(&self, channel: &str, name: &str) -> Option<Saved> {
+        let path = self.directory.join(name);
+        std::fs::symlink_metadata(&path)
+            .ok()
+            .filter(|m| m.is_file() && !m.file_type().is_symlink() && m.len() <= 256 * 1024)
+            .and_then(|_| std::fs::read(&path).ok())
+            .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
+            .filter(|saved| saved.channel_id == channel && valid_profile(&saved.profile))
+    }
+
+    /// Local-only lookup. Neither the mobile status poll nor a capture should wait for a fetch.
+    pub(super) fn cached_name(&self, channel: &str) -> Option<String> {
+        if normalize_channel_input(channel).ok().as_deref() != Some(channel) {
+            return None;
+        }
+        if let Some(name) = self.cache.try_lock().ok().and_then(|cache| {
+            cache.get(channel).map(|entry| entry.value.profile.channel_name.clone())
+        }) {
+            return Some(name);
+        }
+        self.read_saved(channel, &format!("chzzk-live-profile-{channel}.json"))
+            .map(|saved| saved.profile.channel_name)
+    }
     fn snapshot(&self, channel: &str) -> Result<ProfileSnapshot, StreamError> {
         let profile = self.get(channel)?;
         let (checked_at, live) = self.presence_with(channel, now_ms(), || {
@@ -148,13 +171,7 @@ impl Profiles {
             .map_err(|_| unavailable())?;
         let _permit = Permit(&self.active);
         let name = format!("chzzk-live-profile-{channel}.json");
-        let path = self.directory.join(&name);
-        let saved = std::fs::symlink_metadata(&path)
-            .ok()
-            .filter(|m| m.is_file() && !m.file_type().is_symlink() && m.len() <= 256 * 1024)
-            .and_then(|_| std::fs::read(&path).ok())
-            .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
-            .filter(|saved| saved.channel_id == channel && valid_profile(&saved.profile));
+        let saved = self.read_saved(channel, &name);
         let (value, retry_at) = if let Some(saved) = saved
             .as_ref()
             .filter(|s| s.saved_at <= now && now - s.saved_at < FRESH_MS)

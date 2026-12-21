@@ -369,6 +369,24 @@ impl YouTubeAutoRecorder {
         }
         Ok(())
     }
+    pub(crate) fn mobile_scheduled(&self) -> Vec<serde_json::Value> {
+        let core=self.core.lock().unwrap_or_else(|p|p.into_inner());
+        core.running.iter().map(|(_id,run)|{
+            let channel=run.channel.as_str();
+            let title=core.config.channels.iter().find(|c|c.channel_id==channel).map(|c|c.name.as_str()).unwrap_or(channel);
+            serde_json::json!({"key":"scheduled","channel":channel,"title":title,"ready":false,
+                "job":run.capture.job_id,"state":run.state,"stopping":run.stopping||matches!(run.state.as_str(),"finalizing"|"verifying")})
+        }).collect()
+    }
+    pub(crate) fn mobile_stop(&self, app:&tauri::AppHandle, channel:&str, job:&str) -> Result<(),String> {
+        let capture={
+            let core=self.core.lock().map_err(|_| "녹화 상태를 확인하지 못했습니다.")?;
+            core.running.iter().find(|(_id,run)|run.channel.as_str()==channel&&run.capture.job_id==job&&!run.stopping)
+                .map(|(_,run)|run.capture.clone()).ok_or("녹화 작업이 변경되었습니다.")?
+        };
+        app.state::<super::original::YouTubeOriginalHost>().stop_scheduled(app,&capture)
+    }
+
     pub fn active_ids(&self) -> Vec<String> {
         let core = self.core.lock().unwrap_or_else(|p| p.into_inner());
         let mut ids: Vec<_> = core
@@ -457,6 +475,34 @@ impl YouTubeAutoRecorder {
             error: core.fault.clone(),
             ready: core.loaded,
         }
+    }
+    /// Explicitly release this broadcast's duplicate guard without changing the reservation.
+    pub(crate) fn resume_current(&self, id: &str) -> Result<(), String> {
+        let mut core = self.core.lock().map_err(|_| fault())?;
+        let stale = "건너뛴 방송이 변경되었습니다. 목록을 새로고침해 주세요.";
+        if !core.loaded || core.fault.is_some() || self.stopped.load(Ordering::Acquire) {
+            return Err("녹화 예약을 변경할 수 없습니다.".into());
+        }
+        let mut next = core.config.clone();
+        let row = next.channels.iter_mut().find(|c| c.channel_id == id && c.enabled && c.failure.is_none()).ok_or(stale)?;
+        let videos = core.observations.get(id).filter(|o| o.error.is_none() && !o.videos.is_empty())
+            .map(|o| &o.videos).ok_or(stale)?;
+        if core.running.values().any(|r| r.channel == id)
+            || core.admissions.values().any(|(channel, _)| channel == id)
+            || !videos.iter().all(|video| row.seen.iter().any(|item| &item.video == video)) {
+            return Err(stale.into());
+        }
+        // Keep the history for older broadcasts. Only currently observed videos are eligible.
+        row.seen.retain(|item| !videos.contains(&item.video));
+        row.generation = row.generation.checked_add(1).ok_or(stale)?;
+        next.revision = next.revision.checked_add(1).ok_or(stale)?;
+        validate(&next)?;
+        save_config(&self.directory, &next)?;
+        core.config = next;
+        core.observations.remove(id);
+        drop(core);
+        self.wake.notify_all();
+        Ok(())
     }
     pub fn set(
         &self,
@@ -1248,6 +1294,21 @@ mod tests {
         service.cycle(&host, 1);
         assert!(service.snapshot().channels.is_empty());
         assert_eq!(host.starts.load(Ordering::Acquire), 0);
+    }
+    #[test]
+    fn resume_only_when_skipped_and_only_once() {
+        let (_dir, service, host) = fixture();
+        enable(&service);
+        assert!(service.resume_current(CHANNEL).is_err());
+        host.manual.store(true, Ordering::Release);
+        service.cycle(&host, 1);
+        host.manual.store(false, Ordering::Release);
+        service.resume_current(CHANNEL).unwrap();
+        assert!(service.resume_current(CHANNEL).is_err());
+        service.cycle(&host, 2);
+        assert_eq!(host.starts.load(Ordering::Acquire), 1);
+        assert!(service.snapshot().channels[0].enabled);
+        assert!(service.resume_current(CHANNEL).is_err());
     }
     #[test]
     fn multiple_current_live_ids_start_once_and_survive_restart_suppression() {

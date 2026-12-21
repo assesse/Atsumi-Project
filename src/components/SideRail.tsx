@@ -1,5 +1,4 @@
 import { BrowserLauncher } from "../features/browser/BrowserLauncher";
-import atsumiLogo from "../assets/atsumi.svg";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   workspaceRegistry,
@@ -13,6 +12,18 @@ import { FluentIcon } from "./FluentIcon";
 import { useCommonNavigation } from "../app/CommonNavigation";
 import { OPEN_FEEDBACK } from "../features/feedback/api";
 import { platformIcons } from "../app/platformIcons";
+
+// Only the notch turns. The two circles and the tile stay in place.
+function AtsumiMark() {
+  return (
+    <svg className="brand-mark" viewBox="0 0 256 256" aria-hidden="true" focusable="false">
+      <rect x="8" y="8" width="240" height="240" rx="54" fill="#34313D" />
+      <circle cx="128" cy="128" r="77" fill="#FFFFFF" />
+      <path className="brand-notch" d="M106 214 L128 184 L150 214 Z" fill="#34313D" />
+      <circle cx="128" cy="128" r="43" fill="#D97A8D" />
+    </svg>
+  );
+}
 
 function XNavigationIcon({view}:{view:string}) {
   const path=view==="likes"?"M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"
@@ -90,9 +101,15 @@ export function SideRail<Source extends ContentSource>({
   useEffect(() => {
     if (!sourceMenuOpen) return;
     const close = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setSourceMenuOpen(false);
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (railRef.current?.closest("[inert]") || document.querySelector('dialog[open], [data-tutorial-active="true"]')) return;
+      // The same Escape must not also close the active workspace or request exit.
+      event.preventDefault();
+      event.stopPropagation();
+      setSourceMenuOpen(false);
+      railRef.current?.querySelector<HTMLButtonElement>(".brand")?.focus({ preventScroll: true });
     };
-    window.addEventListener("keydown", close);
+    window.addEventListener("keydown", close, true);
     const pointerDown = (event: PointerEvent) => {
       // The tour's Back/Next controls must not dismiss the menu they are explaining.
       if (event.target instanceof Element && event.target.closest('[data-tutorial-active="true"]')) return;
@@ -119,7 +136,7 @@ export function SideRail<Source extends ContentSource>({
     window.addEventListener("pointermove", pointerMove);
     window.addEventListener("pointerout", pointerOut);
     return () => {
-      window.removeEventListener("keydown", close);
+      window.removeEventListener("keydown", close, true);
       window.removeEventListener("pointerdown", pointerDown);
       window.removeEventListener("pointermove", pointerMove);
       window.removeEventListener("pointerout", pointerOut);
@@ -141,7 +158,7 @@ export function SideRail<Source extends ContentSource>({
         aria-expanded={sourceMenuOpen}
         onClick={() => setSourceMenuOpen((open) => !open)}
       >
-        <img src={atsumiLogo} alt="" />
+        <AtsumiMark />
         <div className="brand-copy">
           <strong>Atsumi</strong>
           <span className="brand-platform"><span>{workspace.label}</span></span>
@@ -184,10 +201,12 @@ export function SideRail<Source extends ContentSource>({
               onClick={() => liveDisclosure ? onOpenLiveChannels?.() : onNavigate(item.view)}
             >
               {source==="x"?<XNavigationIcon view={item.view}/>:<FluentIcon glyph={item.icon} />}
-              <span className="nav-label">{item.label}</span>
-              {count > 0 ? (
-                <span className={`nav-count${item.badgeWarning ? " warning" : ""}`}>{count}</span>
-              ) : null}
+              <span className="nav-caption">
+                <span className="nav-label">{item.label}</span>
+                {count > 0 ? (
+                  <span className={`nav-count${item.badgeWarning ? " warning" : ""}`}>{count}</span>
+                ) : null}
+              </span>
               {liveDisclosure ? <span className="nav-live-disclosure" data-tour="chzzk-channels" aria-hidden="true" data-expanded={liveChannelsOpen}><FluentIcon glyph="\uE76C" /></span> : null}
             </button>
           );

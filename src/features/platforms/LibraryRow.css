@@ -1,0 +1,122 @@
+/* One cover per broadcast. The channel link and check are siblings of the heading. */
+.recording-library .vault-row,.platform-media-library .platform-media-grid .vault-row {
+  display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 48px 25px 21px;
+  gap:0;align-content:start;align-items:stretch;min-width:0;min-height:0;height:auto;
+  box-sizing:border-box;padding:0;position:relative;overflow:visible;cursor:pointer;
+  color:var(--text);background:none;border:0;border-radius:0;box-shadow:none
+}
+:is(.recording-library,.platform-media-library) .vault-row > .vault-body,
+:is(.recording-library,.platform-media-library) .vault-row > button.vault-body:hover:not(:disabled) {
+  position:static;display:grid;grid-column:1;grid-row:1/-1;grid-template-columns:minmax(0,1fr);
+  grid-template-rows:subgrid;gap:0;min-width:0;min-height:0;width:100%;height:auto;
+  margin:0;padding:0;align-content:normal;align-items:stretch;text-align:left;
+  border:0;border-radius:0;box-shadow:none;overflow:visible;background:none;color:inherit;cursor:pointer
+}
+.vault-row > .vault-body:focus-visible {outline:2px solid var(--primary);outline-offset:2px}
+.vault-row .vault-cover {
+  grid-column:1;grid-row:1;isolation:isolate;position:relative;display:grid;
+  width:100%;aspect-ratio:16/9;place-items:center;overflow:hidden;border-radius:3px;
+  color:var(--muted);background:var(--surface-soft);outline:1px solid var(--line);outline-offset:-1px
+}
+.vault-row .vault-cover img {position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.vault-row:hover .vault-cover,.vault-body[aria-expanded=true] .vault-cover {outline:2px solid var(--line-strong);outline-offset:-2px}
+.vault-row:is(.is-checked,.is-focused) .vault-cover {outline:none}
+.vault-row > .library-tick {
+  position:absolute;top:6px;left:6px;z-index:2;width:28px;height:28px;
+  border-radius:3px;background:var(--workspace);box-shadow:0 0 0 1px var(--line)
+}
+.vault-row .vault-cover > span,.vault-row .vault-files,.vault-row .vault-tail > :first-child {
+  padding:2px 5px;color:white;background:#101014e8;border-radius:2px;
+  font:600 12px/1.35 system-ui;font-variant-numeric:tabular-nums
+}
+.vault-row .vault-cover > span {position:absolute;bottom:6px;right:6px}
+.vault-row .vault-tail {
+  grid-column:1;grid-row:1;z-index:1;display:flex;flex-direction:column;align-items:flex-end;
+  min-width:0;gap:5px;margin:6px;pointer-events:none
+}
+.vault-row .vault-tail > :first-child {max-width:calc(100% - 34px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:auto}
+.vault-row .vault-tail .platform-media-saved-state {color:inherit;font-size:inherit}
+.vault-row .vault-tail > .is-success,.vault-row .vault-tail > span:has(> .platform-media-saved-state:only-child:not([class*="is-"])),
+.vault-row .vault-tail .vault-files.is-single {
+  position:absolute;width:1px;height:1px;clip-path:inset(50%);padding:0;overflow:hidden
+}
+.vault-row .vault-files {display:flex;align-items:center;gap:3px;align-self:start;margin-top:auto}
+.vault-files b {font-weight:650;color:white}
+.vault-body[aria-expanded=true] .vault-files svg {transform:rotate(180deg)}
+.vault-body .vault-copy {display:contents}
+.vault-row .vault-body .vault-copy strong {
+  grid-column:1;grid-row:2;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+  overflow:hidden;overflow-wrap:anywhere;font-size:14px;line-height:20px;font-weight:600;
+  color:var(--text);white-space:normal;text-align:left;min-height:0;height:40px;margin:7px 2px 1px
+}
+.recording-library .vault-row > .recorded-channel,.platform-media-grid .vault-row > .platform-media-channel {
+  grid-column:1;grid-row:3;align-self:center;justify-self:start;display:flex;gap:6px;align-items:center;
+  min-width:0;max-width:100%;width:auto;height:24px;min-height:0;padding:0 2px;margin:0;z-index:1
+}
+.platform-media-grid .vault-row > .platform-media-channel {pointer-events:none}
+.recording-library .vault-row > .recorded-channel > button {
+  width:auto;max-width:100%;padding:0;min-height:0;height:24px;
+  display:flex;align-items:center;gap:6px;background:transparent;border:0
+}
+.vault-row > .recorded-channel button :is(img,.recorded-channel-placeholder),
+.platform-media-grid .vault-row > .platform-media-channel .platform-media-channel-avatar {
+  width:20px;height:20px;min-width:20px;flex:0 0 20px;border-radius:50%;object-fit:cover
+}
+.vault-row > .recorded-channel button span,.platform-media-grid .vault-row > .platform-media-channel > span:last-child {
+  color:var(--text-soft);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap
+}
+.vault-row .vault-meta {
+  grid-column:1;grid-row:4;display:flex;align-items:center;justify-content:space-between;
+  min-width:0;gap:5px;margin:0 2px;white-space:nowrap;font-size:12px;line-height:1.4;
+  font-weight:450;color:var(--muted);font-variant-numeric:tabular-nums
+}
+.vault-row .vault-meta time {overflow:hidden;text-overflow:ellipsis}
+.vault-row .vault-meta span {flex:none}
+
+:is(.recording-library,.platform-media-library) .library-tools .vault-selection {
+  display:flex; align-items:center; flex-wrap:wrap; position:static; gap:7px; padding:0 10px 0 0; margin:0 3px 0 0;
+  border:0; border-right:1px solid var(--line); background:none; box-shadow:none; border-radius:0
+}
+.vault-toolbar .library-tools {position:relative}
+:is(.recording-library,.platform-media-library) .library-tools .vault-selection-panel > button {
+  display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:600;white-space:nowrap;
+  color:var(--primary);background:none;border:0;border-radius:3px;padding:4px 6px;min-height:34px
+}
+.library-tools .vault-selection-panel > button[aria-expanded=true] svg {transform:rotate(180deg)}
+.vault-selection-content {
+  position:absolute;right:0;top:calc(100% + 8px);width:min(380px,90vw,calc(100cqw - 30px));
+  max-height:min(65vh,520px);overflow:auto;overscroll-behavior:contain;z-index:125;
+  background:var(--workspace);border:1px solid var(--line-strong);border-radius:4px;
+  box-shadow:0 6px 16px #0004;text-align:left;white-space:normal
+}
+.vault-selection-content[hidden] {display:none!important}
+.vault-selection-content .vault-review {position:static;border:0;border-radius:0}
+.vault-selection-content .vault-review ul {max-height:min(54vh,442px)}
+.vault-selection-content .recording-library-detail.official-browser-files {margin:0;width:100%;box-sizing:border-box}
+.vault-row .vault-cover::after {content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit}
+.vault-row:is(.is-checked,.is-focused) .vault-cover::after {box-shadow:inset 0 0 0 2px var(--primary)}
+.vault-row:is(.is-checked,.is-focused) .vault-body .vault-copy strong {color:var(--primary)}
+
+.library-work .vault-job-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.library-work .vault-job-actions .recording-library-retry{margin:0}
+.library-work .vault-job-actions .recording-library-retry-all{min-width:0}
+.recording-library .vault-row .recording-broadcast-status{margin:0;white-space:normal}
+.recording-library .vault-row .recording-broadcast-files .recording-library-card-wrap{min-height:0}
+.vault-review {min-width:0;box-sizing:border-box;position:sticky;top:10px;border:1px solid var(--line);
+  border-radius:12px;background:var(--surface);padding:0 14px;overflow:hidden;font-variant-numeric:tabular-nums}
+.vault-review>div,.vault-review li {display:flex;align-items:center;gap:12px;justify-content:space-between;padding:13px 0;font-size:14px}
+.vault-review ul {margin:0;list-style:none;padding:0;overflow:auto;max-height:min(55vh,420px);overscroll-behavior:contain}
+.vault-review li {border-top:1px solid var(--line);padding:10px 0}
+.vault-review li div {min-width:0;display:grid;gap:4px}
+.vault-review li strong {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px;font-weight:600}
+.vault-review span,.vault-review small {font-size:13px;color:var(--muted)}
+:is(.recording-library,.platform-media-library) .vault-review li button {
+  display:grid;place-items:center;flex:0 0 28px;min-width:28px;width:28px;min-height:28px;height:28px;
+  padding:0;border:0;background:transparent;color:var(--muted);cursor:pointer
+}
+.vault-review li button:hover:not(:disabled){color:var(--primary);background:var(--surface-hover)}
+@container(max-width:860px){.vault-review{position:static;order:-1}.vault-review ul{max-height:150px}}
+.library-work-panel .workspace-search-field input[type=search]:focus-visible {outline:none}
+.library-work-panel .workspace-search-field:focus-within{border-color:var(--primary);box-shadow:0 0 0 2px var(--primary-soft)}
+.library-work-panel:has(.library-work-empty) .vault-job-actions {display:none}
+

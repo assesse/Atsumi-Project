@@ -1,3 +1,4 @@
+import { watchSiteFavorites } from "../../app/mobilePlatformFavorites";
 import { ListPager, LoadMoreButton } from "../../components/ListNavigation";
 import { FavoritesHeading, FavoriteKinds } from "../../components/FavoritesHeader";
 import { NoSearchMatches, WorkspaceSearchField, WorkspaceSearchAction } from "../../components/WorkspaceSearch";
@@ -126,6 +127,7 @@ export function PinterestWorkspace({ active, runtime, privacyMode, view, preview
   const batchRequest = useRef<string | null>(null);
   const [pins, setPins] = useState<PinterestPin[]>([]);
   const [favorites, setFavorites] = useState(loadPinterestFavorites);
+  useEffect(() => watchSiteFavorites("pinterest", () => setFavorites(loadPinterestFavorites())), []);
   const [favoriteCategory, setFavoriteCategory] = useState<"album" | "page" | "boards">("album");
   const isBoards = view === "favorites" && favoriteCategory === "boards";
   const savedBoards = usePinterestBoards(api, active && !privacyMode && isBoards && accountStatus === "signedIn", sessionGeneration.current);
@@ -447,9 +449,9 @@ export function PinterestWorkspace({ active, runtime, privacyMode, view, preview
     {view === "favorites" && <FavoritesHeading />}
     <div className={view === "favorites" ? "context-row favorites-controls" : "workspace-account-row"}>
       {view === "favorites" && (
-        <FavoriteKinds className="pinterest-segment" value={favoriteCategory === "boards" ? null : favoriteCategory} onChange={setFavoriteCategory}>
-          {sessionEnabled && <button type="button" disabled={accountStatus !== "signedIn"} aria-pressed={isBoards} onClick={() => setFavoriteCategory("boards")}>내 보드</button>}
-        </FavoriteKinds>
+        <FavoriteKinds className="pinterest-segment" value={favoriteCategory} onChange={setFavoriteCategory}
+          boards={sessionEnabled ? { disabled: accountStatus !== "signedIn", onSelect: () => setFavoriteCategory("boards") } : undefined}
+        />
       )}
       <PinterestAccountControls api={accountApi} active={active && !privacyMode} enabled={sessionEnabled && !privacyMode} onSnapshot={receiveAccount} />
     </div>

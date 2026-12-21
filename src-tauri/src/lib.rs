@@ -14,10 +14,21 @@ mod frontend_origin;
 pub mod infrastructure;
 pub mod interface;
 mod local_control;
+mod mobile_control;
+mod mobile_library;
+pub mod mobile_worker;
+mod screenshot_names;
 mod media_search_navigation;
 mod native_focus;
 mod window_resize_snap;
 mod personal_library;
+
+/// Narrow interface for the paired mobile companion, using the desktop bookmark transactions.
+pub fn mobile_bookmarks(data: &std::path::Path, request: serde_json::Value) -> Result<serde_json::Value, String> {
+    let request = serde_json::from_value(request).map_err(|e| format!("Invalid bookmark request: {e}"))?;
+    let result = personal_library::execute(data, request)?;
+    serde_json::to_value(result).map_err(|e| e.to_string())
+}
 pub mod pinterest;
 pub mod pixiv;
 pub mod platform_media;
@@ -1358,7 +1369,14 @@ pub fn run() -> tauri::Result<()> {
 /// Uses the identical app/IPC composition with an isolated context for desktop QA.
 /// Ordinary launches always use the embedded production context through `run`.
 #[doc(hidden)]
-pub fn run_with_context(context: tauri::Context<tauri::Wry>) -> tauri::Result<()> {
+pub fn run_with_context(mut context: tauri::Context<tauri::Wry>) -> tauri::Result<()> {
+    let mobile_tray = std::env::args_os().any(|arg| arg == "--mobile-tray");
+    if mobile_tray {
+        if let Some(window) = context.config_mut().app.windows.iter_mut().find(|w| w.label == "main") {
+            window.visible = false;
+            window.focus = false;
+        }
+    }
     startup::init_metrics();
     diagnostics::init();
     startup::mark("process_entry");
@@ -1509,7 +1527,8 @@ pub fn run_with_context(context: tauri::Context<tauri::Wry>) -> tauri::Result<()
                 responder.respond(response);
             });
         })
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if args.iter().any(|arg| arg == "--mobile-tray") { return; }
             if let Some(window) = app.get_window("main") {
                 if let Err(error) = window
                     .show()
@@ -1599,7 +1618,7 @@ pub fn run_with_context(context: tauri::Context<tauri::Wry>) -> tauri::Result<()
                 }
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
             startup::mark("native_setup");
             desktop_notifications::install(&app.config().identifier);
             ui_diagnostics::install(app.handle())?;
@@ -1656,10 +1675,12 @@ pub fn run_with_context(context: tauri::Context<tauri::Wry>) -> tauri::Result<()
                 refresh_lock: std::sync::Mutex::new(()),
             });
             schedule_tray_work_status_refresh(app.handle());
-            if let Some(window) = app.get_window("main") {
-                window.show()?;
-                window.unminimize()?;
-                window.set_focus()?;
+            if !mobile_tray {
+                if let Some(window) = app.get_window("main") {
+                    window.show()?;
+                    window.unminimize()?;
+                    window.set_focus()?;
+                }
             }
             let worker_app = app.handle().clone();
             let startup = app.state::<Arc<startup::Startup>>().inner().clone();
@@ -1722,6 +1743,7 @@ pub fn run_with_context(context: tauri::Context<tauri::Wry>) -> tauri::Result<()
             youtube::search::youtube_thumbnail,
             youtube::youtube_open_external,
             soop::soop_channel_inspect,
+            platform_media_ipc::live_recording_episode,
             platform_media_ipc::soop_auto_record_snapshot,
             youtube::auto_record::youtube_auto_record_snapshot,
             youtube::auto_record::youtube_auto_record_set,
@@ -1885,6 +1907,7 @@ pub fn run_with_context(context: tauri::Context<tauri::Wry>) -> tauri::Result<()
             startup::app_startup_cancel,
             autostart::autostart_status_get,
             autostart::autostart_enabled_set,
+            mobile_library::mobile_library_manage,
             community::community_read,
             community::community_write,
             community::feedback::feedback_prepare,
@@ -1906,6 +1929,7 @@ pub fn run_with_context(context: tauri::Context<tauri::Wry>) -> tauri::Result<()
             streaming::browser::chzzk_browser_connect_extension,
             streaming::browser::chzzk_browser_open_folder,
             streaming::browser::recording_profile::chzzk_recording_profile,
+            streaming::browser::recording_profile::chzzk_recording_thumbnail,
             streaming::browser::recording_profile::chzzk_recording_open_channel,
             streaming::browser::chzzk_browser_open_segment,
             streaming::browser::chzzk_browser_open_merged,

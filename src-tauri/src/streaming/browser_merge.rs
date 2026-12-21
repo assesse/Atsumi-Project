@@ -86,6 +86,14 @@ pub struct BrowserMergeWorker {
 impl BrowserMergeWorker {
     /// Reuse the managed startup tools; optional relay analysis never resolves PATH.
     pub(crate) fn relay_media_tools(&self) -> Option<MediaTools> { self.shared.tools.clone() }
+
+    /// Only the store can choose the local, validated, completed file.
+    pub(crate) fn recording_thumbnail(&self, id: &str) -> Option<Vec<u8>> {
+        let tools = tools_available(self.shared.tools.as_ref()).ok()?;
+        let path = self.shared.store.lock().ok()?.merged_file(id).ok()?;
+        // Never hold the capture store lock while decoding.
+        preview_frame(tools, &path, &self.shared.cancel)
+    }
     pub fn start(
         store: Arc<Mutex<BrowserCaptureStore>>,
         tools: Option<MediaTools>,
@@ -680,6 +688,22 @@ enum ToolOutput {
 }
 /// Drain both pipes even when their retained data reaches its bound. There is
 /// exactly one child and two short-lived readers, and every exit joins all three.
+// A single bounded frame goes to memory. No replay, merge or thumbnail file is created.
+pub(crate) fn preview_frame(tools: &MediaTools, path: &Path, cancel: &AtomicBool) -> Option<Vec<u8>> {
+    let mut cmd = Command::new(&tools.ffmpeg);
+    cmd.args(["-nostdin", "-v", "error", "-protocol_whitelist", "file",
+        "-format_whitelist", "mov,matroska,webm", "-threads", "1", "-i"])
+        .arg(path)
+        .args(["-an", "-sn", "-dn", "-map", "0:v:0", "-frames:v", "1",
+            "-filter_threads", "1", "-vf",
+            "scale=400:226:force_original_aspect_ratio=decrease:force_divisible_by=2",
+            "-threads", "1", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "pipe:1"]);
+    let ToolOutput::Bytes(bytes) = run_tool(cmd, cancel, Duration::from_secs(9), false, None).ok()? else {
+        return None;
+    };
+    (bytes.starts_with(&[0xff, 0xd8, 0xff]) && bytes.ends_with(&[0xff, 0xd9])).then_some(bytes)
+}
+
 fn run_tool(
     mut command: Command,
     cancel: &AtomicBool,
@@ -1780,6 +1804,21 @@ mod tests {
         tools_available(Some(&tools)).unwrap();
         tools
     }
+    #[test]
+    #[ignore = "requires managed media tools"]
+    fn library_preview_is_jpeg_and_leaves_no_artifact() {
+        let tools = e2e_tools();
+        let root = tempfile::tempdir().unwrap();
+        let video = root.path().join("녹화 시험.webm");
+        let original = synthetic_webm(&tools);
+        fs::write(&video, &original).unwrap();
+        let bytes = preview_frame(&tools, &video, &AtomicBool::new(false)).unwrap();
+        assert!(bytes.len() > 100 && bytes.len() <= MAX_INFO);
+        assert_eq!(fs::read(&video).unwrap(), original);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        assert!(preview_frame(&tools, &video, &AtomicBool::new(true)).is_none());
+    }
+
     fn synthetic_webm(tools: &MediaTools) -> Vec<u8> {
         let mut cmd = Command::new(&tools.ffmpeg);
         cmd.args([

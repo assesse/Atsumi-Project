@@ -19,8 +19,6 @@ $runtimeDirectory = Join-Path $projectRoot ".runtime"
 $logPath = Join-Path $runtimeDirectory "debug-launch.log"
 $standardOutput = Join-Path $runtimeDirectory "debug-app.stdout.log"
 $standardError = Join-Path $runtimeDirectory "debug-app.stderr.log"
-$launcherMutex = $null
-$ownsLauncherMutex = $false
 
 function Show-AtsumiLaunchFailure {
   param([string]$Detail)
@@ -42,13 +40,6 @@ function Show-AtsumiLaunchFailure {
 }
 
 New-Item -ItemType Directory -Force -Path $runtimeDirectory | Out-Null
-@(
-  "Atsumi - current-source development app"
-  "Started: $([DateTimeOffset]::Now.ToString('O'))"
-  "Branch: $(git -C $projectRoot branch --show-current)"
-  "Commit: $(git -C $projectRoot rev-parse --short HEAD)"
-  ""
-) | Set-Content -LiteralPath $logPath -Encoding UTF8
 
 if (-not (Test-Path -LiteralPath $frontendRunner -PathType Leaf)) {
   "Missing tools\run_frontend.ps1" | Add-Content -LiteralPath $logPath -Encoding UTF8
@@ -161,70 +152,96 @@ public static class AtsumiLauncherWindow {
   exit 74
 }
 
+# Watch the direct runner, not an inherited stdout pipe. An independent
+# background service can outlive Tauri and keep PowerShell's 1>/2> open.
 $createdNew = $false
 $launcherMutex = [System.Threading.Mutex]::new(
-  $true,
-  "Local\AtsumiNext.DebugLauncher",
-  [ref]$createdNew
+  $true, "Local\AtsumiNext.DebugLauncher.Runner", [ref]$createdNew
 )
 if (-not $createdNew) {
   $launcherMutex.Dispose()
+  "A debug launch is already in progress." | Add-Content -LiteralPath $logPath -Encoding UTF8
   exit 73
 }
-$ownsLauncherMutex = $true
 
-if (-not (Test-Path -LiteralPath $developmentRunner -PathType Leaf)) {
-  "Missing tools\run_tauri_dev.ps1" | Add-Content -LiteralPath $logPath -Encoding UTF8
-  $launcherMutex.ReleaseMutex()
-  $launcherMutex.Dispose()
-  exit 1
-}
-
-Remove-Item -LiteralPath $standardOutput, $standardError -Force -ErrorAction SilentlyContinue
-
-Push-Location $projectRoot
+$runner = $null
+$exitCode = 1
+$failureDetail = ""
 try {
-  "Starting Tauri development mode. Rust uses the incremental debug cache and frontend changes use Vite." |
-    Add-Content -LiteralPath $logPath -Encoding UTF8
+  @(
+    "Atsumi - current-source development app"
+    "Started: $([DateTimeOffset]::Now.ToString('O'))"
+    "Branch: $(git -C $projectRoot branch --show-current)"
+    "Commit: $(git -C $projectRoot rev-parse --short HEAD)"
+  ) | Set-Content -LiteralPath $logPath -Encoding UTF8
+  # Older launchers may still own their lock after the direct runner exited.
+  # Only recover a positively identified idle launcher in this checkout.
+  $legacy = $null
+  if ([System.Threading.Mutex]::TryOpenExisting("Local\AtsumiNext.DebugLauncher", [ref]$legacy)) {
+    $legacy.Dispose()
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    $processes = @(Get-CimInstance Win32_Process -Filter "SessionId=$session AND (Name='powershell.exe' OR Name='atsumi.exe')" -ErrorAction Stop)
+    $previous = @($processes | Where-Object {
+      $_.Name -eq "powershell.exe" -and $_.ProcessId -ne $PID -and
+      $_.CommandLine -and $_.CommandLine.Contains($PSCommandPath)
+    })
+    $busy = @($processes | Where-Object {
+      $_.Name -eq "atsumi.exe" -or
+      $_.ParentProcessId -in $previous.ProcessId -or
+      ($_.CommandLine -and $_.CommandLine.Contains($developmentRunner))
+    })
+    if ($previous.Count -ne 1 -or $busy.Count -or
+        $previous[0].CreationDate -gt (Get-Date).AddMinutes(-1)) {
+      "Previous debug launch is active or not identifiable. No process stopped." |
+        Add-Content -LiteralPath $logPath -Encoding UTF8
+      exit 73
+    }
+    "Previous launcher has no runner or app. Starting a new supervised runner." |
+      Add-Content -LiteralPath $logPath -Encoding UTF8
+  }
+  if (-not (Test-Path -LiteralPath $developmentRunner -PathType Leaf)) {
+    throw "Missing tools\run_tauri_dev.ps1"
+  }
+
+  # Never truncate a log still in use by an older process.
+  foreach ($file in @($standardOutput, $standardError)) {
+    try {
+      $stream = [IO.File]::Open($file, 'OpenOrCreate', 'Write', 'None')
+      $stream.Dispose()
+    } catch [IO.IOException] {
+      $standardOutput = Join-Path $runtimeDirectory "debug-app.$PID.stdout.log"
+      $standardError = Join-Path $runtimeDirectory "debug-app.$PID.stderr.log"
+      break
+    }
+  }
+  @(
+    "Starting Tauri development mode. Rust uses the incremental debug cache and frontend changes use Vite."
+    "Output: $standardOutput"
+    "Errors: $standardError"
+  ) | Add-Content -LiteralPath $logPath -Encoding UTF8
 
   $powershellPath = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
-  $previousErrorActionPreference = $ErrorActionPreference
-  try {
-    $ErrorActionPreference = "Continue"
-    & $powershellPath `
-      -NoLogo `
-      -NoProfile `
-      -NonInteractive `
-      -ExecutionPolicy Bypass `
-      -WindowStyle Hidden `
-      -File $developmentRunner `
-      1> $standardOutput `
-      2> $standardError
-    $exitCode = $LASTEXITCODE
-  } finally {
-    $ErrorActionPreference = $previousErrorActionPreference
-  }
-
-  if ($null -eq $exitCode) {
-    $exitCode = 1
-  }
-  "Development process exit code: $exitCode" |
-    Add-Content -LiteralPath $logPath -Encoding UTF8
-  if ([int]$exitCode -ne 0) {
+  $runner = Start-Process -FilePath $powershellPath -WindowStyle Hidden -PassThru `
+    -WorkingDirectory $projectRoot -RedirectStandardOutput $standardOutput -RedirectStandardError $standardError `
+    -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $developmentRunner + '"'))
+  # A finite wait observes just the process. -Wait also waits for descendants.
+  $null = $runner.Handle
+  while (-not $runner.WaitForExit(1000)) {}
+  $exitCode = $runner.ExitCode
+  if ($null -eq $exitCode) { throw "No exit code from the development runner." }
+  "Development process exit code: $exitCode" | Add-Content -LiteralPath $logPath -Encoding UTF8
+  if ($exitCode -ne 0) {
     $failureDetail = Get-Content -LiteralPath $standardError -Tail 80 -ErrorAction SilentlyContinue | Out-String
-    Show-AtsumiLaunchFailure -Detail $failureDetail
   }
-  exit ([int]$exitCode)
 } catch {
-  ($_ | Out-String) | Add-Content -LiteralPath $logPath -Encoding UTF8
-  Show-AtsumiLaunchFailure -Detail ($_ | Out-String)
-  exit 1
+  $exitCode = 1
+  $failureDetail = $_ | Out-String
+  $failureDetail | Add-Content -LiteralPath $logPath -Encoding UTF8
 } finally {
-  Pop-Location
-  if ($ownsLauncherMutex) {
-    $launcherMutex.ReleaseMutex()
-  }
-  if ($null -ne $launcherMutex) {
-    $launcherMutex.Dispose()
-  }
+  if ($null -ne $runner) { $runner.Dispose() }
+  $launcherMutex.ReleaseMutex()
+  $launcherMutex.Dispose()
 }
+# A pending error dialog must not prevent the next desktop launch.
+if ($exitCode -ne 0) { Show-AtsumiLaunchFailure -Detail $failureDetail }
+exit $exitCode

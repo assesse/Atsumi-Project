@@ -68,8 +68,8 @@ $development = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'start_debug_ap
 $developmentRunner = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run_tauri_dev.ps1') -Raw
 $autostart = Get-Content -LiteralPath (Join-Path $projectRoot 'src-tauri/src/autostart.rs') -Raw
 if ($release -notmatch '-ArgumentList "/prefetch:1"' -or
-    $development -notmatch '-File \$developmentRunner' -or
-    $developmentRunner -notmatch '-Action tauri -ExtraArgs @\("dev", "--config", \$configPath, "--", "--", "/prefetch:2"\)' -or
+    -not $development.Contains("'-File', ('`"' + `$developmentRunner + '`"')") -or
+    $developmentRunner -notmatch '-Action tauri -ExtraArgs \(\$argsList \+ @\("--", "--", "/prefetch:2"\)\)' -or
     $autostart -notmatch 'RELEASE_PREFETCH_ARGUMENT: &str = "/prefetch:1"') {
   throw 'Launch paths disagree with the fixed prefetch policy.'
 }

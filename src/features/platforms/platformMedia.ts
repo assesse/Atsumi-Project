@@ -15,6 +15,7 @@ export interface MediaLibraryItem {
 export interface MediaJob {
   broadcastId?: string | null;
   jobId: string; requestId: string; reference: MediaRef; revision: number; state: MediaJobState;
+  startedAtMs?: number | null;
   title: string; channelName: string; createdAt: number; receivedBytes: number; totalBytes?: number | null;
   error?: string | null; library?: MediaLibraryItem | null;
 }

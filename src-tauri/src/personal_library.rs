@@ -494,7 +494,7 @@ fn run(
     })
 }
 
-fn execute(data_dir: &Path, request: Request) -> Result<Response, String> {
+pub(super) fn execute(data_dir: &Path, request: Request) -> Result<Response, String> {
     std::fs::create_dir_all(data_dir).map_err(db_error)?;
     let mut c = open_library(&data_dir.join("personal-library.sqlite3"))?;
     let needs_main = matches!(

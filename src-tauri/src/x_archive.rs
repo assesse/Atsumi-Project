@@ -922,6 +922,31 @@ impl XArchiveState {
         let serialized = serde_json::to_string(&document).map_err(|_| ERROR)?;
         self.freeze(&serialized, expected_url, account_id, epoch)
     }
+    /// Imports one post deliberately selected in the paired phone's official X view.
+    /// Phone captures are attributed to a separate account namespace.
+    pub fn save_mobile_post(&self, root:&Path, url:&str, post_id:&str, mut doc:CaptureDocument, observed:&[String]) -> Result<ArchiveRecord,String> {
+        let expected=source_url(url)?;
+        let parts:Vec<_>=expected.path().trim_matches('/').split('/').collect();
+        if parts.len()!=3 || parts[1]!="status" || parts[2]!=post_id || doc.source_url!=url {return Err(ERROR.into());}
+        doc.records.retain(|p|p.id==post_id);
+        if doc.records.len()!=1{return Err("게시물 본문을 열고 다시 저장해 주세요.".into());}
+        for p in &mut doc.records {
+            for m in &mut p.media {
+                if m.kind=="unavailable_video" {
+                    if let Some(scope)=m.poster.as_deref().and_then(poster_scope) {
+                        if let Some(u)=observed.iter().take(96).filter_map(|s|media_url(s,true).ok())
+                            .filter(|u|video_scope(u).as_deref()==Some(scope.as_str())&&(u.path().ends_with(".m3u8")||u.path().ends_with(".mp4")))
+                            .min_by_key(|u|(!u.path().ends_with(".m3u8"),u.path().len())){
+                            m.kind="video".into();m.url=u.to_string();
+                        }
+                    }
+                }
+            }
+        }
+        let draft=self.freeze(&serde_json::to_string(&doc).map_err(|_|ERROR)?,url,&format!("phone-{}",doc.owner),self.inner.epoch.load(Ordering::Acquire))?;
+        let _lease=self.lease_draft(&draft);
+        self.save(root,SaveRequest{request_id:uuid::Uuid::new_v4().to_string(),capture_id:draft.capture_id,selected_ids:vec![post_id.into()],intent:SaveIntent::Archive,include_media:true})
+    }
     fn freeze(
         &self,
         raw: &str,

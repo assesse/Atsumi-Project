@@ -21,7 +21,7 @@ const render = async (recordings: BrowserRecording[], selectedId: string | null 
   seedExpandedFiles(recordings);
   await act(async () => root.render(<RecordingLibrary recordings={recordings} selectedId={selectedId} privacy={privacy} disabled={disabled} retrying={false} openingFolder={false} {...callbacks} />));
 };
-const button = (text: string) => [...container.querySelectorAll<HTMLButtonElement>("button")].find(element => element.textContent === text)!;
+const button = (text: string) => [...container.querySelectorAll<HTMLButtonElement>("button")].find(element => element.textContent === text || element.getAttribute('aria-label') === text)!;
 const cards = () => [...container.querySelectorAll<HTMLButtonElement>(".recording-library-card")];
 const select = async (id: string, modifiers: MouseEventInit = { ctrlKey: true }) => act(async () => container.querySelector<HTMLButtonElement>(`[data-recording-id="${id}"]`)!.dispatchEvent(new MouseEvent("click", { bubbles: true, ...modifiers })));
 const selectAll = async () => act(async () => container.querySelector('.recording-library')!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'a', ctrlKey: true })));
@@ -154,7 +154,7 @@ describe("recording library", () => {
     await act(async () => container.querySelector<HTMLButtonElement>('.recording-broadcast-heading')!.click());
     expect(cards()).toHaveLength(1);
   });
-  it("allows all broadcasts and the selected detail to close, keeping a reserved empty slot", async () => {
+  it("allows all broadcasts and the selected detail to close, reclaiming the empty slot", async () => {
     const records = [merged("a"), merged("b")];
     function Controlled() {
       const [selectedId, onSelect] = useState<string | null>(null);
@@ -163,7 +163,7 @@ describe("recording library", () => {
     seedExpandedFiles(records);
     await act(async () => root.render(<Controlled />));
     expect(container.querySelector('.recording-library-detail')).toBeNull();
-    expect(container.querySelector('.recording-library-detail-placeholder')).not.toBeNull();
+    expect(container.querySelector('.recording-hint')).toBeNull();
     await select("a", {});
     expect(container.querySelector('.recording-library-detail')).toHaveTextContent("방송 a");
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="녹화 상세 닫기"]')!.click());
@@ -178,13 +178,14 @@ describe("recording library", () => {
     await act(async () => container.querySelector<HTMLButtonElement>('.recording-broadcast-heading')!.click());
     expect(cards().map(card => card.dataset.recordingId)).toEqual(["a"]);
   });
-  it("keeps a plain-clicked card in selection and reveals checkboxes only from the second card", async () => {
+  it("keeps a plain-clicked card in selection and hides checks until multi-selection", async () => {
     await render([merged("a"), merged("b"), merged("c"), merged("d")]);
     expect(button("선택")).toBeUndefined();
     await select("a", {});
     expect(callbacks.onSelect).toHaveBeenCalledExactlyOnceWith("a");
     expect(container.querySelector('.recording-library-selection')).toBeNull();
-    expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(container.querySelector('input[type=checkbox]')).toBeNull();
+    expect(container.querySelectorAll('.recording-library-card[aria-pressed=true]')).toHaveLength(1);
     expect(cards()[0]).toHaveAttribute("aria-pressed", "true");
     expect(button("녹화 삭제")).toBeEnabled();
     await select("c", { shiftKey: true });
@@ -207,7 +208,8 @@ describe("recording library", () => {
     expect(cards().filter(card => card.getAttribute("aria-pressed") === "true").map(card => card.dataset.recordingId)).toEqual(["a", "b"]);
     await act(async () => cards()[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })));
     expect(cards()[0]).toHaveAttribute("aria-pressed", "true");
-    expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(container.querySelector('input[type=checkbox]')).toBeNull();
+    expect(container.querySelectorAll('.recording-library-card[aria-pressed=true]')).toHaveLength(1);
     await act(async () => cards()[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true, shiftKey: true, bubbles: true })));
     expect(cards().every(card => card.getAttribute("aria-pressed") === "false")).toBe(true);
   });
@@ -216,7 +218,8 @@ describe("recording library", () => {
     await select("a", { detail: 1 }); await select("a", { detail: 2 });
     await act(async () => cards()[0]!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 })));
     expect(cards()[0]).toHaveAttribute("aria-pressed", "true");
-    expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(container.querySelector('input[type=checkbox]')).toBeNull();
+    expect(container.querySelectorAll('.recording-library-card[aria-pressed=true]')).toHaveLength(1);
     await act(async () => cards()[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true })));
     expect(container.querySelector("dialog")).toHaveAttribute("open");
     expect(container.querySelector("dialog ul")).toHaveTextContent("방송 a");
@@ -299,12 +302,52 @@ describe("recording library", () => {
     expect(bottom?.querySelector('.official-browser-saved-chat-warning')).not.toBeNull();
     expect(container).not.toHaveTextContent('종료 정보');
   });
+  it("previews on hover without pinning and only shows ticks during multiselect", async () => {
+    vi.useFakeTimers();
+    try {
+      const records = ["a", "b", "c"].map(id => ({ ...merged(id), channelId: "same", broadcastKey: "id:42" }));
+      await render(records);
+      const heading = container.querySelector<HTMLButtonElement>(".recording-broadcast-heading")!;
+      const pinned = localStorage.getItem(expansionStorageKey);
+      const checks = () => container.querySelectorAll("input[type=checkbox]");
+      heading.focus();
+      expect(checks()).toHaveLength(0);
+      await act(async () => {
+        heading.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(cards()).toHaveLength(3);
+      expect(checks()).toHaveLength(0);
+      expect(localStorage.getItem(expansionStorageKey)).toBe(pinned);
+      await select("a");
+      expect(checks()).toHaveLength(0);
+      await select("b");
+      expect(checks()).toHaveLength(4);
+      const review = container.querySelector<HTMLButtonElement>('[aria-label="선택한 파일 확인"]')!;
+      expect(review).toHaveAttribute('aria-expanded', 'false');
+      await act(async () => review.click());
+      expect(review).toHaveAttribute('aria-expanded', 'true');
+      await act(async () => review.click());
+      const tick = container.querySelector<HTMLInputElement>(".library-tick input")!;
+      expect(tick.indeterminate).toBe(true);
+      await act(async () => tick.click());
+      expect(tick).toBeChecked();
+      await act(async () => {
+        cards()[0]!.dispatchEvent(new MouseEvent("pointerout", { bubbles: true }));
+        await vi.advanceTimersByTimeAsync(260);
+      });
+      expect(cards()).toHaveLength(0);
+      expect(container.querySelectorAll('.vault-review li')).toHaveLength(3);
+      expect(localStorage.getItem(expansionStorageKey)).toBe(pinned);
+    } finally { vi.useRealTimers(); }
+  });
   it("groups a broadcast across a restart without combining files or changing replay IDs", async () => {
     const old = { ...merged("old"), channelId: "channel", broadcastKey: "id:42", startedAt: 1 };
     const latest = { ...merged("latest"), channelId: "channel", broadcastKey: "id:42", startedAt: 2, title: "변경된 제목" };
     await render([latest, old], "old");
     expect(container.querySelectorAll(".recording-broadcast-group")).toHaveLength(1);
-    expect(container.querySelector(".recording-broadcast-heading")).toHaveTextContent("변경된 제목파일 2개");
+    expect(container.querySelector(".recording-broadcast-heading strong")).toHaveTextContent("변경된 제목");
+    expect(container.querySelector(".recording-broadcast-heading .vault-files")).toHaveTextContent("파일 2개");
     expect(cards().map(card => card.querySelector("strong")!.textContent)).toEqual(["파일 1", "파일 2"]);
     await act(async () => cards()[1]!.click()); expect(callbacks.onSelect).toHaveBeenCalledWith("latest");
     await act(async () => button("재생").click()); expect(callbacks.onReplay).toHaveBeenCalledWith("latest");
@@ -327,7 +370,8 @@ describe("recording library", () => {
     expect(container.querySelector(".recording-library-browse .recording-broadcast-group")).toBeNull();
     await act(async () => container.querySelector<HTMLButtonElement>('.recording-broadcast-heading')!.click());
     await selectAll();
-    expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
+    expect(container.querySelector('input[type=checkbox]')).toBeNull();
+    expect(container.querySelectorAll('.recording-library-card[aria-pressed=true]')).toHaveLength(1);
     expect(container.querySelector('[data-recording-id="old"]')).toHaveAttribute('aria-pressed', 'true');
     await act(async () => deleteSelection().click());
     callbacks.onDelete.mockResolvedValueOnce({ deletedIds: ["old"], failures: [] });
@@ -426,9 +470,10 @@ describe("recording library", () => {
   it("selects multiple saved recordings, confirms exact IDs, and never deletes on cancel", async () => {
     await render([item("live", { status: "recording" }), merged("a"), merged("b")]);
     await select("a");
-    expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
+    expect(container.querySelector('input[type=checkbox]')).toBeNull();
+    expect(container.querySelectorAll('.recording-library-card[aria-pressed=true]')).toHaveLength(1);
     await select("b");
-    expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
+    expect(container.querySelectorAll('input.recording-library-check:checked')).toHaveLength(2);
     expect(container).toHaveTextContent("2개 선택");
     await act(async () => deleteSelection().click());
     expect(container.querySelector("dialog")).toHaveAttribute("open");
@@ -444,14 +489,14 @@ describe("recording library", () => {
     expect(container).toHaveTextContent("2개 녹화를 삭제했습니다.");
   });
 
-  it("select-all includes only loaded expanded files, not active, merging or later pages", async () => {
+  it("select-all includes available expanded files and excludes active or merging files", async () => {
     const records = Array.from({ length: 30 }, (_, index) => merged(`a${index}`));
     await render([item("live", { status: "recording" }), item("busy", { merge: { status: "merging", segmentCount: 2, updatedAt: 1 } }), ...records]);
     await select("a0");
     await select("a1");
     expect(container.querySelector<HTMLInputElement>('input[aria-label="방송 busy 선택"]')).toBeDisabled();
     await selectAll();
-    expect(container).toHaveTextContent("23개 선택");
+    expect(container).toHaveTextContent("30개 선택");
     await search("방송 a2");
     expect(container.querySelector('.recording-library-selection')).toBeNull();
     await selectAll();
@@ -468,7 +513,8 @@ describe("recording library", () => {
     expect(container).toHaveTextContent("1개 녹화를 삭제했습니다.");
     expect(container.querySelector('[role="alert"]')).toHaveTextContent("방송 b — 파일 사용 중");
     expect(container).toHaveTextContent("1개 선택");
-    expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(container.querySelector('input[type=checkbox]')).toBeNull();
+    expect(container.querySelectorAll('.recording-library-card[aria-pressed=true]')).toHaveLength(1);
     expect(cards()[0]).toHaveAttribute("aria-pressed", "true");
     expect(button("녹화 삭제")).toBeEnabled();
   });
@@ -534,18 +580,30 @@ describe("recording library", () => {
     expect(cards()).toHaveLength(1); expect(container).toHaveTextContent("조건에 맞는 녹화가 없습니다");
   });
 
-  it("renders 24 metadata cards at a time without opening media and retains more across polling", async () => {
+  it("reveals four complete rows of three and retains them across polling", async () => {
     const recordings = Array.from({ length: 55 }, (_, index) => merged(String(index)));
-    await render(recordings);
-    expect(cards()).toHaveLength(24);
-    await act(async () => button("더 보기 · 31개").click());
-    expect(cards()).toHaveLength(48);
-    await render(recordings.map(recording => ({ ...recording, updatedAt: recording.updatedAt + 1 })));
-    expect(cards()).toHaveLength(48);
-    await search("방송 54"); expect(cards()).toHaveLength(1);
-    await search(""); expect(cards()).toHaveLength(24);
-    expect(callbacks.onOpenSegment).not.toHaveBeenCalled();
-    expect(callbacks.onOpenMerged).not.toHaveBeenCalled();
+    const style = window.getComputedStyle.bind(window);
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(126);
+    const computed = vi.spyOn(window, "getComputedStyle").mockImplementation(node => {
+      const css = style(node);
+      if (node.classList.contains("recording-library-grid")) { css.gridTemplateColumns = "258px 258px 258px"; css.rowGap = "12px"; }
+      return css;
+    });
+    try {
+      await render(recordings);
+      const first = cards().length;
+      expect(first % 3).toBe(0);
+      expect(first).toBeLessThan(55);
+      await act(async () => button(`더 보기 · ${Math.min(12, 55 - first)}개`).click());
+      expect(cards()).toHaveLength(first + 12);
+      await render(recordings.map(recording => ({ ...recording, updatedAt: recording.updatedAt + 1 })));
+      expect(cards()).toHaveLength(first + 12);
+      await search("방송 54"); expect(cards()).toHaveLength(1);
+      await search(""); expect(cards()).toHaveLength(first);
+      expect(callbacks.onOpenSegment).not.toHaveBeenCalled();
+      expect(callbacks.onOpenMerged).not.toHaveBeenCalled();
+    } finally { computed.mockRestore(); height.mockRestore(); width.mockRestore(); }
   });
 
   it("preserves selection across snapshot replacement and routes file actions only to it", async () => {

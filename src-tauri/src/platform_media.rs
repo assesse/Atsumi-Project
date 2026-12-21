@@ -774,11 +774,20 @@ impl PlatformMediaService {
             .jobs
             .get(library_id)
             .filter(|j| j.state == "completed")
+            .cloned()
             .ok_or("영상을 찾을 수 없습니다.")?;
+        drop(state);
         let path = storage::job_dir(&job.download_root, &job.reference.provider, &job.job_id)?
             .join("thumbnail.jpg");
-        if !path.exists() {
-            return Ok(None);
+        if !path.try_exists().map_err(|_| "미리보기를 확인하지 못했습니다.")? {
+            // Earlier recordings and YouTube publications may have no sidecar.
+            // Decode only an owned, completed file. Never change its directory.
+            let item = job.library.as_ref().ok_or("녹화 검증 정보가 없습니다.")?;
+            let media = storage::owned_file(&job, item)?;
+            let frame = crate::streaming::browser_merge::preview_frame(
+                &self.cloud_media_tools(), &media, &AtomicBool::new(false),
+            );
+            return Ok(frame.map(|bytes| format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes))));
         }
         let meta = storage::regular(&path)?;
         if meta.len() > 96 * 1024 {
@@ -1434,10 +1443,13 @@ mod completion_fence_tests {
     }
     impl Fixture {
         fn new() -> Self {
+            Self::with_decoder(None)
+        }
+        fn with_decoder(decoder: Option<std::path::PathBuf>) -> Self {
             let root = tempfile::tempdir().unwrap();
             let never = root.path().join("never-executed.exe");
             let service = PlatformMediaService::new(root.path().join("data"), PlatformMediaTools {
-                yt_dlp: never.clone(), deno: never.clone(), ffmpeg: never.clone(), ffprobe: never,
+                yt_dlp: never.clone(), deno: never.clone(), ffmpeg: decoder.unwrap_or_else(|| never.clone()), ffprobe: never,
             }, None).unwrap();
             let job = MediaJob {
                 broadcast_id: Some("123".into()), job_id: uuid::Uuid::new_v4().to_string(),
@@ -1482,6 +1494,38 @@ mod completion_fence_tests {
             title: job.title.clone(), channel_name: job.channel_name.clone(), bytes: 2048,
             duration: 3.0, sha256: "a".repeat(64), completed_at: 2, modified_millis: 3,
         }
+    }
+
+    #[test]
+    #[ignore = "requires managed media tools"]
+    fn library_preview_is_jpeg_for_owned_recording_without_sidecar() {
+        let ffmpeg = std::path::PathBuf::from(std::env::var_os("ATSUMI_MERGE_TEST_TOOLS_DIR").unwrap())
+            .join("ffmpeg.exe");
+        let fixture = Fixture::with_decoder(Some(ffmpeg.clone()));
+        let id = &fixture.job.job_id;
+        let dir = storage::job_dir(&fixture.job.download_root, "soop", id).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("media.mp4");
+        assert!(std::process::Command::new(ffmpeg)
+            .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=blue:size=320x180",
+                "-frames:v", "1", "-c:v", "mpeg4"]).arg(&path).status().unwrap().success());
+        let before = fs::read(&path).unwrap();
+        assert!(fixture.service.thumbnail(id).is_err());
+        {
+            let mut state = fixture.service.inner.state.lock().unwrap();
+            let job = state.jobs.get_mut(id).unwrap();
+            let mut saved = item(job, job.revision);
+            saved.bytes = before.len() as u64;
+            saved.modified_millis = 0;
+            job.library = Some(saved);
+            job.state = "completed".into();
+        }
+        let jpeg = fixture.service.thumbnail(id).unwrap().unwrap();
+        assert!(jpeg.starts_with("data:image/jpeg;base64,/9j/"));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::write(&path, b"changed").unwrap();
+        assert!(fixture.service.thumbnail(id).is_err());
     }
 
     #[test]

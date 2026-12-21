@@ -1,3 +1,4 @@
+import { watchSiteFavorites } from "../../app/mobilePlatformFavorites";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createSoopApi, type SoopApi, type SoopChannel } from "../../api/soop";
 import { normalizeSoopChannel } from "./soopLinks";
@@ -84,6 +85,7 @@ export function SoopWorkspace({ active, runtime, privacyMode, view: requestedVie
   const [rows, setRows] = useState<Row[]>([{ key: 0, input: "" }]);
   const [rowStates, setRowStates] = useState<Record<number, RowState>>({});
   const [favorites, setFavorites] = useState<SoopFavorite[]>(readSoopFavorites);
+  useEffect(() => watchSiteFavorites("soop", () => setFavorites(readSoopFavorites())), []);
   const [favoriteOrder, setFavoriteOrder] = useState(() => favorites.map(channel => channel.channelId));
   const [profiles, setProfiles] = useState<Record<string, SoopChannel>>({});
   const [pendingFavorites, setPendingFavorites] = useState<string[]>([]);

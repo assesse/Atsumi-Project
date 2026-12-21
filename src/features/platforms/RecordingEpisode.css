@@ -1,0 +1,19 @@
+/* A sibling of the channel picker, so activating the episode never selects a broadcast. */
+:is(.soop-favorite,.youtube-channel-card,.live-channel-row):has(>.live-episode) {
+  anchor-scope:--episode-status;
+}
+:is(.soop-favorite,.youtube-channel-card,.live-channel-row):has(>.live-episode) :is(.live-channel-identity,.soop-favorite-copy,.youtube-channel-copy)>small:last-child {
+  anchor-name:--episode-status;width:fit-content;flex-shrink:0;
+}
+:is(.soop-favorite,.youtube-channel-card,.live-channel-row)>button.live-episode {
+  position:absolute;z-index:2;left:132px;bottom:6px;min-width:0;width:max-content;height:21px;min-height:0;
+  padding:0 6px;font-size:11px;line-height:19px;border:1px solid var(--line-strong);border-radius:6px;
+  background:var(--surface);color:var(--text);cursor:pointer;white-space:nowrap
+}
+:is(.soop-favorite,.youtube-channel-card,.live-channel-row)>button.live-episode:hover {background:var(--surface-hover);color:var(--primary)}
+@supports (anchor-scope: --episode-status) {
+  :is(.soop-favorite,.youtube-channel-card,.live-channel-row)>button.live-episode {
+    position-anchor:--episode-status;left:calc(anchor(right) + 5px);bottom:auto;top:anchor(center);transform:translateY(-50%)
+  }
+}
+.auto-record-status button.auto-resume{margin-inline-start:6px;min-height:0;padding:1px 6px;font-size:12px}

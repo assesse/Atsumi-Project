@@ -1,3 +1,4 @@
+import { watchSiteFavorites } from "../../app/mobilePlatformFavorites";
 import { ListPager, LoadMoreButton } from "../../components/ListNavigation";
 import { FavoritesHeading, FavoriteKinds } from "../../components/FavoritesHeader";
 import { NoSearchMatches, WorkspaceSearchField, WorkspaceSearchAction } from "../../components/WorkspaceSearch";
@@ -97,6 +98,7 @@ export function PixivWorkspace({ active, runtime, privacyMode, view: outerView, 
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [appendBusy, setAppendBusy] = useState(false), [appendError, setAppendError] = useState("");
   const [bookmarks, setBookmarks] = useState(loadBookmarks), [category, setCategory] = useState<"albums" | "pages">("albums");
+  useEffect(() => watchSiteFavorites("pixiv", () => setBookmarks(loadBookmarks())), []);
   const [downloads, setDownloads] = useState<PixivDownload[]>([]), [progress, setProgress] = useState<PixivProgress[]>([]);
   const [removeEntries, setRemoveEntries] = useState<Entry[]>([]), [libraryBusy, setLibraryBusy] = useState(false);
   const [removed, setRemoved] = useState<{ id: string; token: string }[]>([]);

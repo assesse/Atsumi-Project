@@ -311,6 +311,24 @@ impl SoopAutoRecorder {
         }
         Ok(())
     }
+    pub(crate) fn mobile_scheduled(&self) -> Vec<serde_json::Value> {
+        let core=self.core.lock().unwrap_or_else(|p|p.into_inner());
+        core.running.iter().map(|(id,run)|{
+            let channel=id.as_str();
+            let title=core.config.channels.iter().find(|c|c.channel_id==channel).map(|c|c.name.as_str()).unwrap_or(channel);
+            serde_json::json!({"key":"scheduled","channel":channel,"title":title,"ready":false,
+                "job":run.capture.job_id,"state":run.state,"stopping":run.stopping||matches!(run.state.as_str(),"finalizing"|"verifying")})
+        }).collect()
+    }
+    pub(crate) fn mobile_stop(&self, app:&tauri::AppHandle, channel:&str, job:&str) -> Result<(),String> {
+        let capture={
+            let core=self.core.lock().map_err(|_| "녹화 상태를 확인하지 못했습니다.")?;
+            core.running.iter().find(|(id,run)|id.as_str()==channel&&run.capture.job_id==job&&!run.stopping)
+                .map(|(_,run)|run.capture.clone()).ok_or("녹화 작업이 변경되었습니다.")?
+        };
+        app.state::<super::original::SoopOriginalHost>().stop_scheduled(app,&capture)
+    }
+
     pub fn active_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self
             .core
@@ -391,6 +409,31 @@ impl SoopAutoRecorder {
             error: core.fault.clone(),
             ready: core.loaded,
         }
+    }
+    /// Explicitly release this broadcast's duplicate guard without changing the reservation.
+    pub(crate) fn resume_current(&self, id: &str) -> Result<(), String> {
+        let mut core = self.core.lock().map_err(|_| fault())?;
+        let stale = "건너뛴 방송이 변경되었습니다. 목록을 새로고침해 주세요.";
+        if !core.loaded || core.fault.is_some() || self.stopped.load(Ordering::Acquire) {
+            return Err("녹화 예약을 변경할 수 없습니다.".into());
+        }
+        let mut next = core.config.clone();
+        let row = next.channels.iter_mut().find(|c| c.channel_id == id && c.enabled && c.last_failure.is_none()).ok_or(stale)?;
+        let current = core.observations.get(id).filter(|o| o.error.is_none() && o.live == "live")
+            .and_then(|o| o.broadcast.as_deref()).ok_or(stale)?;
+        if core.running.contains_key(id) || core.admissions.contains(id)
+            || row.last_broadcast.as_deref() != Some(current) { return Err(stale.into()); }
+        row.last_broadcast = None;
+        row.last_run = None;
+        row.generation = row.generation.checked_add(1).ok_or(stale)?;
+        next.revision = next.revision.checked_add(1).ok_or(stale)?;
+        validate(&next)?;
+        save_config(&self.directory, &next)?;
+        core.config = next;
+        core.observations.remove(id);
+        drop(core);
+        self.wake.notify_all();
+        Ok(())
     }
     pub fn set(
         &self,
@@ -1081,6 +1124,23 @@ mod tests {
         assert_eq!(host.stopped.load(Ordering::Acquire), 0);
         s.cycle(&host, 150_002);
         assert_eq!(host.stopped.load(Ordering::Acquire), 1);
+    }
+    #[test]
+    fn resume_only_when_skipped_and_only_once() {
+        let root = tempfile::tempdir().unwrap();
+        let s = scheduler(root.path());
+        let host = FakeHost::new();
+        enable(&s);
+        assert!(s.resume_current("fixture").is_err());
+        host.manual.store(true, Ordering::Release);
+        s.cycle(&host, 1);
+        host.manual.store(false, Ordering::Release);
+        s.resume_current("fixture").unwrap();
+        assert!(s.resume_current("fixture").is_err());
+        s.cycle(&host, 2);
+        assert_eq!(host.starts.lock().unwrap().len(), 1);
+        assert!(s.snapshot().channels[0].enabled);
+        assert!(s.resume_current("fixture").is_err());
     }
     #[test]
     fn manual_capture_is_never_stopped_or_restarted_implicitly() {

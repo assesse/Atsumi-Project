@@ -5,7 +5,7 @@ import "./personalLibrary.css";
 
 type LibraryState = {
   api: LibraryApi; summary: Summary | null; index: ReadonlyMap<string, Summary["keys"][number]>;
-  pending: boolean; error: string | null; reload(): Promise<void>;
+  pending: boolean; error: string | null; reload(silent?: boolean): Promise<void>;
   mutate(request: Request): Promise<Response | null>;
   save(gallery: Gallery, page: number, enabled: boolean): Promise<boolean>;
 };
@@ -18,11 +18,17 @@ export function PersonalLibraryProvider({ children, api = libraryApi, notify }: 
   const [pending, setPending] = useState(false);
   const busy = useRef(false), mounted = useRef(false);
   const accept = useCallback((response: Response) => {
-    if (mounted.current) setSummary((current) => current && current.revision > response.summary.revision ? current : response.summary);
+    if (mounted.current) setSummary((current) => current && current.revision >= response.summary.revision ? current : response.summary);
   }, []);
-  const reload = useCallback(async () => {
-    try { const response = await api({ action: "summary" }); accept(response); if (mounted.current) setError(null); }
-    catch { if (mounted.current) setError("내 즐겨찾기를 불러오지 못했습니다. 기존 기록은 유지됩니다."); }
+  const reload = useCallback(async (silent = false) => {
+    if (silent && busy.current) return;
+    try {
+      const response = await api({ action: "summary" });
+      accept(response);
+      if (!silent && mounted.current) setError(null);
+    } catch {
+      if (!silent && mounted.current) setError("내 즐겨찾기를 불러오지 못했습니다. 기존 기록은 유지됩니다.");
+    }
   }, [api, accept]);
   useEffect(() => { mounted.current = true; void reload(); return () => { mounted.current = false; }; }, [reload]);
   const mutate = useCallback(async (request: Request) => {

@@ -1,3 +1,6 @@
+import gridStyles from './RecordingRows.css?raw';
+import rowStyles from '../platforms/LibraryRow.css?raw';
+import controlsStyles from '../platforms/MediaLibraryControls.css?raw';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
@@ -105,7 +108,7 @@ it.skipIf(!browser).each([
   })()`;
   try {
     const input = path.join(directory, 'fixture.html');
-    fs.writeFileSync(input, `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';img-src data:;style-src 'unsafe-inline';script-src 'unsafe-inline'"><style>${baseCss}\n${inkCss}\n${css}\nbody{margin:0;height:100vh;overflow:hidden}#fixture{position:absolute;left:16px;height:600px;box-sizing:border-box}</style><main id="fixture"></main><pre id="metrics"></pre><script>${script}</script>`);
+    fs.writeFileSync(input, `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';img-src data:;style-src 'unsafe-inline';script-src 'unsafe-inline'"><style>${baseCss}\n${inkCss}\n${css}\n${gridStyles}\n${rowStyles}\n${controlsStyles}\nbody{margin:0;height:100vh;overflow:hidden}#fixture{position:absolute;left:16px;height:600px;box-sizing:border-box}</style><main id="fixture"></main><pre id="metrics"></pre><script>${script}</script>`);
     const output = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => execFile(browser!, [
       '--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync',
       '--host-resolver-rules=MAP * ~NOTFOUND', `--user-data-dir=${path.join(directory, 'profile')}`, `--window-size=${width},${height}`,
@@ -116,6 +119,8 @@ it.skipIf(!browser).each([
     const results = JSON.parse(json!) as Scene[];
     expect(results).toHaveLength(4);
     for (const scene of results) {
+      if (scene.name.startsWith('wide') && scene.before.length > 1 && width > 700)
+        expect(scene.before[1]!.x).toBeGreaterThan(scene.before[0]!.x);
       expect(scene.after, scene.name).toEqual(scene.before);
       expect(scene.position).toBe('fixed');
       expect(scene.panel.x, scene.name).toBeGreaterThanOrEqual(12);

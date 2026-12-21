@@ -1,0 +1,44 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'local.atsumi.library'
+    compileSdk 35
+    buildTypes {
+        release {
+            debuggable false
+            // Keep the enrolled installations' signer when building on the original host.
+            if (project.hasProperty('useEnrolledSigner')) signingConfig signingConfigs.debug
+        }
+    }
+    defaultConfig {
+        applicationId 'local.atsumi.library'
+        minSdk 26
+        targetSdk 34
+        versionCode 16
+        versionName '0.4.11'
+        testInstrumentationRunner 'local.atsumi.library.LinkCheck'
+    }
+}
+// Reuse desktop languagePresentation assets without maintaining duplicate flags.
+def flags = tasks.register('prepareMobileFlags', Copy) {
+    from(rootProject.file('../../src/assets/flags')) {
+        include 'cn.svg', 'bundled/kr.png', 'bundled/jp.png', 'bundled/us.png'
+    }
+    into(layout.buildDirectory.dir('generated/assets/languages/flags'))
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/assets/languages').get().asFile)
+tasks.named('preBuild').configure { dependsOn flags }
+// Package the same read-only X post extractor as the desktop.
+def captureAssets = tasks.register('prepareMobileCaptureAssets', Copy) {
+    from(rootProject.file('../../src-tauri/src/x_archive_capture.js'))
+    rename { 'x_capture.js' }
+    into(layout.buildDirectory.dir('generated/assets/capture'))
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/assets/capture').get().asFile)
+tasks.named('preBuild').configure { dependsOn captureAssets }
+dependencies {
+    implementation 'androidx.core:core:1.8.0'
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    implementation 'androidx.media3:media3-exoplayer:1.6.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.6.1'
+    implementation 'androidx.media3:media3-ui:1.6.1'
+}

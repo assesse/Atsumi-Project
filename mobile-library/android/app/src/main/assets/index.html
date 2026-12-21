@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="stylesheet" href="/style.css">
+<title>Atsumi</title>
+<body>
+<header>
+  <button id="banner" aria-label="플랫폼 전환" aria-controls="switcher" aria-expanded="false">
+    <img id="mark" alt=""><strong id="platform"></strong><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+  </button>
+  <nav id="tabs" aria-label="플랫폼 메뉴"></nav>
+  <div class="headerActions">
+    <button type="button" id="searchToggle" aria-label="검색" aria-expanded="false" aria-controls="searchbox"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Zm-2 5.5 5 5"/></svg></button>
+    <button type="button" id="tune" aria-label="검색 조건" aria-expanded="false" aria-controls="tools" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4m5 0h9M3 17h9m5 0h4M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z"/></svg></button>
+    <button type="button" id="choose" aria-label="여러 개 선택" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19.5 11.5v6a3 3 0 0 1-3 3h-10a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3h9M8 11l3.5 3.5L21 5"/></svg></button>
+    <button id="settings" type="button" aria-label="설정" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9.5 3 .5-1h4l.7 2.4 2 .9 2.2-1.1 2.7 3-1.2 2 .7 2.1 1.4.7-.4 3.5-2.2.5-1.3 1.9.5 2.1-3.3 1.8-1.7-1.5H10l-1.7 1.5L5 20l.5-2.1L4.2 16 2 15.5l-.4-3.5 1.5-.7.7-2.1-1.2-2 2.7-3 2.2 1.1 2-.9z"/><circle cx="12" cy="12" r="3.5"/></svg></button>
+  </div>
+  <div id="switcher" hidden></div>
+  <div id="tools" hidden></div>
+</header>
+<main>
+  <div class="heading" hidden><button type="button" id="parent" aria-label="상위 폴더" ><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14.5 5-7 7 7 7"/></svg></button><h1 id="title"></h1></div>
+  <nav id="shotSort" aria-label="스크린샷 정렬" hidden></nav>
+  <form id="searchbox" role="search" hidden>
+    <button type="submit" aria-label="검색 실행"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Zm-2 5.5 5 5"/></svg></button>
+    <input type="search" id="query" autocomplete="off" enterkeyhint="search" placeholder="작품 검색" aria-label="검색어">
+    <button type="button" id="endSearch" aria-label="검색 초기화 및 닫기" ><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
+  </form>
+  <div id="activity" role="status"></div>
+  <div id="grid"></div>
+  <p id="status" role="status"></p>
+  <div id="loadEdge"><span id="loadSpinner" role="status" aria-label="다음 항목 불러오는 중" hidden></span></div>
+  <button id="more" hidden>더 보기</button>
+</main>
+<aside id="selection" hidden aria-label="목록 선택">
+  <button type="button" id="endSelection" aria-label="선택 취소" ><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
+  <strong id="selectionCount"></strong>
+  <button id="selectAll">전체 선택</button><button id="selectionActions">작업</button>
+</aside>
+<section id="reader" role="dialog" aria-modal="true" aria-label="이미지 열람" hidden>
+  <div id="canvas"><img id="page" alt=""><button id="imageRetry" hidden>이미지 다시 열기</button></div>
+  <div class="readerHead">
+    <button type="button" id="close" aria-label="돌아가기" ><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14.5 5-7 7 7 7"/></svg></button><strong id="albumName"></strong>
+    <button type="button" id="saveShot" aria-label="휴대폰에 다운로드" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></button>
+    <button type="button" id="readerMenu" aria-label="페이지 작업" aria-expanded="false"><svg aria-hidden="true" viewBox="0 0 24 24" class="ellipsis"><path d="M4.5 12h.2m7.2 0h.2m7.2 0h.2"/></svg></button>
+  </div>
+  <footer><button type="button" id="prev" aria-label="이전 페이지" ><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14.5 5-7 7 7 7"/></svg></button><button type="button" id="count" aria-label="페이지 이동"></button><button type="button" id="next" aria-label="다음 페이지" ><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9.5 5 7 7-7 7"/></svg></button></footer>
+  <div id="readerTools" hidden></div>
+  <div id="readingProgress" aria-hidden="true"><span></span></div>
+</section>
+<script src="/icons.js"></script><script src="/interactions.js"></script><script src="/gallery.js"></script><script src="/detail.js"></script><script src="/settings.js"></script><script src="/reader.js"></script><script src="/video.js"></script><script src="/app.js"></script>
+</body></html>

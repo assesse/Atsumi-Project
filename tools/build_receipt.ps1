@@ -10,6 +10,29 @@ function Get-AtsumiBuildSourceManifest([string]$Root) {
   if (@(Get-ChildItem -LiteralPath $rootPath -Force -File | Where-Object { $_.Name -match '^\.env(?:\.|$)' }).Count) { throw 'Implicit environment files are not accepted for a provenance release build.' }
   $trees = @('src','public','shared','tools','src-tauri/src','src-tauri/vendor','src-tauri/icons','src-tauri/capabilities','.github/workflows','docs/releases')
   $single = @('package.json','pnpm-lock.yaml','pnpm-workspace.yaml','.npmrc','index.html','vite.config.ts','tsconfig.json','tsconfig.app.json','tsconfig.node.json','src-tauri/Cargo.toml','src-tauri/Cargo.lock','src-tauri/build.rs','src-tauri/tauri.conf.json','THIRD_PARTY_NOTICES.md')
+  if (Test-Path -LiteralPath (Join-Path $rootPath 'tools/prepare_mobile_tools.ps1')) {
+    # The service contains no live state. Read the exact reviewed source files only.
+    $single += @(
+      'mobile-library/pc/android-updates.mjs',
+      'mobile-library/pc/candidates.mjs',
+      'mobile-library/pc/download-inbox.mjs',
+      'mobile-library/pc/hitomi-worker.mjs',
+      'mobile-library/pc/lan.mjs',
+      'mobile-library/pc/library.mjs',
+      'mobile-library/pc/manage.mjs',
+      'mobile-library/pc/mobile.mjs',
+      'mobile-library/pc/package-lock.json',
+      'mobile-library/pc/package.json',
+      'mobile-library/pc/pairing.mjs',
+      'mobile-library/pc/pc-manager.mjs',
+      'mobile-library/pc/server.mjs',
+      'mobile-library/pc/shot-groups.d.mts',
+      'mobile-library/pc/shot-groups.mjs',
+      'mobile-library/pc/start.ps1',
+      'mobile-library/pc/video-library.mjs',
+      'mobile-library/pc/wake-desktop.ps1'
+    )
+  }
   $optionalTrees = @('.cargo','src-tauri/.cargo')
   $optionalFiles = @('browser.html','rust-toolchain','rust-toolchain.toml','src-tauri/rust-toolchain','src-tauri/rust-toolchain.toml','src-tauri/tauri.windows.conf.json','src-tauri/tauri.windows.conf.json5')
   foreach ($config in Get-ChildItem -LiteralPath $rootPath -File -Force) {
@@ -107,6 +130,8 @@ function Get-AtsumiBuildResources([string]$Root) {
   $approved = @{}
   $approved[(Get-AtsumiPackageDirectoryPath $media.package)] = $media.manifest
   $approved[(Get-AtsumiPackageDirectoryPath $platform.package)] = $platform.manifest
+  $mobile = & (Join-Path $Root 'tools/prepare_mobile_tools.ps1') -VerifyOnly -ReturnManifest
+  $approved[(Get-AtsumiPackageDirectoryPath $mobile.package)] = $mobile.manifest
   $browserScript = Join-Path $Root 'tools/prepare_browser_tools.ps1'
   if (Test-Path -LiteralPath $browserScript -PathType Leaf) {
     $browser = & $browserScript -VerifyOnly -ReturnManifest

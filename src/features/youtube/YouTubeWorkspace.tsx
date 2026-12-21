@@ -1,3 +1,4 @@
+import { watchSiteFavorites } from "../../app/mobilePlatformFavorites";
 import { LoadMoreButton } from "../../components/ListNavigation";
 import { NoSearchMatches, WorkspaceSearchField, WorkspaceSearchAction } from "../../components/WorkspaceSearch";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
@@ -46,6 +47,7 @@ export function YouTubeWorkspace({ active, runtime, privacyMode, view, onViewCha
   const [input, setInput] = useState(''), [filter, setFilter] = useState<YouTubeSearchRequest['filter']>('all'), [sort, setSort] = useState<YouTubeSearchRequest['sort']>('relevance');
   const [tabs, setTabs] = useState<SearchTab[]>([]), [tabId, setTabId] = useState(''), [history, setHistory] = useState<string[]>([]), [showHistory, setShowHistory] = useState(false);
   const [favorites, setFavorites] = useState<YouTubeFavorite[]>(() => { try { return readYouTubeFavorites(localStorage); } catch { return []; } });
+  useEffect(() => watchSiteFavorites("youtube", () => setFavorites(readYouTubeFavorites(localStorage))), []);
   const [category, setCategory] = useState<'video' | 'channel'>('video'), [selected, setSelected] = useState<string[]>([]), anchor = useRef<string | null>(null);
   const [favoriteFilters, setFavoriteFilters] = useState({ video: '', channel: '' });
   const [browseMode, setBrowseMode] = useState<'search' | 'saved'>('search');

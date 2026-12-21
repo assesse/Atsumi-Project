@@ -107,7 +107,7 @@ fn evaluate(session:&XSession,app:&AppHandle,label:&str,request:&Value,revision:
 fn prepare_detail(session:&XSession,app:&AppHandle,feed:&str,owner:&str,post:&Post,action:&str,expected:bool,revision:u64,generation:u64)->Result<(String,String,String),String> {
     current_action(session,revision,generation,owner,post)?;
     let started=Instant::now();
-    let created=session.create_reader(app,feed,revision,&AtomicBool::new(false));
+    let created=session.create_reader(app,feed,feed,revision,&AtomicBool::new(false));
     debug_shape("action","prepare-create",&json!({"kind":action,"createMs":action_elapsed_ms(started),"ready":created.is_ok()}));
     let label=created?;
     let path=format!("/{}/status/{}",post.handle,post.id);

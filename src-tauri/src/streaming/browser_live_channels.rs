@@ -70,6 +70,14 @@ impl Favorites {
             profiles: live_profiles::Profiles::new(directory),
         }
     }
+    pub(super) fn local_name(&self, channel: &str) -> Option<String> {
+        let usable = |value: &String| !value.trim().is_empty() && value.trim() != channel;
+        let saved = self.config.try_lock().ok().and_then(|current| {
+            current.as_ref().ok()?.channels.iter().find(|c| c.channel_id == channel)
+                .map(|c| c.channel_name.clone())
+        });
+        saved.filter(usable).or_else(|| self.profiles.cached_name(channel).filter(usable))
+    }
     pub fn snapshot(&self) -> Result<Vec<Favorite>, StreamError> {
         Ok(self
             .config
@@ -154,6 +162,7 @@ mod tests {
         saved.set(CHANNEL.into(), "renamed".into(), true).unwrap();
         let loaded = Favorites::load(dir.path());
         assert_eq!(loaded.snapshot().unwrap().len(), 1);
+        assert_eq!(loaded.local_name(CHANNEL).as_deref(), Some("renamed"));
         assert_eq!(loaded.snapshot().unwrap()[0].channel_name, "renamed");
         loaded.set(CHANNEL.into(), String::new(), false).unwrap();
         assert!(Favorites::load(dir.path()).snapshot().unwrap().is_empty());

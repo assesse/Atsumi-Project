@@ -42,6 +42,13 @@ fn trusted(window: &tauri::Webview) -> Result<tauri::AppHandle, String> {
     Ok(window.app_handle().clone())
 }
 #[tauri::command]
+pub async fn live_recording_episode(window: tauri::Webview, platform: String, channel: String, resume: bool, job: Option<String>) -> Result<(), String> {
+    let app = trusted(&window)?;
+    tauri::async_runtime::spawn_blocking(move || crate::mobile_control::episode(&app, platform, channel, resume, job))
+        .await.map_err(|_| "방송 녹화 요청이 중단되었습니다.".to_string())?
+}
+
+#[tauri::command]
 pub async fn soop_auto_record_snapshot(window: tauri::Webview) -> Result<crate::soop::auto_record::AutoSnapshot, String> {
     let app = trusted(&window)?;
     let state = app.try_state::<AppState>().ok_or("앱을 준비 중입니다.")?;
@@ -168,7 +175,13 @@ pub async fn platform_media_profile(window: tauri::Webview, library_id: String, 
 }
 #[tauri::command]
 pub async fn platform_media_thumbnail(window: tauri::Webview, library_id: String) -> Result<Option<String>,String> {
-    run(window, move |_, service| service.thumbnail(&library_id)).await
+    static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    trusted(&window)?;
+    let permit = DECODERS.acquire().await.map_err(|_| "미리보기를 불러올 수 없습니다.")?;
+    run(window, move |_, service| {
+        let _permit = permit;
+        service.thumbnail(&library_id)
+    }).await
 }
 #[tauri::command]
 pub async fn platform_media_replay_chat(window: tauri::Webview, library_id: String, position_ms: u64, cursor: Option<String>, limit: usize) -> Result<replay_chat::ReplayChatPage,String> {

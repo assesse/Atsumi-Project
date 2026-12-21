@@ -686,6 +686,16 @@ impl YouTubeOriginalHost {
         result.token = token.into();
         Ok(result)
     }
+    pub(crate) fn mobile_receivers(&self) -> Vec<serde_json::Value> {
+        let reg = lock(&self.registry);
+        reg.sessions.values().filter_map(|session| {
+            let (token, _) = reg.tokens.iter().find(|(_, id)| *id == &session.id)?;
+            let s = lock(&session.status);
+            Some(serde_json::json!({"key":token,"channel":session.channel,"title":session.name,"ready":s.capture_ready,
+                "state":s.state,"job":s.recording_job,"stopping":s.recording_stopping}))
+        }).collect()
+    }
+
     fn session(&self, token: &str) -> Result<Arc<Session>, String> {
         let registry = lock(&self.registry);
         registry

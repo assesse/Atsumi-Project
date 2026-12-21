@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import { mobilePlatformFavorites } from "./app/mobilePlatformFavorites";
 import { backend } from "./api/backend";
 import { installUiDiagnostics, markUi } from "./diagnostics/uiDiagnostics";
 import { restoreNativeCheckpoint } from "./api/workConsole";
@@ -14,6 +15,8 @@ import "./typography.css";
 import "./styles.css";
 import "./atsumi-ink.css";
 import "./scrollbars.css";
+
+if (backend.runtime === "tauri") window.__atsumiMobileFavorites = mobilePlatformFavorites;
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Atsumi root element is missing");

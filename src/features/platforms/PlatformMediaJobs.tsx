@@ -7,12 +7,29 @@ type Section = 'queued' | 'active' | 'settled';
 const sectionOf = (job: MediaJob): Section => job.state === 'queued' ? 'queued' : mediaJobActive(job) ? 'active' : 'settled';
 
 /** Reuse presentation only; media jobs never become Hitomi queue records. */
-export function PlatformMediaJobs({ jobs, privacyMode, stale, busy, onCancel, onRetry, onArchive }: {
+const canMergeAgain = (job: MediaJob) => job.reference.kind === 'live' && ['failed', 'interrupted', 'cancelled'].includes(job.state);
+
+export function PlatformMediaJobs({ jobs, privacyMode, stale, busy, onCancel, onRetry, onRetrySelected, onArchive }: {
   jobs: MediaJob[]; privacyMode: boolean; stale: boolean; busy: boolean;
   onCancel(job: MediaJob): void; onRetry(job: MediaJob): void;
+  onRetrySelected?(jobs: MediaJob[]): void;
   onArchive?(job: MediaJob): void;
 }) {
-  const [section, setSection] = useState<Section>('active');
+  const [section, setSection] = useState<Section>(() => {
+    if (!onRetrySelected || jobs.some(job => sectionOf(job) === 'active')) return 'active';
+    return jobs.some(job => sectionOf(job) === 'queued') ? 'queued' : 'settled';
+  });
+  const [marked, setMarked] = useState(() => new Map<string, number>());
+  const retryable = jobs.filter(canMergeAgain);
+  const selected = retryable.filter(job => marked.get(job.jobId) === job.revision);
+  useEffect(() => {
+    setMarked(before => {
+      const kept = new Map(jobs.filter(job => canMergeAgain(job) && before.get(job.jobId) === job.revision)
+        .map(job => [job.jobId, job.revision]));
+      return kept.size === before.size ? before : kept;
+    });
+  }, [jobs]);
+  useEffect(() => { setMarked(new Map()); }, [privacyMode]);
   const waiting = jobs.filter(job => sectionOf(job) === 'queued').length;
   const working = jobs.filter(job => sectionOf(job) === 'active').length;
   const partial = jobs.filter(job => job.state === 'completed' && capturePresentation(job.library)?.normal === false).length;
@@ -47,9 +64,25 @@ export function PlatformMediaJobs({ jobs, privacyMode, stale, busy, onCancel, on
     <div className="platform-media-work-tabs" role="tablist" aria-label="작업 상태">
       {([['queued', '대기 큐', waiting], ['active', '작업 중', working], ['settled', '완료', settled]] as const).map(([key, label, count]) => <button key={key} type="button" role="tab" aria-selected={section === key} onClick={() => setSection(key)}>{label} <span>{count}</span></button>)}
     </div>
+    {onRetrySelected && section === 'settled' && !!retryable.length && <div className="vault-retry">
+      <label><input type="checkbox" aria-label="병합 재시도 가능 작업 전체 선택" disabled={busy || stale}
+        checked={selected.length === retryable.length} ref={el => { if (el) el.indeterminate = selected.length > 0 && selected.length < retryable.length; }}
+        onChange={e => setMarked(e.target.checked ? new Map(retryable.map(job => [job.jobId, job.revision])) : new Map())} />
+        재시도 가능 {retryable.length}개</label>
+      <button type="button" disabled={!selected.length || busy || stale}
+        onClick={() => onRetrySelected(selected)}>선택 병합 재시도 ({selected.length})</button>
+    </div>}
     <div className="platform-media-jobs" role="tabpanel" aria-label={section === 'queued' ? '대기 큐' : section === 'active' ? '작업 중' : '완료'}>
       {jobs.filter(job => sectionOf(job) === section).map(job => <div key={job.jobId}>
-        <div><strong>{privacyMode ? '프라이버시 모드' : job.title || job.reference.externalId}</strong>
+        <div>{onRetrySelected && canMergeAgain(job) && <input type="checkbox" className="vault-retry-file"
+          disabled={busy || stale} checked={marked.get(job.jobId) === job.revision}
+          aria-label={(privacyMode ? '녹화 영상' : job.title || job.reference.externalId) + ' 병합 선택'}
+          onChange={e => {
+            const next = new Map(marked);
+            if (e.target.checked) next.set(job.jobId, job.revision); else next.delete(job.jobId);
+            setMarked(next);
+          }} />}
+          <strong>{privacyMode ? '프라이버시 모드' : job.title || job.reference.externalId}</strong>
           {job.state === 'downloading' && job.receivedBytes > 0 ? <small>{(job.receivedBytes / 1e6).toFixed(1)} MB{job.totalBytes && job.totalBytes > 0 ? ` / ${(job.totalBytes / 1e6).toFixed(1)} MB` : ''} 다운로드</small> : null}
           {job.error && !privacyMode ? <small className="platform-media-error">{job.error}</small> : null}
         </div>

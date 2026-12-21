@@ -121,6 +121,25 @@ pub struct ScreenshotItem {
     width: u32,
     height: u32,
 }
+fn metadata_for(root: &Path, id: &str) -> Option<SavedScreenshot> {
+    let bytes = read_small(&root.join(format!("{id}.json")), 4096).ok()?;
+    let item: SavedScreenshot = serde_json::from_slice(&bytes).ok()?;
+    if item.id != id || item.channel_id.len() != 32
+        || !item.channel_id.bytes().all(|b| b.is_ascii_hexdigit())
+        || item.channel_name.chars().count() > 200
+        || (item.file_name != format!("{id}.png")
+            && item.file_name != crate::screenshot_names::filename(
+                "chzzk", &item.channel_name, item.created_at, id,
+            )) {
+        return None;
+    }
+    Some(item)
+}
+fn image_for(root: &Path, id: &str) -> PathBuf {
+    // Never accept a relative path from metadata. Only an exact generated leaf name is valid.
+    let legacy = root.join(format!("{id}.png"));
+    metadata_for(root, id).map(|m| root.join(m.file_name)).unwrap_or(legacy)
+}
 fn inspect(path: &Path, id: &str) -> Result<ScreenshotItem, StreamError> {
     let meta = fs::symlink_metadata(path).map_err(|_| storage())?;
     if !meta.is_file() || !regular(&meta) || meta.len() > MAX_BYTES as u64 {
@@ -139,18 +158,13 @@ fn inspect(path: &Path, id: &str) -> Result<ScreenshotItem, StreamError> {
     {
         return Err(invalid());
     }
-    let saved = read_small(&path.with_extension("json"), 4096)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<SavedScreenshot>(&bytes).ok())
-        .filter(|saved| {
-            saved.id == id
-                && saved.file_name == format!("{id}.png")
-                && saved.channel_id.len() == 32
-                && saved.channel_id.bytes().all(|b| b.is_ascii_hexdigit())
-        })
+    let saved = metadata_for(path.parent().ok_or_else(storage)?, id)
+        .filter(|saved| path.file_name().is_some_and(|name| name == saved.file_name.as_str()))
         .unwrap_or_else(|| SavedScreenshot {
             id: id.into(),
             channel_id: String::new(),
+            broadcast_key: None,
+            channel_name: String::new(),
             file_name: format!("{id}.png"),
             created_at: meta
                 .modified()
@@ -178,17 +192,19 @@ fn list(data: &Path, download: &Path) -> Result<Vec<ScreenshotItem>, StreamError
     let mut items = Vec::new();
     // A large catalog scan must not hold the capture/registry write gate.
     for root in directories {
-        for entry in fs::read_dir(root).map_err(|_| storage())? {
+        let mut indexed = std::collections::HashSet::new();
+        for entry in fs::read_dir(&root).map_err(|_| storage())? {
             let entry = entry.map_err(|_| storage())?;
             let name = entry.file_name();
             let Some(id) = name
                 .to_str()
-                .and_then(|name| name.strip_suffix(".png"))
+                .and_then(|name| name.strip_suffix(".png").or_else(|| name.strip_suffix(".json")))
                 .filter(|id| valid_id(id))
             else {
                 continue;
             };
-            if let Ok(item) = inspect(&entry.path(), id) {
+            if !indexed.insert(id.to_owned()) { continue; }
+            if let Ok(item) = inspect(&image_for(&root, id), id) {
                 items.push(item);
             }
         }
@@ -210,7 +226,7 @@ fn resolve(data: &Path, download: &Path, id: &str) -> Result<PathBuf, StreamErro
     }
     let mut found = None;
     for root in roots(data, download)? {
-        let path = root.join(format!("{id}.png"));
+        let path = image_for(&root, id);
         if let Ok(meta) = fs::symlink_metadata(&path) {
             if !meta.is_file() || !regular(&meta) || found.is_some() {
                 return Err(storage());
@@ -390,6 +406,8 @@ mod tests {
         let saved = SavedScreenshot {
             id: ID.into(),
             channel_id: ID.into(),
+            broadcast_key: None,
+            channel_name: String::new(),
             file_name: format!("{ID}.png"),
             created_at: 123,
         };
@@ -405,6 +423,34 @@ mod tests {
         assert!(picture(data.path(), another.path(), ID, true)
             .unwrap()
             .starts_with("data:image/png;base64,"));
+    }
+    #[test]
+    fn named_capture_roundtrips_and_arbitrary_sidecars_are_rejected() {
+        let (data, download, root) = setup();
+        let mut saved = SavedScreenshot {
+            id: ID.into(),
+            channel_id: ID.into(),
+            broadcast_key: Some("id:42".into()),
+            channel_name: "고다요".into(),
+            file_name: crate::screenshot_names::filename("chzzk", "고다요", 123, ID),
+            created_at: 123,
+        };
+        let path = root.join(&saved.file_name);
+        fs::rename(root.join(format!("{ID}.png")), &path).unwrap();
+        save_metadata(&root, &saved).unwrap();
+        let items = list(data.path(), download.path()).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].saved.channel_name, "고다요");
+        assert_eq!(resolve(data.path(), download.path(), ID).unwrap(), path);
+        assert!(picture(data.path(), download.path(), ID, false).is_ok());
+        let original = saved.file_name.clone();
+        saved.file_name = "../different.png".into();
+        save_metadata(&root, &saved).unwrap();
+        assert!(resolve(data.path(), download.path(), ID).is_err());
+        saved.file_name = original;
+        save_metadata(&root, &saved).unwrap();
+        assert_eq!(delete(data.path(), download.path(), &[ID.into()]).unwrap().deleted, [ID]);
+        assert!(!path.exists());
     }
     #[test]
     fn delete_is_exact_and_does_not_remove_other_files() {

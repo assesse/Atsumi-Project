@@ -685,6 +685,7 @@ impl XSession {
     fn create_reader(
         &self,
         app: &AppHandle,
+        key: &str,
         feed: &str,
         revision: u64,
         cancel: &AtomicBool,
@@ -695,7 +696,7 @@ impl XSession {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .readers
-            .remove(feed);
+            .remove(key);
         if let Some(old) = old {
             if let Some(view) = app.get_webview(&old.label) {
                 let _ = view.close();
@@ -703,8 +704,11 @@ impl XSession {
         }
         let evicted = {
             let mut data = self.data.lock().unwrap_or_else(|p| p.into_inner());
-            if data.readers.len() >= 8 {
-                let key = data.readers.iter().max_by_key(|(_,r)|r.touched.elapsed()).map(|(k,_)|k.clone());
+            let mobile = key.starts_with("mobile:");
+            let scoped = data.readers.iter().filter(|(k,_)| k.starts_with("mobile:") == mobile);
+            let limit = if mobile { 3 } else { 8 };
+            if scoped.clone().count() >= limit {
+                let key = scoped.max_by_key(|(_,r)|r.touched.elapsed()).map(|(k,_)|k.clone());
                 key.and_then(|k|data.readers.remove(&k))
             } else { None }
         };
@@ -822,7 +826,7 @@ impl XSession {
             let _ = view.close();
             return Err(error);
         }
-        data.readers.insert(feed.into(), Reader {
+        data.readers.insert(key.into(), Reader {
             label: label.clone(),
             feed: feed.into(),
             cursor: None,
@@ -851,8 +855,8 @@ impl XSession {
             let data = self.data.lock().unwrap_or_else(|p| p.into_inner());
             let reader = data
                 .readers
-                .get(feed)
-                .filter(|r| r.label == label)
+                .values()
+                .find(|r| r.label == label && r.feed == feed)
                 .ok_or(STALE)?;
             let target = reader
                 .target
@@ -905,9 +909,14 @@ impl XSession {
         }
         Ok(value)
     }
-    fn load(
+    fn load(&self,app:&AppHandle,feed:&str,cursor:Option<&str>,cancel:&AtomicBool)->Result<Page,String>{
+        self.load_scoped(app,false,feed,cursor,cancel)
+    }
+
+    fn load_scoped(
         &self,
         app: &AppHandle,
+        mobile: bool,
         feed: &str,
         cursor: Option<&str>,
         cancel: &AtomicBool,
@@ -924,9 +933,10 @@ impl XSession {
             }
         }
         let revision = self.revision.load(Ordering::Acquire);
+        let reader_key = if mobile { format!("mobile:{feed}") } else { feed.to_owned() };
         let label = if let Some(cursor) = cursor {
             let data = self.data.lock().unwrap_or_else(|p| p.into_inner());
-            let reader = data.readers.get(feed).ok_or(STALE)?;
+            let reader = data.readers.get(&reader_key).ok_or(STALE)?;
             if reader.feed != feed
                 || reader.cursor.as_deref() != Some(cursor)
                 || reader.touched.elapsed() > READER_IDLE
@@ -936,7 +946,7 @@ impl XSession {
             }
             reader.label.clone()
         } else {
-            self.create_reader(app, feed, revision, cancel)?
+            self.create_reader(app, &reader_key, feed, revision, cancel)?
         };
         if cursor.is_some() {
             let advanced = self.evaluate(app, &label, feed, true, revision, cancel)?;
@@ -995,7 +1005,7 @@ impl XSession {
                     if !communities.is_empty() { data.communities=communities; }
                     let reader = data
                         .readers
-                        .get_mut(feed)
+                        .get_mut(&reader_key)
                         .filter(|r| r.label == label)
                         .ok_or(STALE)?;
                     reader.owner = Some(owner.into());
@@ -1040,7 +1050,7 @@ impl XSession {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .readers
-                    .get(feed)
+                    .get(&reader_key)
                     .filter(|r| r.label == label)
                     .ok_or(STALE)?
                     .profile
@@ -1068,7 +1078,7 @@ impl XSession {
                 retain_observed_posters(&mut data,&mut posts);
                 let reader = data
                     .readers
-                    .get_mut(feed)
+                    .get_mut(&reader_key)
                     .filter(|r| r.label == label)
                     .ok_or(STALE)?;
                 if reader.owner.as_deref().is_some_and(|bound| bound != owner) {
@@ -1409,6 +1419,18 @@ pub async fn x_feed_load(
     cursor: Option<String>,
     request_id: String,
 ) -> Result<Page, String> {
+    read_feed(window, state, session, feed, cursor, request_id, false).await
+}
+
+pub(crate) async fn read_feed(
+    window: Webview,
+    state: State<'_, AppState>,
+    session: State<'_, XSession>,
+    feed: String,
+    cursor: Option<String>,
+    request_id: String,
+    mobile: bool,
+) -> Result<Page, String> {
     trusted(&window)?;
     state.begin_platform_work(|| Ok(()))?;
     if uuid::Uuid::parse_str(&request_id).is_err() {
@@ -1432,7 +1454,7 @@ pub async fn x_feed_load(
     let host = session.inner().clone();
     let done = host.clone();
     let outcome = tauri::async_runtime::spawn_blocking(move || {
-        host.load(&app, &feed, cursor.as_deref(), &cancel)
+        host.load_scoped(&app, mobile, &feed, cursor.as_deref(), &cancel)
     })
     .await
     .map_err(|_| ERROR.to_string())

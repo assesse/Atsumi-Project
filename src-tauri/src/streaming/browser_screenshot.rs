@@ -22,6 +22,10 @@ pub mod library;
 pub struct SavedScreenshot {
     pub id: String,
     pub channel_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broadcast_key: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub channel_name: String,
     pub file_name: String,
     pub created_at: u64,
 }
@@ -207,13 +211,15 @@ impl ScreenshotCapture {
         channel: &str,
         generation: u64,
     ) -> Result<SavedScreenshot, StreamError> {
-        self.finish_checked(id, channel, generation, || true)
+        self.finish_checked(id, channel, generation, "고다요", None, || true)
     }
     pub fn finish_checked(
         &mut self,
         id: &str,
         channel: &str,
         generation: u64,
+        channel_name: &str,
+        broadcast_key: Option<String>,
         current: impl Fn() -> bool,
     ) -> Result<SavedScreenshot, StreamError> {
         self.checked(id, channel, generation)?;
@@ -230,7 +236,8 @@ impl ScreenshotCapture {
         let root = directory(&job.root)?;
         let root = child_directory(&child_directory(&root, "CHZZK")?, "Screenshots")?;
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let file_name = format!("{id}.png");
+        let created_at = now_ms();
+        let file_name = crate::screenshot_names::filename("chzzk", channel_name, created_at, &id);
         let path = root.join(&file_name);
         let staging = root.join(format!("{id}.png.part"));
         if job.created.elapsed() > TTL || !current() {
@@ -250,20 +257,28 @@ impl ScreenshotCapture {
             let _ = fs::remove_file(&staging);
             return Err(storage());
         }
-        let saved = SavedScreenshot {
+        let mut saved = SavedScreenshot {
             id,
             channel_id: channel.into(),
+            broadcast_key,
+            channel_name: channel_name.into(),
             file_name,
-            created_at: now_ms(),
+            created_at,
         };
         drop(file);
-        if fs::rename(&staging, &path).is_err() {
+        if path.try_exists().unwrap_or(true) || fs::rename(&staging, &path).is_err() {
             let _ = fs::remove_file(&staging);
             return Err(storage());
         }
+        let mut path = path;
         if let Err(cause) = library::save_metadata(&root, &saved) {
-            // The PNG is still a valid legacy screenshot discoverable by the library.
+            // Preserve discovery even on a sidecar write failure.
             tracing::warn!(code = cause.code, "screenshot metadata was not saved");
+            saved.file_name = format!("{}.png", saved.id);
+            let legacy = root.join(&saved.file_name);
+            if legacy.try_exists().unwrap_or(true) { return Err(storage()); }
+            fs::rename(&path, &legacy).map_err(|_| storage())?;
+            path = legacy;
         }
         self.last_file = Some((
             path,
@@ -464,6 +479,7 @@ mod tests {
             fs::read(root.path().join("CHZZK/Screenshots").join(&saved.file_name)).unwrap(),
             bytes
         );
+        assert!(saved.file_name.contains("_치지직_고다요_"));
         assert!(capture.finish(&id, CHANNEL, 3).is_err());
         let value = serde_json::to_string(&saved).unwrap();
         assert!(
@@ -528,7 +544,7 @@ mod tests {
         c.begin(&id, CHANNEL, 1, "image/png", bytes.len(), 2, 2)
             .unwrap();
         c.append(&id, CHANNEL, 1, 0, &bytes).unwrap();
-        assert!(c.finish_checked(&id, CHANNEL, 1, || false).is_err());
+        assert!(c.finish_checked(&id, CHANNEL, 1, "", None, || false).is_err());
         assert!(!c.active());
         assert!(!root.path().join("CHZZK").exists());
     }

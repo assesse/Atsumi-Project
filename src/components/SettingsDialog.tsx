@@ -42,6 +42,7 @@ import type { AppUpdateCheckResult } from "../update/useAppUpdater";
 import { FluentIcon } from "./FluentIcon";
 import { DropdownSelect } from "./DropdownSelect";
 import { AutostartSetting } from "./AutostartSetting";
+import { MobileConnection } from "./MobileConnection";
 import { isContentSource, workspaces, type ContentSource } from "../app/workspaceRegistry";
 import { useSettingsAutosave } from "../hooks/useSettingsAutosave";
 import { VIDEO_PREVIEW_WIDTHS, saveVideoPreviewWidth, useVideoPreviewWidth, type VideoPreviewSource } from "../features/platforms/previewPreferences";
@@ -711,6 +712,7 @@ export function SettingsDialog({
                     </label>
                   </div>
                 </section>
+                <MobileConnection active={open && activeTab === "general"} />
                 <section className="settings-group storage-usage-panel" aria-labelledby="storage-usage-title" hidden={activeTab !== "general"}>
                   <header className="storage-usage-header">
                     <div>

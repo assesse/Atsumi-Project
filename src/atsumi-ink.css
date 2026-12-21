@@ -106,33 +106,13 @@ textarea:focus-visible {
   border-color: var(--line);
 }
 
-.brand {
-  height: 76px;
-  gap: 11px;
-  padding: 10px;
-  color: var(--text);
-  background: var(--surface-raised);
-  border-color: var(--line);
-  border-radius: 10px;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2);
-  transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
-}
-
-.brand img {
-  width: 44px;
-  height: 44px;
-}
-
 .brand-copy span,
 .brand-chevron {
   color: var(--muted);
 }
 
-.brand:hover,
-.brand.is-open {
-  background: color-mix(in srgb, var(--surface-raised) 78%, var(--brand-ink));
-  border-color: var(--line-strong);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+.brand:is(:hover, .is-open) .brand-chevron {
+  color: var(--accent-rose);
 }
 
 .brand:focus-visible {
@@ -149,7 +129,8 @@ textarea:focus-visible {
   min-height: 46px;
   color: var(--text-soft);
   border-radius: 8px;
-  transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease;
+  transition: padding var(--rail-motion), column-gap var(--rail-motion),
+    color 150ms ease, background-color 150ms ease, border-color 150ms ease;
 }
 
 .nav-item:hover {
@@ -212,10 +193,6 @@ textarea:focus-visible {
 
 .source-switcher button.is-active::after {
   color: var(--source-teal);
-}
-
-.source-switcher span {
-  color: var(--muted);
 }
 
 /* Main search and action hierarchy */
@@ -338,8 +315,7 @@ textarea:focus-visible {
   border-color: var(--surface);
 }
 
-.segmented button.is-active,
-.gallery-display-mode-control button[aria-pressed="true"] {
+.segmented button.is-active {
   color: var(--brand-on-ink);
   background: var(--brand-ink);
   box-shadow: inset 0 -2px 0 var(--accent-rose);
@@ -949,11 +925,6 @@ dialog::backdrop {
 }
 
 @media (max-width: 1020px) {
-  .brand {
-    height: 62px;
-    padding: 7px;
-  }
-
   .view-header {
     grid-template-columns: minmax(220px, 1fr) repeat(4, 48px);
   }
@@ -976,7 +947,6 @@ dialog::backdrop {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .brand,
   .nav-item,
   .icon-button,
   .text-button,
@@ -1019,7 +989,6 @@ dialog::backdrop {
   box-sizing: border-box;
 }
 .ink-switch-three { --segments: 3 }
-.ink-switch.gallery-display-mode-control { min-width: 144px }
 .ink-switch::before {
   content: "";
   position: absolute;
@@ -1157,12 +1126,83 @@ dialog::backdrop {
   margin-bottom: 12px;
 }
 .favorites-heading { min-height: 92px; }
-/* Reserve room for Hitomi totals in the common album/page columns. */
-.favorites-controls .workspace-segments[role="group"] > button {
-  min-width: clamp(76px, 12vw, 112px);
-  padding-inline: 8px;
+/* Image library view choices. The highlight moves inside a fixed grid. */
+.rose-switch {
+  --segment-width: 70px;
+  position: relative;
+  isolation: isolate;
+  display: inline-grid;
+  grid-template-columns: repeat(var(--segments), minmax(0, 1fr));
+  flex: none;
+  width: calc(6px + var(--segment-width) * var(--segments));
+  max-width: 100%;
+  height: 34px;
+  gap: 0;
+  padding: 3px;
+  border: 0;
+  border-radius: 7px;
+  background: #2c2932;
+}
+.rose-switch.workspace-segments { --segment-width: 112px; }
+.rose-switch.gallery-grouping-control { --segment-width: 96px; }
+.rose-switch:has(> button[aria-pressed="true"])::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: 3px auto 3px 3px;
+  width: calc((100% - 6px) / var(--segments));
+  border-radius: 4px;
+  background: #e998ab;
+  transform: translateX(calc(100% * var(--selected)));
+  transition: transform 150ms cubic-bezier(.2,.75,.25,1);
+}
+.rose-switch[role="group"] > button[aria-pressed] {
+  position: relative;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  gap: 6px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 4px;
+  color: #c2bccb;
+  background: transparent;
+  box-shadow: none;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.rose-switch[role="group"] > button[aria-pressed="true"] {
+  color: #25161f;
+  font-weight: 700;
+}
+.rose-switch[role="group"] > button[aria-pressed="false"]:enabled:hover {
+  background: #3b3742;
+  color: var(--ink-text);
+}
+.rose-switch[role="group"] > button:focus-visible {
+  outline: 2px solid #f7d2dc;
+  outline-offset: 1px;
+  z-index: 1;
+}
+.rose-switch-count {
+  font-size: var(--font-size-min);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
+@media (pointer: coarse) {
+  .rose-switch { height: 50px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rose-switch:has(> button[aria-pressed="true"])::before,
+  .rose-switch[role="group"] > button[aria-pressed] { transition: none; }
+}
+
 .context-row.favorites-controls { flex-wrap: wrap; align-items: flex-start; }
 .favorites-controls > .context-summary { align-self: center; }
 .favorites-controls:not(.personal-library-controls) { margin-bottom: 14px; }

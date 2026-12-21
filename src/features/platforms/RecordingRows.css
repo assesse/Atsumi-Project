@@ -1,0 +1,29 @@
+.recording-library .recording-library-layout:not(:has(> :nth-child(2))),
+.platform-media-library .platform-media-library-layout:not(:has(> :nth-child(2))) {
+  grid-template-columns:minmax(0,1fr)
+}
+.streaming-workspace:has(.recording-library-browse),.platform-media-library {scrollbar-gutter:stable}
+.recording-library .recording-library-browse > .recording-library-grid:has(.vault-row),
+.platform-media-library .platform-media-library-browse > .platform-media-grid,
+.recording-library .recording-library-active > div {
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,196px),1fr));
+  align-items:start;gap:16px 12px;min-width:0;min-height:0
+}
+
+/* Reserve the same header height before and after a selection on narrow screens. */
+@container (max-width:560px) {
+  .recording-library > .vault-toolbar,.platform-media-library > .vault-toolbar {
+    display:grid;grid-template-columns:minmax(0,1fr);gap:8px
+  }
+  .vault-toolbar > div:first-child {display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+  .vault-toolbar > .library-tools {min-width:0;width:100%;min-height:34px}
+  :is(.recording-library,.platform-media-library) .vault-toolbar .vault-selection {gap:3px;padding-right:4px;margin-right:0}
+  .vault-toolbar > .library-tools,.vault-toolbar > .library-tools .library-icon {gap:3px}
+}
+@container (max-width:360px) {
+  .vault-toolbar .library-tools button.library-icon,
+  .recording-library .vault-toolbar .recording-library-selection button.library-icon {
+    width:28px;min-width:28px;flex-basis:28px
+  }
+  :is(.recording-library,.platform-media-library) .library-tools .vault-selection-panel > button {padding-inline:2px;gap:2px}
+}

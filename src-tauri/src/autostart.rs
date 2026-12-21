@@ -151,6 +151,28 @@ fn approval_blocks_startup(value: Option<&[u8]>) -> bool {
     value.len() != 12 || !matches!(u32::from_le_bytes(value[..4].try_into().unwrap()), 2 | 6)
 }
 
+#[cfg(windows)]
+fn mobile_launch(node: PathBuf, manager: PathBuf) -> Result<LaunchSpec, String> {
+    Ok(LaunchSpec {
+        executable: node,
+        arguments: format!("{} start", quote_argument(manager.to_str().ok_or("보관함 경로 오류")?)),
+        working_directory: manager.parent().ok_or("보관함 폴더 오류")?.to_owned(),
+        hidden: true,
+    })
+}
+
+pub(crate) fn mobile_registration(
+    change: Option<bool>, node: PathBuf, manager: PathBuf,
+) -> Result<AutostartStatus, String> {
+    #[cfg(windows)]
+    {
+        let spec = mobile_launch(node, manager)?;
+        platform::run_for(change, Some(spec))
+    }
+    #[cfg(not(windows))]
+    { let _ = (node, manager); platform::run(change) }
+}
+
 #[cfg(not(windows))]
 mod platform {
     use super::*;
@@ -209,12 +231,17 @@ mod platform {
     // spawn_blocking workers can already be MTA. A short-lived dedicated STA avoids
     // RPC_E_CHANGED_MODE and ensures all ShellLink objects die before CoUninitialize.
     pub(super) fn run(change: Option<bool>) -> Result<AutostartStatus, String> {
+        run_for(change, None)
+    }
+
+    pub(super) fn run_for(change: Option<bool>, mobile: Option<LaunchSpec>) -> Result<AutostartStatus, String> {
         std::thread::spawn(move || {
             let _lock = REGISTRATION_LOCK
                 .lock()
                 .map_err(|_| "자동 실행 설정 잠금을 획득하지 못했습니다.".to_string())?;
             with_com(|| {
-                let link_path = startup_directory()?.join(LINK_NAME);
+                let link_name = if mobile.is_some() { "Atsumi.MobileLibrary.lnk" } else { LINK_NAME };
+                let link_path = startup_directory()?.join(link_name);
                 let mode = if cfg!(debug_assertions) {
                     LaunchMode::Development
                 } else {
@@ -224,13 +251,13 @@ mod platform {
                     .map(PathBuf::from)
                     .map(|home| home.join(".bgdesk").join("startup-guard"));
                 // Failure to find a moved/deleted launch target must not block OFF.
-                let expected = expected_launch(mode);
+                let expected = mobile.map_or_else(|| expected_launch(mode), Ok);
                 // A fallible approval read must precede ON, otherwise a successful
                 // registration could be reported as failed. OFF never needs it.
                 let blocked = match change {
                     Some(false) => false,
-                    Some(true) => windows_disabled()?,
-                    None if read_registration_with_guard(&link_path)?.is_some() => windows_disabled()?,
+                    Some(true) => windows_disabled(link_name)?,
+                    None if read_registration_with_guard(&link_path)?.is_some() => windows_disabled(link_name)?,
                     None => false,
                 };
                 if let Some(enabled) = change {
@@ -293,7 +320,7 @@ mod platform {
         result
     }
 
-    fn windows_disabled() -> Result<bool, String> {
+    fn windows_disabled(link_name: &str) -> Result<bool, String> {
         let key = HSTRING::from(
             "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder",
         );
@@ -304,7 +331,7 @@ mod platform {
             RegGetValueW(
                 HKEY_CURRENT_USER,
                 &key,
-                &HSTRING::from(LINK_NAME),
+                &HSTRING::from(link_name),
                 RRF_RT_ANY,
                 Some(&mut kind),
                 Some(value.as_mut_ptr().cast()),
@@ -797,6 +824,26 @@ mod platform {
                 working_directory: root.to_path_buf(),
                 hidden: true,
             }
+        }
+
+        #[test]
+        fn mobile_logon_shortcut_is_separate_and_roundtrips_in_tempdir() {
+            with_com(|| {
+                let directory = tempfile::tempdir().unwrap();
+                let path = directory.path().join("Atsumi.MobileLibrary.lnk");
+                let desktop = directory.path().join(LINK_NAME);
+                let root = directory.path().join("모바일 연결 테스트");
+                let expected = mobile_launch(root.join("node.exe"), root.join("pc-manager.mjs"))?;
+                assert!(expected.arguments.ends_with(" start"));
+                assert!(!expected.arguments.contains("invite"));
+                assert_eq!(expected.working_directory, root);
+                assert!(expected.hidden);
+                set_registration(&path, true, Ok(&expected))?;
+                assert_eq!(read_registration(&path)?, Some(expected.clone()));
+                set_registration(&path, false, Ok(&expected))?;
+                assert!(!path.exists() && !desktop.exists());
+                Ok(())
+            }).unwrap();
         }
 
         #[test]

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { YouTubeAutoChannel, YouTubeAutoRecordApi, YouTubeAutoSnapshot } from '../../api/youtubeAutoRecord';
+import { rememberVideoIdentity } from "../../app/mobilePlatformFavorites";
 import { targetKey, type YouTubeMetadata } from './model';
 
 const idPattern = /^UC[A-Za-z0-9_-]{22}$/;
@@ -43,7 +44,7 @@ export function useYouTubeAutoRecord(api: YouTubeAutoRecordApi | undefined, acti
     const worker = async () => { while (!cancelled && next < candidates.length) {
       const item = candidates[next++]!;
       if (aliasesRef.current[targetKey(item)]) continue;
-      try { const value = await api.resolve(item.url); if (!cancelled && idPattern.test(value.channelId)) setAliases(old => ({ ...old, [targetKey(item)]: value.channelId })); } catch { /* Explicit toggle reports a failed resolution; no false identity. */ }
+      try { const value = await api.resolve(item.url); if (!cancelled && idPattern.test(value.channelId)) { rememberVideoIdentity(item.id, value.channelId); setAliases(old => ({ ...old, [targetKey(item)]: value.channelId })); } } catch { /* Explicit toggle reports a failed resolution; no false identity. */ }
     } };
     void worker(); void worker(); return () => { cancelled = true; };
   }, [active, api, aliasKey, reconcile]);
@@ -67,6 +68,7 @@ export function useYouTubeAutoRecord(api: YouTubeAutoRecordApi | undefined, acti
       // background alias check is still pending. Toggle the verified identity.
       const enabled = !latest.current!.channels.find(row => row.channelId === identity.channelId)?.enabled;
       if (enabled && latest.current!.error) throw new Error(latest.current!.error!);
+      rememberVideoIdentity(item.id, identity.channelId);
       setAliases(old => ({ ...old, [targetKey(item)]: identity.channelId }));
       const revision = latest.current!.revision;
       const value = await api.set(identity.channelId, identity.name, enabled, revision);

@@ -1,0 +1,34 @@
+{
+  "files": [
+    {
+      "path": "THIRD-PARTY.txt",
+      "length": 7379,
+      "sha256": "8133410036eea91bb77fd57d67b233f4e78f576944f13e4f6c280d566583d343"
+    },
+    {
+      "path": "manage.mjs",
+      "length": 837,
+      "sha256": "22e056bae05649669dc66f92aa7f1d54aa69a2960728adf5d52a52482fbbac28"
+    },
+    {
+      "path": "pc-manager.mjs",
+      "length": 3043,
+      "sha256": "5583e6c9ba07a6f5a65fb06e9742d0f735572961b3d3b3bd96b8ffe6bcd8d1cd"
+    },
+    {
+      "path": "server.mjs",
+      "length": 305771,
+      "sha256": "b6a6c4ad9d34dcdd10bb8d387b49c2d9d43146647a101aa522faa939cdd5c289"
+    },
+    {
+      "path": "start.ps1",
+      "length": 1910,
+      "sha256": "bde10dab43c239f43184659d6aef9550aa1baf9fe1b130026d548fcd413b492b"
+    },
+    {
+      "path": "wake-desktop.ps1",
+      "length": 917,
+      "sha256": "5a9daae7f023d55ac0d3f9a6df448b0bea734a066078c918b23ab371f2625e51"
+    }
+  ]
+}

@@ -31,6 +31,8 @@ $approved = @{}
 $approved[(Get-AtsumiPackageDirectoryPath $media.package)] = $media
 $approved[(Get-AtsumiPackageDirectoryPath $platform.package)] = $platform
 $approved[(Get-AtsumiPackageDirectoryPath $browser.package)] = $browser
+$mobile = & (Join-Path $PSScriptRoot 'prepare_mobile_tools.ps1') -VerifyOnly -ReturnManifest
+$approved[(Get-AtsumiPackageDirectoryPath $mobile.package)] = $mobile
 $resources = $configuration.bundle.resources.PSObject.Properties
 $expectedFiles = [Collections.Generic.List[object]]::new()
 $expectedDirectories = [Collections.Generic.List[string]]::new()
@@ -54,6 +56,7 @@ foreach ($resource in $resources) {
 $null = & (Join-Path $PSScriptRoot 'prepare_media_tools.ps1') -VerifyOnly -ReturnManifest
 $null = & (Join-Path $PSScriptRoot 'prepare_platform_tools.ps1') -VerifyOnly -ReturnManifest
 $null = & (Join-Path $PSScriptRoot 'prepare_browser_tools.ps1') -VerifyOnly -ReturnManifest
+$null = & (Join-Path $PSScriptRoot 'prepare_mobile_tools.ps1') -VerifyOnly -ReturnManifest
 $null = Assert-AtsumiBuildReceipt $projectRoot $BuildReceipt
 Assert-AtsumiPackagePath $payload -AllowMissing
 New-AtsumiSafeDirectory $payload -MustCreate

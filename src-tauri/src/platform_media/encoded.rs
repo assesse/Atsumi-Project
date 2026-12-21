@@ -467,6 +467,7 @@ impl OfficialReceiverLease {
             request_id,
             screenshots::CaptureContext {
                 download_root: self.receiver.download_root.clone(),
+                broadcast_key: Some(self.receiver.broadcast_id.clone()),
                 reference: self.receiver.reference.clone(),
                 title: title.into(),
                 channel_name: channel_name.into(),

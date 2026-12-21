@@ -30,6 +30,7 @@ const MAX_CATALOG: usize = 10_000;
 pub(super) struct CaptureContext {
     pub(super) download_root: PathBuf,
     pub(super) reference: MediaRef,
+    pub(super) broadcast_key: Option<String>,
     pub(super) title: String,
     pub(super) channel_name: String,
 }
@@ -39,6 +40,8 @@ pub struct Item {
     pub id: String,
     pub provider: String,
     pub reference: MediaRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broadcast_key: Option<String>,
     pub title: String,
     pub channel_name: String,
     pub file_name: String,
@@ -411,14 +414,20 @@ impl Store {
         if operation.cancel.load(Ordering::Acquire) {
             return Err("스크린샷 저장을 취소했습니다.".into());
         }
+        let created_at = millis();
+        let channel_name = clean(Some(&pending.context.channel_name), 160);
+        let file_name = crate::screenshot_names::filename(
+            &pending.context.reference.provider, &channel_name, created_at, id,
+        );
         let item = Item {
             id: id.into(),
             provider: pending.context.reference.provider.clone(),
             reference: pending.context.reference,
+            broadcast_key: pending.context.broadcast_key,
             title: clean(Some(&pending.context.title), 300),
-            channel_name: clean(Some(&pending.context.channel_name), 160),
-            file_name: format!("{id}.png"),
-            created_at: millis(),
+            channel_name,
+            file_name,
+            created_at,
             bytes: pending.size as u64,
             width: pending.width,
             height: pending.height,
@@ -822,7 +831,11 @@ fn validate_png(bytes: &[u8], width: u32, height: u32) -> Result<image::DynamicI
 fn image_path(root: &Path, item: &Item) -> Result<PathBuf, String> {
     provider_ok(&item.provider)?;
     uuid(&item.id)?;
-    if item.file_name != format!("{}.png", item.id) {
+    if item.file_name != format!("{}.png", item.id)
+        && item.file_name != crate::screenshot_names::filename(
+            &item.provider, &item.channel_name, item.created_at, &item.id,
+        )
+    {
         return Err(ERROR.into());
     }
     storage::safe_path(root)?;
@@ -1077,6 +1090,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::new(directory.path().join("data/screenshots"));
         let context = CaptureContext {
+            broadcast_key: Some("abcdefghijk".into()),
             download_root: directory.path().join("downloads"),
             reference: MediaRef {
                 provider: "youtube".into(),

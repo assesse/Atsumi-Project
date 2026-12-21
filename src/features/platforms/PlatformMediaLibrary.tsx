@@ -1,5 +1,10 @@
+import { GroupCheck, LibraryButton, WorkPanel } from './MediaLibraryControls';
+import { LibraryCover, LibrarySummary, SelectionPanel, SelectionReview } from './LibraryRow';
+import { useMediaGroupSelection } from './useMediaGroupSelection';
+import { useRecordingHover } from './useRecordingHover';
+import { useRecordingRows } from "./RecordingRows";
 import { LoadMoreButton } from "../../components/ListNavigation";
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import { splitGalleryTitle } from '../../components/galleryCardLayout';
@@ -72,33 +77,60 @@ export function PlatformMediaLibrary({ provider, active, privacyMode, api = plat
   const groupViewRef = useRef(groupView);
   const commitGroupView = (next: GroupView) => { groupViewRef.current = next; setGroupView(next); };
   const [openChoice, setOpenChoice] = useState(() => ({ provider, key: readOpenMediaGroup(provider) }));
-  const openKey = openChoice.provider === provider ? openChoice.key : readOpenMediaGroup(provider);
-  const openGroupRef = useRef({ provider, key: openKey }); openGroupRef.current = { provider, key: openKey };
+  const hover = useRecordingHover(JSON.stringify([provider, privacyMode]), active && grouped);
+  const pinnedKey = openChoice.provider === provider ? openChoice.key : readOpenMediaGroup(provider);
+  const previewKey = groupView.provider === provider && groupView.groups.entries.some(entry => entry.key === hover.key) ? hover.key : null;
+  const openKey = previewKey ?? pinnedKey;
+  const openGroupRef = useRef({ provider, key: openKey });
+  const pinnedRef = useRef(pinnedKey);
+  pinnedRef.current = pinnedKey;
   const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
   const groups = groupView.provider === provider ? groupView.groups : emptyMediaGroups();
-  const currentGroup = groups.entries.find((entry): entry is MediaRecordingGroup => entry.type === 'recordingGroup' && entry.key === openKey);
-  const members = currentGroup && groupView.members?.group.key === openKey ? groupView.members : null;
-  const items = useMemo(() => grouped ? groups.entries.flatMap(entry => entry.type === 'video' ? [entry.item] : entry.key === openKey && members ? members.items : []).filter(item => !deletedIds.has(item.libraryId)) : flatItems,
-    [grouped, groups.entries, openKey, members, deletedIds, flatItems]);
+  const { limit, columns, gridRef, batch, more } = useRecordingRows(provider);
+  const shownEntries = useMemo(() => groups.entries.slice(0, limit), [groups.entries, limit]);
+  const currentGroup = shownEntries.find((entry): entry is MediaRecordingGroup => entry.type === 'recordingGroup' && entry.key === openKey);
+  const members = currentGroup && groupView.members?.group.key === openKey && currentGroup.groupRevision === groupView.members.group.groupRevision ? groupView.members : null;
+  const items = useMemo(() => grouped ? shownEntries.flatMap(entry => entry.type === 'video' ? [entry.item] : entry.key === openKey && members ? members.items : []).filter(item => !deletedIds.has(item.libraryId)) : flatItems.slice(0, limit),
+    [grouped, shownEntries, openKey, members, deletedIds, flatItems, limit]);
   const [readIntent, setReadIntent] = useState<GroupReadIntent | null>(null), [memberError, setMemberError] = useState('');
   const groupReading = readIntent !== null;
   const [appending, setAppending] = useState(false);
   const groupFlight = useRef(false), pendingGroupRead = useRef<GroupReadIntent | null>(null), groupLifetime = useRef(0), expansionEpoch = useRef(0);
   const groupReadRef = useRef<(intent: GroupReadIntent) => Promise<void>>(async () => undefined);
   const groupPanel = useRef<HTMLDivElement>(null), groupHeadings = useRef(new Map<string, HTMLButtonElement>());
-  const [panelStyle, setPanelStyle] = useState<ReturnType<typeof groupPanelPosition> | null>(null);
+  const [panelStyle, setPanelStyle] = useState<React.CSSProperties | null>(null);
   const [loaded, setLoaded] = useState(false), [error, setError] = useState(''), [refreshError, setRefreshError] = useState(''), [busy, setBusy] = useState(false);
   const refreshEpoch = useRef(0), mutationActive = useRef(false);
   const [cursor, setCursor] = useState<string | null>(null), [selection, setSelection] = useState(emptyMediaSelection), pagesLoaded = useRef(1), openRequest = useRef(0);
+  const groupChecks = useMediaGroupSelection(api, provider, active, privacyMode, shownEntries, members, items,
+    deletedIds, selection, setSelection, setError);
+  const available = groupChecks.available;
   const visibleIds = useMemo(() => items.map(item => item.libraryId), [items]);
-  const visibleSelection = useMemo(() => retainMediaSelection(selection, visibleIds), [selection, visibleIds]);
+  const eligibleIds = useMemo(() => available.map(item => item.libraryId), [available]);
+  const visibleSelection = useMemo(() => retainMediaSelection(selection, eligibleIds), [selection, eligibleIds]);
   const selected = visibleSelection.ids;
+  const [checking, setChecking] = useState(false);
+  const compactSingle = checking && selected.length === 1;
+  useEffect(() => { if (!selected.length) setChecking(false); }, [selected.length]);
   const setSelected = (update: string[] | ((previous: string[]) => string[])) => setSelection(previous => {
-    const current = retainMediaSelection(previous, visibleIds);
+    const current = retainMediaSelection(previous, eligibleIds);
     return { ...current, ids: typeof update === 'function' ? update(current.ids) : update };
   });
-  useEffect(() => { setSelection(previous => retainMediaSelection(previous, visibleIds)); }, [visibleIds]);
-  const [confirm, setConfirm] = useState(false), [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  useEffect(() => {
+    setSelection(previous => {
+      const next = retainMediaSelection(previous, eligibleIds);
+      return next.anchorId && !visibleIds.includes(next.anchorId) ? { ...next, anchorId: null } : next;
+    });
+  }, [eligibleIds, visibleIds]);
+  const [deletion, setDeletion] = useState<MediaLibraryItem[] | null>(null);
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const confirm = deletion !== null;
+  const setConfirm = (value: boolean) => {
+    if (!value) { setDeletion(null); return; }
+    const targets = available.filter(item => selected.includes(item.libraryId));
+    if (targets.length && !busy && !groupChecks.reading && targets.length === selected.length) setDeletion(targets);
+  };
+  useEffect(() => { setDeletion(null); setSelection(emptyMediaSelection()); }, [provider, privacyMode]);
   const [playback, setPlayback] = useState<MediaPlayback | null>(null), playbackRef = useRef<MediaPlayback | null>(null);
   const video = useRef<HTMLVideoElement>(null), surface = useRef<HTMLDivElement>(null), [paused, setPaused] = useState(true), [ended, setEnded] = useState(false);
   const [position, setPosition] = useState(0), [seekVersion, setSeekVersion] = useState(0), [duration, setDuration] = useState(0), [volume, setVolume] = useState(1), [trayMuted, setTrayMuted] = useState(false);
@@ -112,16 +144,27 @@ export function PlatformMediaLibrary({ provider, active, privacyMode, api = plat
   useEffect(() => { let gone = false; let unlisten: (() => void) | undefined; void listen<boolean>('platform-media:tray-muted', event => setTrayMuted(event.payload)).then(fn => { if (gone) fn(); else unlisten = fn; }).catch(() => undefined); return () => { gone = true; unlisten?.(); }; }, []);
   useEffect(() => { if (video.current) { video.current.muted = privacyMode || trayMuted || muted; video.current.volume = volume; } }, [privacyMode, trayMuted, muted, volume, playback]);
   useEffect(() => { if (privacyMode && video.current) { video.current.pause(); setPaused(true); } }, [privacyMode, playback?.token]);
+  useEffect(() => {
+    if (busy || confirm || menu || playback || cloudSource) hover.reset();
+  }, [busy, confirm, menu, playback, cloudSource, hover.reset]);
   const chooseGroup = (key: string | null) => {
-    expansionEpoch.current++;
-    const previousKey = openGroupRef.current.key;
-    openGroupRef.current = { provider, key };
+    hover.reset();
+    if (!key && previewKey && previewKey !== pinnedKey) return;
     setOpenChoice({ provider, key }); saveOpenMediaGroup(provider, key);
-    setMemberError(''); setPanelStyle(null);
-    commitGroupView({ ...groupViewRef.current, members: null });
-    if (key) void groupReadRef.current('members');
-    else if (previousKey) groupHeadings.current.get(previousKey)?.focus({ preventScroll: true });
+    if (!key && openKey) groupHeadings.current.get(openKey)?.focus({ preventScroll: true });
   };
+  // Only an explicit click updates storage. A transient card uses the same
+  // revision checks as the pinned group, including when crossing cards quickly.
+  useLayoutEffect(() => {
+    const previous = openGroupRef.current;
+    if (previous.provider === provider && previous.key === openKey) return;
+    expansionEpoch.current++;
+    openGroupRef.current = { provider, key: openKey };
+    setMemberError('');
+    // Reopening while deletion is pending cannot reuse an earlier page.
+    if (mutationActive.current) commitGroupView({ ...groupViewRef.current, members: null });
+    if (openKey && previous.provider === provider) void groupReadRef.current('members');
+  }, [openKey, provider]);
   groupReadRef.current = async intent => {
     if (!active || !grouped || !api.groups || !api.groupMembers) return;
     if (mutationActive.current) return;
@@ -160,7 +203,10 @@ export function PlatformMediaLibrary({ provider, active, privacyMode, api = plat
         } else if (result.status === 'missing') {
           const previous = groupViewRef.current;
           commitGroupView({ ...previous, groups: { ...previous.groups, revision: '', entries: previous.groups.entries.filter(value => value.key !== key) }, members: null });
-          openGroupRef.current = { provider, key: null }; setOpenChoice({ provider, key: null }); saveOpenMediaGroup(provider, null);
+          hover.reset();
+          if (pinnedRef.current === key) {
+            setOpenChoice({ provider, key: null }); saveOpenMediaGroup(provider, null);
+          }
           setMemberError(''); setDeletedIds(new Set());
         } else if (result.status === 'changed') setMemberError('녹화 파일 목록이 변경됐습니다. 다시 확인해 주세요.');
       } catch (cause) { if (memberCurrent()) setMemberError(message(cause)); }
@@ -186,11 +232,17 @@ export function PlatformMediaLibrary({ provider, active, privacyMode, api = plat
     const timer = setInterval(() => void groupReadRef.current('poll'), 3000);
     return () => { groupLifetime.current++; pendingGroupRead.current = null; clearInterval(timer); };
   }, [active, api, provider, grouped]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active || !grouped || !currentGroup || !openKey) { setPanelStyle(null); return; }
     const position = () => {
       const heading = groupHeadings.current.get(openKey);
-      if (heading) setPanelStyle(groupPanelPosition(heading.getBoundingClientRect(), window.innerWidth, window.innerHeight));
+      if (!heading) return;
+      const rect = heading.getBoundingClientRect();
+      const pos = groupPanelPosition(rect, window.innerWidth, window.innerHeight);
+      // Short lists placed above the card must still touch its edge.
+      setPanelStyle(pos.top < rect.top
+        ? { ...pos, top: 'auto', bottom: window.innerHeight - rect.top - 4 }
+        : pos);
     };
     position(); window.addEventListener('resize', position); document.addEventListener('scroll', position, true);
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(position);
@@ -198,7 +250,7 @@ export function PlatformMediaLibrary({ provider, active, privacyMode, api = plat
     const work = library.current?.querySelector('.platform-media-work'), header = library.current?.querySelector(':scope > header');
     if (work) observer?.observe(work); if (header) observer?.observe(header);
     return () => { observer?.disconnect(); window.removeEventListener('resize', position); document.removeEventListener('scroll', position, true); };
-  }, [active, grouped, openKey, currentGroup?.key, groups.entries, jobs]);
+  }, [active, grouped, openKey, currentGroup?.key, groups.entries, jobs, selected.length]);
   useEffect(() => {
     if (!active || grouped) return;
     let cancelled = false, running = false;
@@ -211,12 +263,57 @@ export function PlatformMediaLibrary({ provider, active, privacyMode, api = plat
   const close = async () => { openRequest.current++; const current = playbackRef.current; video.current?.pause(); setPlayback(null); playbackRef.current = null; setBusy(false); setPlaybackError(''); if (current) await api.close(current.token).catch(() => undefined); };
   const play = async (item: MediaLibraryItem) => { if (privacyMode) { onNotice?.('프라이버시 모드를 끄면 재생할 수 있습니다.'); return; } const request = ++openRequest.current; setBusy(true); setError(''); setPlaybackError(''); try { const next = await api.open(item.libraryId); if (request !== openRequest.current) { await api.close(next.token); return; } const old = playbackRef.current; video.current?.pause(); playbackRef.current = next; setSelected([]); setPaused(true); setEnded(false); setSeekVersion(0); setPlayback(next); setPosition(0); setDuration(item.duration); setControls(true); if (old) await api.close(old.token); } catch (cause) { if (request === openRequest.current) (playbackRef.current ? setPlaybackError : setError)(message(cause)); } finally { if (request === openRequest.current) setBusy(false); } };
   const run = async (action: () => Promise<unknown>) => { refreshEpoch.current++; mutationActive.current = true; setBusy(true); setError(''); try { await action(); setJobs(await api.jobs(provider)); } catch (cause) { setError(message(cause)); } finally { refreshEpoch.current++; mutationActive.current = false; setBusy(false); if (grouped) void groupReadRef.current('refresh'); } };
-  const clearSelection = () => { setSelection(emptyMediaSelection()); if (document.activeElement instanceof HTMLElement && (library.current?.contains(document.activeElement) || groupPanel.current?.contains(document.activeElement))) document.activeElement.blur(); };
+  const nextCursor = grouped ? groups.cursor : cursor;
+  const loadedEntries = grouped ? groups.entries.length : flatItems.length;
+  const requestNext = () => {
+    if (grouped) { void groupReadRef.current('moreGroups'); return; }
+    if (!cursor) return;
+    setAppending(true);
+    void run(async () => {
+      const page = await api.library(provider, cursor);
+      pagesLoaded.current++;
+      setItems(old => [...old, ...page.items.filter(item => !old.some(value => value.libraryId === item.libraryId))]);
+      setCursor(page.cursor ?? null);
+    }).finally(() => setAppending(false));
+  };
+  const requestedPage = useRef('');
+  useEffect(() => {
+    if (!active || !loaded || busy || groupReading || appending || error || refreshError || !columns ||
+        !nextCursor || loadedEntries >= limit || !loadedEntries) return;
+    const key = JSON.stringify([provider, nextCursor, limit]);
+    if (requestedPage.current === key) return;
+    requestedPage.current = key;
+    requestNext();
+  }, [active, provider, loaded, limit, columns, loadedEntries, nextCursor, busy, groupReading, appending, error, refreshError]);
+  const clearSelection = () => { setChecking(false); setSelection(emptyMediaSelection()); if (document.activeElement instanceof HTMLElement && (library.current?.contains(document.activeElement) || groupPanel.current?.contains(document.activeElement))) document.activeElement.blur(); };
   const select = (id: string, ctrl: boolean, shift: boolean, node: HTMLElement) => {
-    setSelection(previous => selectMedia(previous, id, visibleIds, { ctrl, shift }));
+    if (busy || groupChecks.reading) return;
+    setChecking(ctrl || shift);
+    setSelection(previous => {
+      if (!shift) return selectMedia(previous, id, eligibleIds, { ctrl, shift });
+      const range = selectMedia(previous, id, visibleIds, { ctrl, shift });
+      if (!previous.anchorId || !visibleIds.includes(previous.anchorId)) return range;
+      return { ...range, ids: [...new Set([...previous.ids, ...range.ids])] };
+    });
     if (!shift && selected.includes(id) && (ctrl || selected.length === 1)) node.blur();
   };
-  const remove = async () => { const targets = items.filter(item => selected.includes(item.libraryId)); setConfirm(false); await run(async () => { for (const item of targets) { await api.delete(item.libraryId, item.revision); setItems(old => old.filter(value => value.libraryId !== item.libraryId)); if (grouped) setDeletedIds(old => new Set([...old, item.libraryId])); setSelected(old => old.filter(id => id !== item.libraryId)); } }); };
+  const remove = async () => {
+    if (!deletion || !deletion.length || mutationActive.current || busy) return;
+    const targets = deletion;
+    setConfirm(false);
+    if (targets.length !== selected.length || targets.some(item => !selected.includes(item.libraryId)
+        || !available.some(current => current.libraryId === item.libraryId && current.revision === item.revision))) {
+      setError('선택한 파일이 변경됐습니다. 대상을 다시 확인해 주세요.'); return;
+    }
+    await run(async () => {
+      for (const item of targets) {
+        await api.delete(item.libraryId, item.revision);
+        setItems(old => old.filter(value => value.libraryId !== item.libraryId));
+        if (grouped) setDeletedIds(old => new Set([...old, item.libraryId]));
+        setSelected(old => old.filter(id => id !== item.libraryId));
+      }
+    });
+  };
   const showControls = () => { setControls(true); if (hideTimer.current) clearTimeout(hideTimer.current); hideTimer.current = setTimeout(() => { if (!video.current?.paused && !video.current?.ended) setControls(false); }, 2200); };
   const startPlayback = () => { if (video.current && !privacyMode) void video.current.play().catch(() => setPlaybackError('재생 버튼을 다시 눌러 주세요.')); };
   const togglePlayback = () => { if (video.current?.paused) startPlayback(); else video.current?.pause(); showControls(); };
@@ -229,8 +326,9 @@ export function PlatformMediaLibrary({ provider, active, privacyMode, api = plat
     const foreignOverlay = () => document.documentElement.dataset.tutorialOpen === 'true' || [...document.querySelectorAll<HTMLElement>('dialog[open], [aria-modal="true"], [data-card-context-menu]')].some(node => node !== own() && !own()?.contains(node) && !node.closest('[hidden],[inert]') && getComputedStyle(node).display !== 'none');
     const key = (event: KeyboardEvent) => {
       if (event.defaultPrevented || foreignOverlay()) return;
+      if (!own() && (groupChecks.reading || library.current?.querySelector('.library-work-panel:not([hidden]), .vault-selection-content:not([hidden])'))) return;
       const overlay = own();
-      if (event.key === 'Escape') { if (surface.current?.querySelector('.platform-replay-chat [role="dialog"], .platform-replay-chat-settings, .platform-replay-settings')) return; event.preventDefault(); event.stopPropagation(); if (confirm) setConfirm(false); else if (menu) setMenu(null); else if (playbackRef.current && document.fullscreenElement) fullscreen(); else if (playbackRef.current) void close(); else if (selected.length) clearSelection(); else if (grouped && openKey) chooseGroup(null); else clearSelection(); return; }
+      if (event.key === 'Escape') { if (surface.current?.querySelector('.platform-replay-chat [role="dialog"], .platform-replay-chat-settings, .platform-replay-settings')) return; event.preventDefault(); event.stopPropagation(); if (confirm) setConfirm(false); else if (menu) setMenu(null); else if (playbackRef.current && document.fullscreenElement) fullscreen(); else if (playbackRef.current) void close(); else if (previewKey && previewKey !== pinnedKey) hover.reset(); else if (selected.length) clearSelection(); else if (grouped && openKey) chooseGroup(null); else clearSelection(); return; }
       if (overlay) {
         if (event.key === 'Tab') { const controls = [...overlay.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]')]; const first = controls[0], last = controls.at(-1); if (first && (event.shiftKey ? document.activeElement === first : document.activeElement === last)) { event.preventDefault(); (event.shiftKey ? last : first)?.focus(); } }
         if (menu && ['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) { const entries = [...overlay.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]; const current = entries.indexOf(document.activeElement as HTMLButtonElement); const next = event.key === 'Home' ? 0 : event.key === 'End' ? entries.length - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + entries.length) % entries.length; event.preventDefault(); entries[next]?.focus(); }
@@ -246,13 +344,13 @@ export function PlatformMediaLibrary({ provider, active, privacyMode, api = plat
         }
         return;
       }
-      if (busy || event.target instanceof Element && event.target.closest('input,textarea,select,button,[contenteditable]')) return;
+      if (busy || event.target instanceof Element && event.target.closest('input:not([type=checkbox]),textarea,select,button,[contenteditable]')) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); if (event.shiftKey) clearSelection(); else setSelection({ ids: visibleIds, anchorId: visibleIds[0] ?? null }); }
       else if (event.key === 'Delete' && selected.length) { event.preventDefault(); setConfirm(true); }
-      else if (event.key === 'Enter' && selected.length === 1) { event.preventDefault(); const item = items.find(item => item.libraryId === selected[0]); if (item) void play(item); }
+      else if (event.key === 'Enter' && selected.length === 1) { event.preventDefault(); const item = available.find(item => item.libraryId === selected[0]); if (item) void play(item); }
     };
     window.addEventListener('keydown', key, true); return () => window.removeEventListener('keydown', key, true);
-  }, [active, selected, items, confirm, menu, busy, playback, privacyMode, duration, grouped, openKey]);
+  }, [active, selected, items, available, groupChecks.reading, confirm, menu, busy, playback, privacyMode, duration, grouped, openKey, previewKey, pinnedKey]);
   useEffect(() => {
     if (!active || (!confirm && !menu && !playback)) return;
     const previous = document.activeElement as HTMLElement | null;
@@ -260,55 +358,145 @@ export function PlatformMediaLibrary({ provider, active, privacyMode, api = plat
     (playback && !confirm ? overlay : overlay?.querySelector<HTMLElement>('button:not(:disabled)'))?.focus({ preventScroll: true });
     return () => { if (previous?.isConnected && !previous.closest('[hidden],[inert]')) previous.focus({ preventScroll: true }); };
   }, [active, confirm, !!menu, playback?.token]);
-  const fileCard = (item: MediaLibraryItem) => <article key={item.libraryId} data-library-id={item.libraryId} tabIndex={0} className={selected.includes(item.libraryId) ? 'is-focused' : ''} onClick={event => { if (event.detail > 1) return; if (event.ctrlKey || event.metaKey || event.shiftKey) event.preventDefault(); select(item.libraryId, event.ctrlKey || event.metaKey, event.shiftKey, event.currentTarget); }} onDoubleClick={() => void play(item)} onContextMenu={event => { event.preventDefault(); if (!selected.includes(item.libraryId)) setSelected([item.libraryId]); setMenu({ id: item.libraryId, x: Math.max(8, Math.min(event.clientX, window.innerWidth - 210)), y: Math.max(8, Math.min(event.clientY, window.innerHeight - 170)) }); }}>
-    <SavedChannel item={item} active={active} privacyMode={privacyMode} api={api} />
-    <div className="platform-media-file-content">
-      <span className="platform-media-file-top"><span>{time(item.duration)}</span>{selected.length > 1 ? <span className="platform-media-check" aria-hidden="true">{selected.includes(item.libraryId) ? '✓' : ''}</span> : null}</span>
-      <strong>{privacyMode ? '프라이버시 모드' : displayTitle(item.title)}</strong>
-      <span className="platform-media-file-bottom"><time>{privacyMode ? '' : savedDate(item.completedAt)}</time><span>{size(item.bytes)} <CaptureState item={item} /><ChatStorageWarning item={item} /></span></span>
-    </div>
-  </article>;
+  const jobsByFile = useMemo(() => new Map(jobs.map(job => [job.library?.libraryId ?? job.jobId, job])), [jobs]);
+  const partLabel = (item: MediaLibraryItem) => {
+    const part = groupChecks.partNumbers.get(item.libraryId);
+    return part ? "파일 " + part + " · " : "";
+  };
+  const fileDate = (item: MediaLibraryItem) => {
+    if (privacyMode) return '';
+    const job = item.reference.kind === 'live' ? jobsByFile.get(item.libraryId) : undefined;
+    const start = job?.startedAtMs ? job.startedAtMs / 1000 : job?.createdAt;
+    return start ? savedDate(start) : '저장 ' + savedDate(item.completedAt);
+  };
+  const summary = (item: MediaLibraryItem, group?: MediaRecordingGroup) => <>
+    <LibraryCover key={item.libraryId + ":" + item.revision} id={item.libraryId} duration={privacyMode ? '' : time(item.duration)}
+      read={active && !privacyMode ? api.thumbnail : undefined} />
+    <LibrarySummary date={fileDate(item)} title={privacyMode ? '프라이버시 모드' : displayTitle(item.title)}
+      count={group?.fileCount ?? 1} bytes={size(group?.totalBytes ?? item.bytes)}
+      checked={group ? groupChecks.count(group.key) : Number(selected.includes(item.libraryId))}
+      state={<span><CaptureState item={item} /><ChatStorageWarning item={item} /></span>} expandable={!!group} />
+  </>;
+  const fileCard = (item: MediaLibraryItem, part = 0) => {
+    const checked = selected.includes(item.libraryId);
+    return <article key={item.libraryId} data-library-id={item.libraryId} tabIndex={0}
+      className={(part ? 'vault-part' : 'vault-row') + (checked ? ' is-focused' : '')}
+      onClick={event => {
+        if (event.detail > 1) return;
+        if (event.ctrlKey || event.metaKey || event.shiftKey) event.preventDefault();
+        select(item.libraryId, event.ctrlKey || event.metaKey, event.shiftKey, event.currentTarget);
+      }}
+      onDoubleClick={() => { if (!mutationActive.current && !groupChecks.reading) void play(item); }}
+      onContextMenu={event => {
+        event.preventDefault(); if (busy || groupChecks.reading) return;
+        if (!checked) { setChecking(false); setSelected([item.libraryId]); }
+        setMenu({ id: item.libraryId, x: Math.max(8, Math.min(event.clientX, window.innerWidth - 210)), y: Math.max(8, Math.min(event.clientY, window.innerHeight - 170)) });
+      }}>
+      <SavedChannel item={item} active={active} privacyMode={privacyMode} api={api} />
+      {selected.length > 1 && <GroupCheck selected={Number(checked)} total={1} disabled={busy || !!groupChecks.reading}
+        label={(privacyMode ? '녹화 영상' : part ? '파일 ' + part : displayTitle(item.title)) + ' 선택'}
+        toggle={() => { setChecking(true); setSelection(old => selectMedia(old, item.libraryId, eligibleIds, { ctrl: true, shift: false })); }} />}
+      {part ? <div className="platform-media-file-content">
+        <span className="platform-media-file-top"><strong>파일 {part} · {privacyMode ? "프라이버시 모드" : displayTitle(item.title)}</strong><span>{time(item.duration)}</span></span>
+        <span className="platform-media-file-bottom"><time>{fileDate(item)}</time><span>{size(item.bytes)} <CaptureState item={item} /><ChatStorageWarning item={item} /></span></span>
+      </div> : <div className="vault-body">{summary(item)}</div>}
+    </article>;
+  };
   const shownGroup = members?.group ?? currentGroup;
   const hasEntries = grouped ? groups.entries.length > 0 : items.length > 0;
-  const selectedItem = selected.length === 1 ? items.find(item => item.libraryId === selected[0]) : undefined;
-  const savedCount = grouped ? groups.entries.reduce((total, entry) => total + (entry.type === 'recordingGroup' ? entry.fileCount : 1), 0) : items.length;
+  const selectedItem = selected.length === 1 ? available.find(item => item.libraryId === selected[0]) : undefined;
+  const singleDetail = selectedItem ? <aside className="platform-media-library-detail" aria-label="선택한 녹화 정보">
+    <button className="platform-media-x" aria-label="녹화 정보 닫기" onClick={clearSelection}><FluentIcon glyph="\uE711" /></button>
+    <span>저장 영상</span><h2>{privacyMode ? '프라이버시 모드' : selectedItem.title}</h2>
+    <p>{time(selectedItem.duration)} · {size(selectedItem.bytes)}</p>
+    <button className="platform-media-detail-play" disabled={busy || privacyMode} onClick={() => void play(selectedItem)}>재생</button>
+    <button className="recording-library-cloud" disabled={busy || privacyMode} onClick={() => setCloudSource(selectedItem)}>YouTube 보관</button>
+    <button className="danger" disabled={busy} onClick={() => setConfirm(true)}>삭제</button>
+  </aside> : null;
+  const savedCount = grouped ? groups.entries.reduce((total, entry) => total + (entry.type === 'recordingGroup' ? entry.fileCount : 1), 0) : flatItems.length;
   const cloudId = cloudSource && ('libraryId' in cloudSource ? cloudSource.libraryId : cloudSource.jobId);
   const cloudJob = jobs.find(job => job.jobId === cloudId);
   const cloudPending = cloudJob ? mediaJobActive(cloudJob) : !!cloudSource && 'jobId' in cloudSource && mediaJobActive(cloudSource);
   return <section ref={library} className="platform-media-library" data-media-provider={provider} hidden={!active} aria-label="녹화 목록">
-    <header className="platform-media-library-heading library-toolbar"><div><h1>녹화 목록</h1><p>저장 영상 {savedCount.toLocaleString('ko-KR')}개</p></div><button disabled={busy || !selectedItem} onClick={() => selectedItem && void run(() => api.openFolder(selectedItem.libraryId))}>저장 폴더 열기</button></header>
-    <PlatformMediaJobs jobs={jobs} privacyMode={privacyMode} stale={!!refreshError} busy={busy} onCancel={job => void run(() => api.cancel(job.jobId, job.revision))} onRetry={job => void run(() => api.retry(job.jobId, job.revision))} onArchive={job => setCloudSource(job)} />
-    {selected.length > 1 ? <div className="media-selection" role="toolbar" aria-label="선택한 녹화 작업"><span>{selected.length}개 선택</span><button disabled={busy} onClick={clearSelection}>선택 해제</button><button className="danger" disabled={busy} onClick={() => setConfirm(true)}>삭제</button></div> : null}
+    <header className="platform-media-library-heading library-toolbar vault-toolbar">
+      <div><h1>녹화 목록</h1><p>저장 영상 {savedCount.toLocaleString('ko-KR')}개</p></div>
+      <div className="library-tools">
+        {compactSingle && <SelectionPanel count={1}>{singleDetail}</SelectionPanel>}
+        {selected.length > 1 && <div className="media-selection vault-selection" role="toolbar" aria-label="선택한 녹화 작업">
+          <SelectionPanel count={selected.length}>
+            <SelectionReview disabled={busy || !!groupChecks.reading} uncheck={id => setSelected(ids => ids.filter(value => value !== id))}
+              files={available.filter(item => selected.includes(item.libraryId)).map(item => ({
+                id: item.libraryId, title: privacyMode ? "녹화 영상" : displayTitle(item.title),
+                info: privacyMode ? "녹화 영상" : partLabel(item) + fileDate(item) + " · " + time(item.duration), bytes: item.bytes,
+              }))} />
+          </SelectionPanel>
+          <LibraryButton icon="delete" label="삭제" disabled={busy || !!groupChecks.reading} onClick={() => setConfirm(true)} />
+          <LibraryButton icon="clear" label="선택 해제" disabled={busy || !!groupChecks.reading} onClick={clearSelection} />
+        </div>}
+        <LibraryButton icon="folder" label="저장 폴더 열기" disabled={busy || !selectedItem}
+          title={selectedItem ? "선택한 녹화의 저장 폴더 열기" : "녹화 파일 1개를 선택하세요"}
+          onClick={() => selectedItem && void run(() => api.openFolder(selectedItem.libraryId))} />
+        <WorkPanel count={jobs.filter(job => mediaJobActive(job) || job.state === 'failed' || job.state === 'interrupted').length}>
+          {!jobs.length ? <p className="library-work-empty">진행 중인 작업이 없습니다.</p> :
+            <PlatformMediaJobs key={provider} jobs={jobs} privacyMode={privacyMode} stale={!!refreshError} busy={busy}
+              onCancel={job => void run(() => api.cancel(job.jobId, job.revision))}
+              onRetry={job => void run(() => api.retry(job.jobId, job.revision))}
+              onRetrySelected={batch => void run(async () => {
+                let failed = 0;
+                for (const job of batch) {
+                  try { await api.retry(job.jobId, job.revision); }
+                  catch { failed++; }
+                }
+                if (failed) setError(`병합 재시도 ${batch.length}개 중 ${failed}개를 접수하지 못했습니다. 작업 상태를 확인해 주세요.`);
+              })}
+              onArchive={job => setCloudSource(job)} />}
+        </WorkPanel>
+      </div>
+    </header>
     <div className="platform-media-library-layout"><div className="platform-media-library-browse">
-    {!loaded ? <p role="status"><span className="platform-media-spinner" /> 보관함을 불러오는 중</p> : hasEntries ? <div className="platform-media-grid">{grouped ? groups.entries.map(entry => {
+    {!loaded ? <p role="status"><span className="platform-media-spinner" /> 보관함을 불러오는 중</p> : hasEntries ? <div ref={gridRef} className="platform-media-grid">{grouped ? shownEntries.map(entry => {
       if (entry.type === 'video') return deletedIds.has(entry.item.libraryId) ? null : fileCard(entry.item);
       const group = entry.key === openKey && members ? members.group : entry;
-      return <section key={group.key} className="platform-media-group" data-group-key={group.key}><button className="platform-media-group-heading" ref={node => { if (node) groupHeadings.current.set(group.key, node); else groupHeadings.current.delete(group.key); }} aria-expanded={group.key === openKey} aria-controls={group.key === openKey ? groupPanelId : undefined} onClick={event => { event.stopPropagation(); if (event.detail <= 1) chooseGroup(group.key === openKey ? null : group.key); }} onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); }} onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}>
-        <SavedChannel item={group.representative} active={active} privacyMode={privacyMode} api={api} /><span className="platform-media-group-copy"><strong>{privacyMode ? '프라이버시 모드' : displayTitle(group.representative.title)}</strong><small>파일 {group.fileCount}개 · {size(group.totalBytes)}</small></span><span className="platform-media-group-chevron" aria-hidden="true"><FluentIcon glyph="\uE70D" /></span>
-      </button></section>;
-    }) : items.map(fileCard)}</div> : !error && !refreshError ? <p className="platform-media-empty">저장한 영상이 없습니다.</p> : null}
-    {grouped ? groups.cursor && (
-      <LoadMoreButton disabled={busy || groupReading} busy={readIntent === 'moreGroups'} onClick={() => void groupReadRef.current('moreGroups')} />
-    ) : cursor && (
-      <LoadMoreButton disabled={busy} busy={appending} onClick={() => {
-        setAppending(true);
-        void run(async () => {
-          const page = await api.library(provider, cursor);
-          pagesLoaded.current++;
-          setItems(old => [...old, ...page.items.filter(item => !old.some(value => value.libraryId === item.libraryId))]);
-          setCursor(page.cursor ?? null);
-        }).finally(() => setAppending(false));
+      const checked = groupChecks.count(group.key);
+      const name = privacyMode ? '녹화 영상' : displayTitle(group.representative.title);
+      const toggle = () => { if (!busy && !refreshError) { setChecking(true); void groupChecks.toggle(group); } };
+      return <section key={group.key} className={'platform-media-group vault-row' + (checked ? ' is-checked' : '')}
+        {...(!busy && !confirm && !menu && !playback && !cloudSource ? hover.card(group.key) : {})} data-group-key={group.key} aria-busy={groupChecks.reading === group.key}>
+        <SavedChannel item={group.representative} active={active} privacyMode={privacyMode} api={api} />
+        {selected.length > 1 && <GroupCheck selected={checked} total={group.fileCount} label={name + ' 묶음 선택 · ' + group.fileCount + '개'}
+          disabled={busy || !!groupChecks.reading || !!refreshError} toggle={toggle} />}
+        <button type="button" className="platform-media-group-heading vault-body" title="클릭으로 목록 고정/해제 · Ctrl+클릭으로 묶음 선택/해제"
+          ref={node => { if (node) groupHeadings.current.set(group.key, node); else groupHeadings.current.delete(group.key); }}
+          aria-expanded={group.key === openKey} aria-controls={group.key === openKey ? groupPanelId : undefined}
+          onClick={event => {
+            event.stopPropagation();
+            if (event.detail > 1 || groupChecks.reading) return;
+            if (event.ctrlKey || event.metaKey) toggle();
+            else chooseGroup(group.key === pinnedKey && group.key === openKey ? null : group.key);
+          }}
+          onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); }}
+          onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}>
+          {summary(group.representative, group)}
+        </button>
+      </section>;
+    }) : items.map(item => fileCard(item))}</div> : !error && !refreshError ? <p className="platform-media-empty">저장한 영상이 없습니다.</p> : null}
+    {((grouped ? groups.entries.length : flatItems.length) > limit || nextCursor) && (
+      <LoadMoreButton count={columns && !nextCursor ? <> · {Math.min(batch, loadedEntries - limit)}개</> : undefined} disabled={busy || groupReading} busy={appending || readIntent === 'moreGroups'} onClick={() => {
+        if (!columns) { requestNext(); return; }
+        if (loadedEntries < limit && nextCursor) requestNext();
+        else more();
       }} />
     )}
     {error ? <p role="alert" className="platform-media-error">{error}</p> : null}
     {refreshError ? <p role="alert" className="platform-media-error">{refreshError}{grouped ? <button disabled={groupReading || busy} onClick={() => void groupReadRef.current('refresh')}>다시 확인</button> : null}</p> : null}
-    </div>{selectedItem ? <aside className="platform-media-library-detail" aria-label="선택한 녹화 정보"><button className="platform-media-x" aria-label="녹화 정보 닫기" onClick={clearSelection}><FluentIcon glyph="\uE711" /></button><span>저장 영상</span><h2>{privacyMode ? '프라이버시 모드' : selectedItem.title}</h2><p>{time(selectedItem.duration)} · {size(selectedItem.bytes)}</p><button className="platform-media-detail-play" disabled={busy || privacyMode} onClick={() => void play(selectedItem)}>재생</button><button className="recording-library-cloud" disabled={busy || privacyMode} onClick={() => setCloudSource(selectedItem)}>YouTube 보관</button><button className="danger" disabled={busy} onClick={() => setConfirm(true)}>삭제</button></aside> : <div className="platform-media-detail-placeholder" aria-hidden="true" />}</div>
-    {active && grouped ? createPortal(<WindowMotion key={privacyMode ? 'private' : 'visible'} show={!!shownGroup && !!openKey && !!panelStyle}>{shownGroup && openKey && panelStyle ? <div ref={groupPanel} id={groupPanelId} data-media-provider={provider} role="region" aria-label="묶인 녹화 파일" className="platform-media-group-panel" style={panelStyle}>
+    </div>{compactSingle ? null : singleDetail}</div>
+    {active && grouped ? createPortal(<WindowMotion key={privacyMode ? 'private' : 'visible'} show={!!shownGroup && !!openKey && !!panelStyle}>{shownGroup && openKey && panelStyle ? <div key={openKey} ref={groupPanel} {...hover.panel} id={groupPanelId} data-media-provider={provider} role="region" aria-label="묶인 녹화 파일" className="platform-media-group-panel" style={panelStyle}>
       <div className="platform-media-group-panel-toolbar"><span>{members?.items.filter(item => !deletedIds.has(item.libraryId)).length ?? 0} / {shownGroup.fileCount}개 파일</span>{groupReading ? <span className="platform-media-spinner" role="status" aria-label="녹화 파일 갱신 중" /> : null}<button className="platform-media-x" aria-label="녹화 묶음 닫기" onClick={() => chooseGroup(null)}>×</button></div>
-      <div className="platform-media-group-panel-scroll">{!members && !memberError ? <p role="status">녹화 파일을 불러오는 중</p> : null}{memberError ? <div role="alert" className="platform-media-error">{memberError}<button disabled={groupReading || busy} onClick={() => void groupReadRef.current('members')}>다시 확인</button></div> : null}<div className="platform-media-group-files">{members?.items.filter(item => !deletedIds.has(item.libraryId)).map(fileCard)}</div>{members?.cursor ? <LoadMoreButton label="파일 더 보기" disabled={busy || groupReading} busy={readIntent === 'moreMembers'} onClick={() => void groupReadRef.current('moreMembers')} /> : null}</div>
+      <div className="platform-media-group-panel-scroll">{!members && !memberError ? <p role="status">녹화 파일을 불러오는 중</p> : null}{memberError ? <div role="alert" className="platform-media-error">{memberError}<button disabled={groupReading || busy} onClick={() => void groupReadRef.current('members')}>다시 확인</button></div> : null}<div className="platform-media-group-files">{members?.items.filter(item => !deletedIds.has(item.libraryId)).map((item, index) => fileCard(item, index + 1))}</div>{members?.cursor ? <LoadMoreButton label="파일 더 보기" disabled={busy || groupReading} busy={readIntent === 'moreMembers'} onClick={() => void groupReadRef.current('moreMembers')} /> : null}</div>
     </div> : null}</WindowMotion>, document.body) : null}
     {menu ? <><div className="platform-media-dismiss" onClick={() => setMenu(null)} /><div ref={contextMenu} role="menu" className="platform-media-menu" style={{ left: menu.x, top: menu.y }}><button role="menuitem" disabled={busy} onClick={() => { const item = items.find(item => item.libraryId === menu.id); setMenu(null); if (item) void play(item); }}><ContextMenuLabel icon="play">재생</ContextMenuLabel></button><button role="menuitem" disabled={busy || privacyMode} onClick={() => { const item = items.find(item => item.libraryId === menu.id); setMenu(null); if (item) setCloudSource(item); }}><ContextMenuLabel icon="folder">YouTube 보관</ContextMenuLabel></button><button role="menuitem" disabled={busy} onClick={() => { const id = menu.id; setMenu(null); void run(() => api.openFolder(id)); }}><ContextMenuLabel icon="folder">저장 폴더 열기</ContextMenuLabel></button><button role="menuitem" disabled={busy} onClick={() => { setMenu(null); setConfirm(true); }}><ContextMenuLabel icon="remove">삭제</ContextMenuLabel></button></div></> : null}
-    <WindowMotion show={confirm}>{confirm ? <div className="platform-media-confirm-backdrop"><div ref={confirmation} role="alertdialog" aria-modal={active} aria-label="영상 삭제" className="platform-media-confirm"><button className="platform-media-x" aria-label="닫기" onClick={() => setConfirm(false)}>×</button><h2>{selected.length}개 영상을 삭제할까요?</h2><p>저장 파일이 삭제됩니다.</p><button className="danger" disabled={busy} onClick={() => void remove()}>삭제</button></div></div> : null}</WindowMotion>
+    <WindowMotion show={confirm}>{confirm ? <div className="platform-media-confirm-backdrop"><div ref={confirmation} role="alertdialog" aria-modal={active} aria-label="영상 삭제" className="platform-media-confirm"><button className="platform-media-x" aria-label="닫기" onClick={() => setConfirm(false)}>×</button><h2>{deletion.length}개 영상을 삭제할까요?</h2><p>저장 파일이 삭제됩니다.</p>
+      <ul className="vault-delete-targets">{deletion.map(item => <li key={item.libraryId}>{privacyMode ? "녹화 영상" : partLabel(item) + item.title + " · " + savedDate(item.completedAt)} · {size(item.bytes)}</li>)}</ul><button className="danger" disabled={busy} onClick={() => void remove()}>삭제</button></div></div> : null}</WindowMotion>
     <WindowMotion show={!!playback}>{playback ? <div className={`platform-media-player-backdrop${privacyMode ? ' is-private' : ''}`}><div ref={surface} role="dialog" tabIndex={-1} aria-modal={active} aria-label="저장 영상 재생" className={`platform-media-player${hasChat ? ' has-chat' : ''}${controls || paused || ended || playbackError ? ' show-controls' : ''}`}>
       <PlatformReplayPlayer provider={provider} url={playback.url} videoRef={video} active={active} privacyMode={privacyMode}
         title={<>{privacyMode ? '프라이버시 모드' : playback.item.title}<ChatStorageWarning item={playback.item} /></>}

@@ -13,6 +13,30 @@ const render = async (active = true, privacyMode = false) => { await act(async (
 const click = async (target: Element, props: MouseEventInit = {}) => { await act(async () => target.dispatchEvent(new MouseEvent('click', { bubbles: true, ...props }))); };
 const button = (text: string) => [...container.querySelectorAll<HTMLButtonElement>('button')].find(v => v.textContent === text || v.getAttribute('aria-label') === text)!;
 const replayChatSurface = () => { const host = container.querySelector('.platform-replay-chat')!; return host.shadowRoot?.querySelector('.soop-original-chat-root') ?? host; };
+it('reveals the remaining rows across a backend page boundary without reserving an idle pane', async () => {
+  const style = window.getComputedStyle.bind(window);
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(810);
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(128);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, 0, 810, this.classList.contains('platform-media-library') ? 350 : 128);
+  });
+  vi.spyOn(window, 'getComputedStyle').mockImplementation(node => {
+    const css = style(node);
+    if (node.classList.contains('platform-media-grid')) {
+      css.gridTemplateColumns = '262px 262px 262px'; css.rowGap = '12px';
+    }
+    return css;
+  });
+  vi.mocked(api.library).mockResolvedValueOnce({ items: Array.from({length:7}, (_, i) => item(String(i))), cursor:'next' })
+    .mockResolvedValueOnce({ items: [item('7'), item('8'), item('9')] });
+  await render();
+  const count = () => container.querySelectorAll('.platform-media-grid > article').length;
+  expect(container.querySelector('.recording-hint')).toBeNull();
+  expect(count()).toBe(6);
+  await click(button('더 보기'));
+  expect(count()).toBe(10);
+  expect(container.querySelector('.list-more')).toBeNull();
+});
 it('shows a labelled current channel picture for missing historical proof only on active visible cards', async () => {
   api.profile=vi.fn().mockResolvedValue(null); api.currentProfile=vi.fn().mockResolvedValue('data:image/png;base64,AQ==');
   await render(false); expect(api.profile).not.toHaveBeenCalled(); await render(true,true); expect(api.currentProfile).not.toHaveBeenCalled();
@@ -21,14 +45,15 @@ it('shows a labelled current channel picture for missing historical proof only o
   expect(container.querySelector('.platform-media-channel-avatar')).toHaveAttribute('title','현재 채널 사진 · 녹화 당시 사진 아님');
   expect(api.open).not.toHaveBeenCalled();
 });
-it('uses compact profile-first CHZZK composition without poster reads and single focus before multiselect', async () => { await render(); expect(api.thumbnail).not.toHaveBeenCalled(); const cards = container.querySelectorAll('article'); expect(cards[0]!.firstElementChild).toHaveClass('platform-media-channel'); await click(cards[0]!); expect(container.querySelector('.media-selection')).toBeNull(); expect(container.querySelector('.platform-media-library-detail')).toHaveTextContent('저장 영상 a'); await click(cards[1]!, { ctrlKey: true }); expect(container.querySelector('.media-selection')?.textContent).toContain('2개 선택'); expect(api.open).not.toHaveBeenCalled(); });
+it('uses compact profile-first CHZZK composition with local preview reads and single focus before multiselect', async () => { await render(); expect(api.thumbnail).toHaveBeenCalledWith('a'); expect(container.querySelector('.vault-cover img')).toHaveAttribute('src', 'data:image/jpeg;base64,AA=='); const cards = container.querySelectorAll('article'); expect(cards[0]!.firstElementChild).toHaveClass('platform-media-channel'); await click(cards[0]!); expect(container.querySelector('.media-selection')).toBeNull(); expect(container.querySelector('.platform-media-library-detail')).toHaveTextContent('저장 영상 a'); await click(cards[1]!, { ctrlKey: true }); expect(container.querySelector('.media-selection')?.textContent).toContain('2개 선택'); expect(api.open).not.toHaveBeenCalled(); });
 it('keeps partial chat warning beside file info and in replay after refresh', async () => {
   const saved: MediaLibraryItem = { ...item('a'), reference: { ...item('a').reference, kind: 'live' }, chatArchive: { state: 'partial', reasons: ['archive_limit'], originalsRetained: true, assetsIncomplete: false } };
   api.library = vi.fn().mockResolvedValue({ items: [saved] }); api.open = vi.fn().mockResolvedValue({ token: 'partial', url: 'http://platform-media.localhost/partial/media.mp4', item: saved });
   vi.useFakeTimers(); await render();
   const card = container.querySelector('article')!;
-  expect(card.querySelector('.platform-media-file-top')).toHaveTextContent('0:19');
-  expect(card.querySelector('.platform-media-file-bottom')).toHaveTextContent('1.0 MB 저장됨 · 채팅 일부 누락');
+  expect(card.querySelector('.vault-cover')).toHaveTextContent('0:19');
+  expect(card.querySelector('.vault-meta')).toHaveTextContent('1.0 MB');
+  expect(card.querySelector('.vault-tail')).toHaveTextContent('저장됨 · 채팅 일부 누락');
   expect(card.querySelector('.platform-media-chat-warning')).toHaveAttribute('aria-label', '채팅 일부 누락 · 원본 보존');
   await act(async () => card.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
   expect(container.querySelector('.platform-media-player header')).toHaveTextContent('채팅 일부 누락');
@@ -43,8 +68,9 @@ it.each([false, true])('keeps unverified partial chat visibly uncertain in the c
   api.replayChat = vi.fn().mockResolvedValue({ ...savedChatPage(), state: 'empty', items: [], total: 0, partialFile: true });
   vi.useFakeTimers(); await render();
   const card = container.querySelector('article')!;
-  expect(card.querySelector('.platform-media-file-bottom')).toHaveTextContent('1.0 MB 저장됨 · 채팅 상태 확인 필요');
-  expect(card.querySelectorAll('.platform-media-file-bottom')).toHaveLength(1);
+  expect(card.querySelector('.vault-meta')).toHaveTextContent('1.0 MB');
+  expect(card.querySelector('.vault-tail')).toHaveTextContent('저장됨 · 채팅 상태 확인 필요');
+  expect(card.querySelectorAll('.vault-tail')).toHaveLength(1);
   const assertWarning = (scope: Element) => {
     const warning = scope.querySelector('.platform-media-chat-warning')!;
     expect(warning).toHaveAttribute('aria-label', '채팅 상태 확인 필요 · 원본 보존');
@@ -103,8 +129,8 @@ it('keeps empty or future reason uncertainty visible and does not treat a contra
 it.each(['complete', 'unknown'] as const)('distinguishes asset-only and unknown chat status without new card rows: %s', async state => {
   const saved = { ...item('a'), chatArchive: { state, reasons: state === 'unknown' ? ['status_unknown' as const] : [], originalsRetained: state === 'unknown', assetsIncomplete: true } };
   api.library = vi.fn().mockResolvedValue({ items: [saved] }); await render();
-  expect(container.querySelector('.platform-media-file-bottom')).toHaveTextContent(state === 'unknown' ? '채팅 상태 확인 필요' : '이모티콘 일부 누락');
-  expect(container.querySelectorAll('.platform-media-file-bottom')).toHaveLength(1);
+  expect(container.querySelector('.vault-tail')).toHaveTextContent(state === 'unknown' ? '채팅 상태 확인 필요' : '이모티콘 일부 누락');
+  expect(container.querySelectorAll('.vault-tail')).toHaveLength(1);
   expect(container.textContent).not.toContain('채팅 일부 누락');
 });
 it('does not invent chat completion warnings for legacy items without proof', async () => { await render(); expect(container.querySelector('.platform-media-chat-warning')).toBeNull(); });
@@ -113,7 +139,7 @@ it.each(['complete', 'partial', 'interrupted'] as const)('shows truthful raw cap
     captureOutcome: { state, reasons: state === 'complete' ? [] : state === 'partial' ? ['incomplete_structure'] : ['source_interrupted'], excludedUnits: [0, 0], excludedBytes: [0, 0] } };
   api.library = vi.fn().mockResolvedValue({ items: [saved] });
   await render();
-  const status = container.querySelector('.platform-media-file-bottom .platform-media-saved-state')!;
+  const status = container.querySelector('.vault-tail .platform-media-saved-state')!;
   expect(status).toHaveTextContent(state === 'complete' ? '정상' : state === 'partial' ? '일부 저장' : '중단됨');
   expect(status).toHaveClass(state === 'complete' ? 'is-success' : 'is-warning');
   await click(container.querySelector('article')!); expect(container.querySelector('.media-selection')).toBeNull();
@@ -126,11 +152,11 @@ it.each(['youtube', 'soop'] as const)('renders native Unix-seconds completion da
   const saved: MediaLibraryItem = { ...item('dated'), reference: { provider, kind: 'video', externalId: provider === 'soop' ? '209244227' : 'jNQXAC9IVRw' }, completedAt: savedAtSeconds };
   api.library = vi.fn().mockResolvedValue({ items: [saved] });
   await act(async () => root.render(<PlatformMediaLibrary provider={provider} active privacyMode={false} api={api} />));
-  const date = container.querySelector('.platform-media-file-bottom time')!;
+  const date = container.querySelector('.vault-meta time')!;
   expect(date).toHaveTextContent(expectedSavedDate()); expect(date).toHaveTextContent('2026'); expect(date).not.toHaveTextContent('1970');
   expect(saved.completedAt).toBe(savedAtSeconds);
   await act(async () => root.render(<PlatformMediaLibrary provider={provider} active privacyMode api={api} />));
-  expect(container.querySelector('.platform-media-file-bottom time')?.textContent).toBe('');
+  expect(container.querySelector('.vault-meta time')).toBeNull();
 });
 it('uses archived portraits in fixed channel slots without replacing titles or file info', async () => {
   api.profile = vi.fn().mockResolvedValueOnce('data:image/png;base64,AA==').mockResolvedValueOnce(null);
@@ -139,7 +165,7 @@ it('uses archived portraits in fixed channel slots without replacing titles or f
   expect(container.querySelectorAll('.platform-media-channel-avatar')).toHaveLength(2);
   expect(container.querySelectorAll('.platform-media-channel-avatar img')).toHaveLength(1);
   const card = container.querySelector('article')!;
-  expect(card).toHaveTextContent('채널'); expect(card).toHaveTextContent('저장 영상 a'); expect(card.querySelector('.platform-media-file-top')).toHaveTextContent('0:19'); expect(card.querySelector('.platform-media-file-bottom')).toHaveTextContent('1.0 MB');
+  expect(card).toHaveTextContent('채널'); expect(card).toHaveTextContent('저장 영상 a'); expect(card.querySelector('.vault-cover')).toHaveTextContent('0:19'); expect(card.querySelector('.vault-meta')).toHaveTextContent('1.0 MB');
   await act(async () => card.querySelector('.platform-media-channel-avatar img')!.dispatchEvent(new Event('error')));
   expect(card.querySelector('.platform-media-channel-avatar img')).toBeNull();
   expect(card.querySelector('.platform-media-channel-avatar')).toHaveTextContent('채');
@@ -693,6 +719,141 @@ it('selects only visible loaded files and prunes hidden selections without repla
   await click(heading('b')); expect(container.querySelector('video')).toBe(node);
   await render(false); expect(panel()).toBeNull(); expect(container.querySelector('video')).toBe(node);
 });
+it('bridges hover into the portal, keeps the explicit group and shows no focus or single-selection checks', async () => {
+  vi.useFakeTimers(); groupedApi(); await render();
+  const pointer = async (target: Element, type: string, delay: number) => act(async () => {
+    target.dispatchEvent(new MouseEvent(type, {bubbles:true}));
+    await vi.advanceTimersByTimeAsync(delay);
+  });
+  await click(heading('a'));
+  heading('b').focus();
+  expect(container.querySelector('.library-tick')).toBeNull();
+  await pointer(heading('b'), 'pointerover', 180);
+  expect(panel()).toHaveTextContent('저장 영상 b-1');
+  expect(readOpenMediaGroup('youtube')).toBe('a');
+  await pointer(heading('b'), 'pointerout', 90);
+  await pointer(panel(), 'pointerover', 300);
+  expect(panel()).toHaveTextContent('저장 영상 b-1');
+  const files = panel().querySelectorAll('article');
+  await click(files[0]!, {ctrlKey:true});
+  expect(panel().querySelector('.library-tick')).toBeNull();
+  await click(files[1]!, {ctrlKey:true});
+  expect(panel().querySelectorAll('.library-tick')).toHaveLength(2);
+  expect(container.querySelector('.platform-media-library-layout > .vault-review')).toBeNull();
+  const selection = button('선택한 파일 확인');
+  await click(selection);
+  expect(selection).toHaveAttribute('aria-expanded', 'true');
+  await click(selection);
+  expect(heading('b').parentElement!.querySelector('input')).toBeChecked();
+  await pointer(panel(), 'pointerout', 280);
+  expect(panel()).toHaveTextContent('저장 영상 a-1');
+  expect(container.querySelectorAll('.vault-review li')).toHaveLength(2);
+  await click(panel().querySelector('input')!);
+  expect(container.querySelectorAll('.vault-review li')).toHaveLength(3);
+  expect(heading('a').parentElement!.querySelector<HTMLInputElement>('input')!.indeterminate).toBe(true);
+  expect(readOpenMediaGroup('youtube')).toBe('a');
+});
+it('ignores a fly-by, preserves the pinned choice after a preview disappears and never selects on hover', async () => {
+  vi.useFakeTimers(); groupedApi(); await render();
+  const move = (id: string, type: string) => heading(id).dispatchEvent(new MouseEvent(type, {bubbles:true}));
+  await act(async () => {
+    move('b', 'pointerover');
+    await vi.advanceTimersByTimeAsync(60);
+    move('b', 'pointerout');
+    await vi.advanceTimersByTimeAsync(350);
+  });
+  expect(api.groupMembers).not.toHaveBeenCalled();
+  await click(heading('a'));
+  vi.mocked(api.groupMembers!).mockResolvedValueOnce({status:'missing'});
+  await act(async () => {
+    move('b', 'pointerover');
+    await vi.advanceTimersByTimeAsync(190);
+  });
+  expect(heading('b')).toBeNull();
+  expect(heading('a')).toHaveAttribute('aria-expanded','true');
+  expect(readOpenMediaGroup('youtube')).toBe('a');
+  expect(container.querySelector('.vault-selection-panel')).toBeNull();
+  expect(container.querySelector('.library-tick')).toBeNull();
+});
+
+it('retains partial checks across closed groups and confirms only the exact selected files', async () => {
+  groupedApi(); await render();
+  const check = (key: string) => heading(key).parentElement!.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+  heading('a').focus();
+  expect(check('a')).toBeNull();
+  await click(heading('a'), {ctrlKey:true});
+  expect(check('a')).toBeChecked();
+  expect(panel()).toBeNull();
+  await click(heading('a'));
+  await click(panel().querySelector<HTMLInputElement>('input[type=checkbox]')!);
+  await click(heading('a'));
+  expect(check('a')).toBeNull();
+  expect(heading('a')).toHaveTextContent('1 / 2 선택');
+  await click(heading('b'), {ctrlKey:true});
+  expect(check('a').indeterminate).toBe(true);
+  expect(container.querySelector('.media-selection')).toHaveTextContent('3개 선택');
+  expect(container.querySelectorAll('.vault-review li')).toHaveLength(3);
+  expect(container.querySelector('.vault-review')).not.toHaveTextContent('저장 영상 a-1');
+  await click(container.querySelector('.vault-review li button')!);
+  expect(container.querySelectorAll('.vault-review li')).toHaveLength(2);
+  await click(check('a'));
+  expect(container.querySelectorAll('.vault-review li')).toHaveLength(4);
+  await click(heading('a'));
+  await click(panel().querySelector<HTMLInputElement>('input[type=checkbox]')!);
+  await click(heading('a'));
+  expect(container.querySelectorAll('.vault-review li')).toHaveLength(3);
+  await click(button('삭제'));
+  expect(api.delete).not.toHaveBeenCalled();
+  const targets = container.querySelector('.vault-delete-targets')!;
+  expect(targets).not.toHaveTextContent('저장 영상 a-1');
+  expect(targets).toHaveTextContent('저장 영상 a-2');
+  await click(container.querySelector('.platform-media-confirm .danger')!);
+  expect(vi.mocked(api.delete).mock.calls.map(call => call[0]).sort()).toEqual(['a-2','b-1','b-2']);
+});
+it('does not transfer old closed checks to a replacement broadcast while confirming deletion', async () => {
+  vi.useFakeTimers(); groupedApi(); await render();
+  await click(heading('a'), {ctrlKey:true});
+  await click(button('삭제'));
+  vi.mocked(api.groups!).mockResolvedValue({ status:'ready', catalogRevision:'new',
+    entries:[{...group('a'), groupRevision:'replacement'}, group('b')], cursor:null });
+  await tick();
+  await click(container.querySelector('.platform-media-confirm .danger')!);
+  expect(api.delete).not.toHaveBeenCalled();
+  expect(container.querySelector('[role=alert]')).toHaveTextContent('파일이 변경');
+});
+it('loads every page only for an explicit group check and refuses a changed revision', async () => {
+  groupedApi(); await render();
+  const tick = () => heading('a').parentElement!.querySelector<HTMLInputElement>('input[type=checkbox]');
+  expect(api.groupMembers).not.toHaveBeenCalled();
+  const first = { status: 'ready' as const, group: group('a'), items:[recording('a-1')], cursor:'page2' };
+  const second = { status: 'ready' as const, group: group('a'), items:[recording('a-2')], cursor:null };
+  vi.mocked(api.groupMembers!).mockResolvedValueOnce(first)
+    .mockResolvedValueOnce({ ...second, group: { ...group('a'), groupRevision: 'changed' } });
+  await click(heading('a'), {ctrlKey:true});
+  expect(tick()).toBeNull(); expect(container.querySelector('.media-selection')).toBeNull();
+  expect(container.querySelector('[role=alert]')).toHaveTextContent('변경');
+  vi.mocked(api.groupMembers!).mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+  await click(heading('a'), {ctrlKey:true});
+  expect(tick()).toBeChecked(); expect(api.groupMembers).toHaveBeenCalledTimes(4);
+  expect(container.querySelector('.media-selection')).toHaveTextContent('2개 선택');
+});
+it('opens the task panel on demand, retries only checked failed live job revisions and closes on Escape', async () => {
+  const failed = (id: string): MediaJob => ({ jobId:id,requestId:id,reference:recording(id).reference,
+    revision:4,state:'failed',title:id,channelName:'',createdAt:1,receivedBytes:2000 });
+  vi.mocked(api.jobs).mockResolvedValue([failed('one'), failed('two'), { ...failed('ok'), state:'completed' }, { ...failed('vod'), reference:item('vod').reference }]);
+  await render();
+  const trigger = button('녹화 작업');
+  expect(trigger).toHaveAttribute('aria-expanded','false');
+  await click(trigger);
+  expect(trigger).toHaveAttribute('aria-expanded','true');
+  await click(container.querySelectorAll('[role=tab]')[2]!);
+  expect(container.querySelectorAll('.vault-retry-file')).toHaveLength(2);
+  await click(container.querySelector('.vault-retry input')!);
+  await click(button('선택 병합 재시도 (2)'));
+  expect(vi.mocked(api.retry).mock.calls).toEqual([['one',4],['two',4]]);
+  await act(async () => { trigger.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true, cancelable:true })); });
+  expect(trigger).toHaveAttribute('aria-expanded','false');
+});
 it('limits Ctrl+A to loaded members plus VOD and discards the hidden range anchor on collapse', async () => {
   groupedApi();
   vi.mocked(api.groups!).mockResolvedValue({ status: 'ready', catalogRevision: 'one', entries: [group('a'), { type: 'video', key: 'video-v', item: item('v') }, group('b')], cursor: null });
@@ -700,7 +861,7 @@ it('limits Ctrl+A to loaded members plus VOD and discards the hidden range ancho
   await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true })));
   expect(container.querySelector('.media-selection')).toHaveTextContent('3개 선택');
   expect(api.groupMembers).toHaveBeenCalledTimes(1);
-  await click(heading('a')); expect(container.querySelector('.media-selection')).toBeNull();
+  await click(heading('a')); expect(container.querySelector('.media-selection')).toHaveTextContent('3개 선택');
   expect(container.querySelector('article')).toHaveClass('is-focused');
   await click(heading('b')); await click(panel().querySelector('article')!, { shiftKey: true });
   expect(panel().querySelectorAll('.is-focused')).toHaveLength(1);
@@ -755,13 +916,13 @@ it('masks group identity and all member cards without changing count or card geo
   expect(api.thumbnail).not.toHaveBeenCalled();
 });
 it('clears stale channel portraits immediately when a compact group representative changes', async () => {
-  vi.useFakeTimers(); groupedApi(); api.profile = vi.fn().mockResolvedValue('data:image/png;base64,AA=='); await render(); expect(heading('a').querySelector('.platform-media-channel-avatar img')).not.toBeNull();
+  vi.useFakeTimers(); groupedApi(); api.profile = vi.fn().mockResolvedValue('data:image/png;base64,AA=='); await render(); expect(heading('a').parentElement!.querySelector('.platform-media-channel-avatar img')).not.toBeNull();
   let finish!: (value: string | null) => void;
   vi.mocked(api.profile!).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   vi.mocked(api.groups!).mockResolvedValue({ status: 'ready', catalogRevision: 'new', entries: [{ ...group('a'), representative: recording('new') }], cursor: null });
-  await tick(); expect(heading('a').querySelector('.platform-media-channel-avatar img')).toBeNull();
-  await act(async () => finish('data:image/png;base64,AA==')); expect(heading('a').querySelector('.platform-media-channel-avatar img')).toHaveAttribute('src', 'data:image/png;base64,AA==');
-  expect(api.thumbnail).not.toHaveBeenCalled();
+  await tick(); expect(heading('a').parentElement!.querySelector('.platform-media-channel-avatar img')).toBeNull();
+  await act(async () => finish('data:image/png;base64,AA==')); expect(heading('a').parentElement!.querySelector('.platform-media-channel-avatar img')).toHaveAttribute('src', 'data:image/png;base64,AA==');
+  expect(api.thumbnail).toHaveBeenCalledWith('new');
 });
 it('makes departing group content inert while preserving the established close animation', async () => {
   const animations: { done: () => void; cancel: ReturnType<typeof vi.fn> }[] = [];
@@ -788,7 +949,9 @@ it('repositions the real portal on viewport resize and ancestor scrolling, then 
   expect(panel().style.left).toBe(`${expected().left}px`); expect(panel().style.top).toBe(`${expected().top}px`);
   rect = { left: 60, top: 390, bottom: 620, width: 260 };
   await act(async () => window.dispatchEvent(new Event('resize')));
-  expect(panel().style.left).toBe(`${expected().left}px`); expect(panel().style.top).toBe(`${expected().top}px`);
+  expect(panel().style.left).toBe(expected().left + 'px');
+  expect(panel().style.top).toBe('auto');
+  expect(panel().style.bottom).toBe(window.innerHeight - rect.top - 4 + 'px');
   rect = { left: 60, top: 200, bottom: 430, width: 260 };
   await act(async () => container.querySelector('.platform-media-library')!.dispatchEvent(new Event('scroll')));
   expect(panel().style.top).toBe(`${expected().top}px`);
@@ -811,7 +974,8 @@ it('moves the portal with a changed jobs block before a pending member refresh c
   vi.mocked(api.jobs).mockResolvedValue([{ jobId: 'job', requestId: 'job', reference: item('v').reference, revision: 1, state: 'downloading', title: '새 작업', channelName: '', createdAt: 1, receivedBytes: 1000 }]);
   top = 360; await tick();
   expect(container.querySelector('.platform-media-work')).not.toBeNull(); expect(panel().style.top).not.toBe(firstTop);
-  expect(panel().style.top).toBe(`${groupPanelPosition({ left: 20, top, bottom: top + 200, width: 250 }, innerWidth, innerHeight).top}px`);
+  expect(panel().style.top).toBe('auto');
+  expect(panel().style.bottom).toBe(innerHeight - top - 4 + 'px');
   expect(observed).toContain(container.querySelector('.platform-media-work'));
   top = 200;
   await act(async () => callbacks.at(-1)!([], {} as ResizeObserver));

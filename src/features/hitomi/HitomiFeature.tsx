@@ -15,7 +15,7 @@ import { persistNativeCheckpoint } from "../../api/workConsole";
 import { useWorkQueue } from "../../hooks/useWorkQueue";
 import { WorkQueuePanel, QueueSummary, queueProgress } from "../../components/WorkQueuePanel";
 import { backend } from "../../api/backend";
-import { PersonalLibraryProvider } from "../personalLibrary/PersonalLibraryProvider";
+import { PersonalLibraryProvider, usePersonalLibrary } from "../personalLibrary/PersonalLibraryProvider";
 import { PersonalLibraryWorkspace, type SavedItemOpenOptions } from "../personalLibrary/PersonalLibraryWorkspace";
 import { galleryFor, type Bookmark } from "../personalLibrary/api";
 import { useAppShell } from "../../app/AppShell";
@@ -84,6 +84,7 @@ import { ExcludedAlbumDialog } from "../../components/ExcludedAlbumDialog";
 import { GalleryGrid } from "../../components/GalleryGrid";
 import { GalleryGridSkeleton } from "../../components/GalleryGridSkeleton";
 import { GalleryDisplayModeControl } from "../../components/GalleryDisplayModeControl";
+import { RoseSwitch } from "../../components/RoseSwitch";
 import { GalleryIdRangeControl } from "../../components/GalleryIdRangeControl";
 import { GalleryScrollPositionHint } from "../../components/GalleryScrollPositionHint";
 import { ProgressiveGallerySlot } from "../../components/ProgressiveGallerySlot";
@@ -1293,19 +1294,60 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     }
   }, [thumbnailClient]);
 
-  const hydrateFavorites = useCallback(async () => {
+  const favoriteRead = useRef(0);
+  const hydrateFavorites = useCallback(async (silent = false) => {
+    const read = ++favoriteRead.current;
+    if (pendingFavoriteTokens.current.size) return;
     try {
       const result = await backend.favoritesList();
+      if (read !== favoriteRead.current) return;
       if (!result.ok) {
-        showToast(result.error.message);
+        if (!silent) showToast(result.error.message);
         return;
       }
-      setFavoriteRecords(result.data);
-      setFavoriteMetadata(new Set(result.data.map(favoriteToken)));
+      const rows = result.data;
+      const tokens = new Set(rows.map(favoriteToken));
+      setFavoriteRecords(current => current.length === rows.length && current.every((item, i) => {
+        const row = rows[i];
+        return row && item.namespace === row.namespace && item.value === row.value &&
+          item.revision === row.revision && item.updatedAt === row.updatedAt;
+      }) ? current : rows);
+      setFavoriteMetadata(current => current.size === tokens.size && [...current].every(token => tokens.has(token)) ? current : tokens);
     } catch {
-      showToast("즐겨찾기 목록을 불러오지 못했습니다.");
+      if (!silent) showToast("즐겨찾기 목록을 불러오지 못했습니다.");
     }
   }, [showToast]);
+
+  // Mobile writes to the same two stores, outside the desktop's React state.
+  // Check on return and while Hitomi is visible. Never reset the active search, selection or scroll.
+  const reloadLibrary = usePersonalLibrary()?.reload;
+  useEffect(() => {
+    if (!active || !shell.backgroundReady || backend.runtime !== "tauri") return;
+    let disposed = false, running = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = async () => {
+      if (disposed || running || document.hidden) return;
+      running = true;
+      try { await Promise.all([hydrateFavorites(true), reloadLibrary?.(true)]); }
+      finally {
+        running = false;
+        if (!disposed && !document.hidden) timer = setTimeout(check, 12000);
+      }
+    };
+    const resume = () => {
+      clearTimeout(timer);
+      if (!document.hidden && !running) timer = setTimeout(check, 150);
+    };
+    resume();
+    window.addEventListener("focus", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      window.removeEventListener("focus", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [active, shell.backgroundReady, hydrateFavorites, reloadLibrary]);
 
   const hydrateSearchHistory = useCallback(async () => {
     const request = ++searchHistoryRequest.current;
@@ -3497,6 +3539,7 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
     const currentIntent = pendingFavoriteIntents.current.get(token) ?? favoriteMetadata.has(token);
     pendingFavoriteIntents.current.set(token, tutorialFollow || !currentIntent);
     if (pendingFavoriteTokens.current.has(token)) return;
+    ++favoriteRead.current;
     pendingFavoriteTokens.current.add(token);
     let persistedEnabled: boolean | undefined;
     try {
@@ -5780,11 +5823,14 @@ function HitomiFeatureContent({ active, children, navigationRequest, supportedLi
 
 function GroupingControl({ value, onChange, includeGroups = false, includeDays = true }: { value: GalleryGrouping; onChange: (value: GalleryGrouping) => void; includeGroups?: boolean; includeDays?: boolean }) {
   return (
-    <div className="segmented gallery-grouping-control" role="group" aria-label="표시 방식">
-      <button type="button" aria-pressed={value === "all"} className={value === "all" ? "is-active" : ""} onClick={() => onChange("all")}>전체</button>
-      {includeDays ? <button type="button" aria-pressed={value === "day"} className={value === "day" ? "is-active" : ""} onClick={() => onChange("day")}>기간별</button> : null}
-      <button type="button" aria-pressed={value === "artist"} className={value === "artist" ? "is-active" : ""} onClick={() => onChange("artist")}>{includeGroups ? "작가·그룹별" : "작가별"}</button>
-    </div>
+    <RoseSwitch<GalleryGrouping>
+      className="gallery-grouping-control" label="표시 방식" value={value} onChange={onChange}
+      options={[
+        { value: "all", label: "전체" },
+        ...(includeDays ? [{ value: "day" as const, label: "기간별" }] : []),
+        { value: "artist", label: includeGroups ? "작가·그룹별" : "작가별" },
+      ]}
+    />
   );
 }
 

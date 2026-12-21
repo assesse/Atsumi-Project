@@ -1665,6 +1665,62 @@ pub async fn pixiv_discovery(
         Ok(result)
     })).await
 }
+// Reuse the verified PC account without exporting its credentials or upstream URLs.
+type MobileThumbs = VecDeque<(u64, String, String)>;
+static MOBILE_THUMBS: OnceLock<Mutex<MobileThumbs>> = OnceLock::new();
+
+pub(crate) async fn mobile_search(
+    window: tauri::Webview,
+    account: State<'_, account::PixivAccount>,
+    request: PixivSearchRequest,
+) -> Result<(PixivSearchPage, bool, u64), String> {
+    require_main(&window)?;
+    let lease = account.lease(window.app_handle()).await?;
+    blocking(move || {
+        let result = search_with_session(request, &lease)?;
+        lease.check()?;
+        let mut cache = MOBILE_THUMBS.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
+        cache.retain(|(rev, _, _)| *rev == lease.revision());
+        for work in &result.items {
+            if let Some(url) = &work.thumbnail_url {
+                cache.push_back((lease.revision(), work.id.clone(), url.clone()));
+                if cache.len() > 384 { cache.pop_front(); }
+            }
+        }
+        Ok((result, lease.authenticated(), lease.revision()))
+    }).await
+}
+
+pub(crate) async fn mobile_image(
+    window: tauri::Webview,
+    account: State<'_, account::PixivAccount>,
+    id: String,
+    generation: u64,
+    page: u32,
+    thumbnail: bool,
+) -> Result<String, String> {
+    require_main(&window)?;
+    let lease = account.lease(window.app_handle()).await?;
+    if generation != lease.revision() { return Err("다시 탐색해 주세요.".into()); }
+    blocking(move || {
+        let cached = if thumbnail {
+            MOBILE_THUMBS.get().and_then(|cache| cache.lock().ok().and_then(|entries| entries.iter().rev()
+                .find(|(rev, key, _)| *rev == generation && key == &id).map(|(_, _, url)| url.clone())))
+        } else { None };
+        let url = match cached {
+            Some(url) => url,
+            None => detail_with_session(&id, &lease)?.pages.get(page as usize)
+                .ok_or("작품 페이지가 없습니다.")?.preview_url.clone(),
+        };
+        if allowed_url(&url, true)?.path().starts_with("/img-original/") { return Err("미리보기를 확인해 주세요.".into()); }
+        let _permit = MediaPermit::acquire()?;
+        let bytes = limited_body(response_with_session(&url, true, &lease)?, IMAGE_LIMIT)?;
+        let result = display_jpeg(bytes, !thumbnail)?;
+        lease.check()?;
+        Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(result)))
+    }).await
+}
+
 #[tauri::command]
 pub async fn pixiv_search(
     window: tauri::Webview,

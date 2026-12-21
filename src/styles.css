@@ -112,13 +112,15 @@ select:focus-visible {
 }
 
 .app-shell {
+  --rail-duration: 540ms;
+  --rail-motion: var(--rail-duration) cubic-bezier(.32, 0, .18, 1);
   display: grid;
   grid-template-columns: 214px minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-width: 920px;
   background: var(--canvas);
-  transition: grid-template-columns 180ms ease;
+  transition: grid-template-columns var(--rail-motion);
 }
 
 .app-shell.sidebar-collapsed {
@@ -126,41 +128,54 @@ select:focus-visible {
 }
 
 .sidebar {
+  --rail-top: 18px;
+  --brand-height: 76px;
   position: relative;
   z-index: 20;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 18px 14px 12px;
+  padding: var(--rail-top) 14px 12px;
   color: #eaf2f4;
   background: var(--rail);
   border-right: 1px solid #294049;
 }
 
 .brand {
+  position: relative;
   display: flex;
+  flex: none;
   align-items: center;
+  width: 100%;
   gap: 12px;
-  height: 88px;
-  padding: 13px;
+  height: var(--brand-height);
+  /* Align the mark with the nav icons at every rail width. */
+  padding: 0 1.5px;
   overflow: hidden;
-  color: #14232a;
-  background: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.62);
-  border-radius: 7px;
+  text-align: left;
+  color: var(--text);
+  background: transparent;
+  border: 0 solid transparent;
+  box-shadow: none;
 }
 
-.brand img {
+.brand-mark {
+  display: block;
   flex: 0 0 auto;
-  width: 46px;
-  height: 46px;
+  width: 44px;
+  height: 44px;
 }
 
 .brand-copy {
   display: grid;
+  flex: 1;
+  min-width: 0;
+  overflow: clip;
   gap: 3px;
   white-space: nowrap;
 }
+
+.brand-copy > * { width: max-content; }
 
 .brand-copy strong {
   font-size: 24px;
@@ -180,15 +195,35 @@ select:focus-visible {
 .nav-item {
   position: relative;
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) auto;
+  grid-template-columns: 20px minmax(0, 1fr);
+  column-gap: 10px;
   align-items: center;
+  min-width: 0;
   min-height: 48px;
-  padding: 0 12px;
+  padding: 0 12.5px;
   color: #d4e1e5;
   text-align: left;
   background: transparent;
   border: 1px solid transparent;
   border-radius: 6px;
+}
+
+.nav-item > .fluent {
+  justify-self: center;
+}
+
+.nav-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.nav-caption,
+.nav-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .nav-item:hover {
@@ -213,6 +248,7 @@ select:focus-visible {
 }
 
 .nav-count {
+  flex: none;
   min-width: 22px;
   padding: 2px 6px;
   color: #bdeeff;
@@ -240,7 +276,7 @@ select:focus-visible {
 .nav-live-item .nav-item:hover .nav-live-disclosure { color:var(--text); }
 .nav-live-disclosure>.fluent { display:block; font-size:12px; line-height:1; transition:transform 180ms ease; }
 .nav-live-disclosure[data-expanded=true]>.fluent { transform:rotate(90deg); }
-.sidebar-collapsed .nav-live-item>.nav-item { padding-right:20px; }
+.sidebar-collapsed .nav-live-item>.nav-item { padding:0 20px 0 2px; }
 .sidebar-collapsed .nav-live-disclosure { right:0; width:20px; }
 @media(prefers-reduced-motion:reduce) { .nav-live-disclosure>.fluent { transition:none; } }
 
@@ -293,27 +329,46 @@ select:focus-visible {
   .app-shell, .sidebar-boundary::before, .sidebar-boundary > .fluent { transition: none; }
 }
 
-.sidebar-collapsed .brand {
-  justify-content: center;
-  height: 62px;
-  padding: 7px;
-}
-
-.sidebar-collapsed .brand img {
-  width: 42px;
-  height: 42px;
-}
-
-.sidebar-collapsed .brand-copy,
-.sidebar-collapsed .nav-label,
-.sidebar-collapsed .nav-count {
-  display: none;
+/* Leave text in its grid slot so quick reversals start at the current width.
+   The rail itself stays unclipped for the edge control and floating menus. */
+.sidebar-collapsed :is(.brand-copy, .brand-chevron, .nav-caption, .nav-item > .nav-label) {
+  visibility: hidden;
+  opacity: 0;
 }
 
 .sidebar-collapsed .nav-item {
-  grid-template-columns: 1fr;
-  justify-items: center;
-  padding: 0;
+  column-gap: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .brand-notch {
+    transform-box: view-box;
+    transform-origin: 128px 128px;
+    transform: rotate(0turn);
+    transition: transform 800ms cubic-bezier(.34, .04, .3, 1);
+  }
+  .sidebar-collapsed .brand-notch { transform: rotate(1turn); }
+  .brand-copy {
+    /* Fade the leading edge in the gap before it passes behind the mark. */
+    margin-inline-start: -11px;
+    padding-inline-start: 11px;
+    mask-image: linear-gradient(to right, transparent, black 11px);
+    transition: opacity 210ms 170ms, visibility 210ms;
+  }
+  .brand-copy > * { transition: translate 310ms cubic-bezier(.18,.65,.24,1) 150ms; }
+  .sidebar-collapsed .brand-copy { transition: opacity 180ms 70ms, visibility 260ms; }
+  .sidebar-collapsed .brand-copy > * {
+    translate: -102% 0;
+    transition: translate 270ms cubic-bezier(.45,0,.55,1);
+  }
+  .nav-live-disclosure { transition: right var(--rail-motion), width var(--rail-motion); }
+  .sidebar :is(.nav-caption, .nav-item > .nav-label) {
+    transition: opacity 220ms 240ms, translate 250ms ease-out 210ms, visibility 220ms;
+  }
+  .sidebar-collapsed .sidebar :is(.nav-caption, .nav-item > .nav-label) {
+    translate: -6px 0;
+    transition: opacity 150ms, translate 200ms ease-in, visibility 160ms;
+  }
 }
 
 .workspace {
@@ -6955,12 +7010,6 @@ body:has(.toast) .hitomi-pending-toast {
   border-color: var(--line);
 }
 
-.brand {
-  color: var(--text);
-  background: var(--surface-raised);
-  border-color: var(--line-strong);
-}
-
 .brand-copy span,
 .search-symbol,
 .search-box > .fluent:first-child {
@@ -7620,30 +7669,16 @@ dialog::backdrop {
 }
 
 /* Source switcher and Danbooru post mode */
-.brand {
-  position: relative;
-  width: 100%;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.brand:hover,
-.brand.is-open {
-  border-color: rgba(91, 202, 210, 0.82);
-  box-shadow: 0 0 0 2px rgba(68, 184, 194, 0.12);
-}
-
-.brand:focus-visible {
-  outline: 2px solid #68d4dc;
-  outline-offset: 2px;
-}
-
 .brand-chevron {
-  margin-left: auto;
+  position: absolute;
+  right: 10px;
   color: #6f858d;
   font-size: var(--font-size-min);
-  transition: transform 150ms ease;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .brand-chevron { transition: transform 150ms ease, opacity 140ms 320ms, visibility 200ms; }
+  .sidebar-collapsed .brand-chevron { transition: opacity 90ms, visibility 90ms; }
 }
 
 .brand.is-open .brand-chevron {
@@ -7653,17 +7688,17 @@ dialog::backdrop {
 .source-switcher {
   position: absolute;
   z-index: 80;
-  top: 112px;
-  left: 14px;
+  top: calc(var(--rail-top) + var(--brand-height) + 8px);
+  inset-inline: clamp(4px, 10% - 4px, 14px);
+  container: source-menu / inline-size;
   display: grid;
-  gap: 6px;
-  width: calc(100% - 28px);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
   max-height: calc(100dvh - 160px);
   overflow-y: auto;
   box-sizing: border-box;
-  transform-origin: top center;
   animation: source-menu-drop 180ms ease-out;
-  padding: 8px;
+  padding: 8px clamp(2px, 5% - 2px, 8px);
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -7673,6 +7708,8 @@ dialog::backdrop {
 .source-switcher button {
   position: relative;
   min-width: 0;
+  /* Keep each platform under the pointer as the rail changes width. */
+  min-height: 50px;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -7703,32 +7740,28 @@ dialog::backdrop {
 
 .source-switcher strong {
   font-size: 15px;
+  white-space: nowrap;
 }
 
-.source-switcher span {
-  color: #9fb6bd;
-  font-size: var(--font-size-min);
+/* A click can open the menu mid-transition. Fit the actual available width
+   instead of jumping to the destination layout before the rail gets there. */
+@container source-menu (max-width: 150px) {
+  .source-switcher button {
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    padding: 3px 0;
+  }
+  .source-switcher strong {
+    font-size: var(--font-size-min);
+    line-height: 17px;
+    font-weight: 600;
+  }
+  .source-switcher button.is-active::after { display: none; }
 }
 
-.sidebar-collapsed .brand-chevron,
-.sidebar-collapsed .brand-copy {
-  display: none;
-}
-
-.sidebar-collapsed .source-switcher {
-  top: 92px;
-  left: 4px;
-  width: calc(100% - 8px);
-  padding: 3px;
-}
-.sidebar-collapsed .source-switcher button { padding: 8px 2px; flex-direction: column; gap: 4px; justify-content: center; text-align: center; }
-.sidebar-collapsed .source-switcher strong { font-size: var(--font-size-min); }
-.sidebar-collapsed .source-switcher span,.sidebar-collapsed .source-switcher button::after { display: none; }
 .source-switcher .platform-icon { width: 22px; height: 22px; flex: 0 0 22px; object-fit: contain; }
-.brand-copy .brand-platform { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.brand .brand-platform .platform-icon { width: 18px; height: 18px; flex: 0 0 18px; object-fit: contain; }
-.brand-platform > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@keyframes source-menu-drop { from { opacity: 0; transform: translateY(-8px) scaleY(.94); } to { opacity: 1; transform: none; } }
+@keyframes source-menu-drop { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
 @media(prefers-reduced-motion:reduce) { .source-switcher { animation: none; } }
 
 .danbooru-workspace {
@@ -8594,13 +8627,7 @@ dialog::backdrop {
 }
 
 @media (max-width: 1020px) {
-  .brand-chevron {
-    display: none;
-  }
-
-  .source-switcher {
-    top: 92px;
-  }
+  .sidebar { --brand-height: 62px; }
 
   .danbooru-detail-backdrop {
     padding: 10px;

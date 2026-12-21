@@ -465,6 +465,7 @@ impl PlatformMediaService {
             return Err("재생 중인 라이브에서 스크린샷을 저장할 수 있습니다.".into());
         }
         Ok(screenshots::CaptureContext {
+            broadcast_key: status.broadcast_key.clone(),
             download_root: session.download_root.clone(),
             reference: session.reference.clone(),
             title: status.title.clone(),

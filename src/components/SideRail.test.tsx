@@ -229,9 +229,12 @@ describe("SideRail source switcher", () => {
       ]);
       expect(choices.every(choice => choice.querySelector<HTMLImageElement>(".platform-icon")?.getAttribute("src")?.startsWith("data:image/"))).toBe(true);
       expect(container.querySelector(".brand .platform-icon")).not.toBeInTheDocument();
-      expect(container.querySelector(".brand img")).toBeInTheDocument();
+      expect(container.querySelector(".brand svg.brand-mark .brand-notch")).toBeInTheDocument();
       expect(choices[1]).toHaveAttribute("aria-checked", "true");
-      await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+      const escape = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+      await act(async () => window.dispatchEvent(escape));
+      expect(escape.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(banner);
       expect(container.querySelector('[role="menu"]')).not.toBeInTheDocument();
       await act(async () => banner?.click());
       const tourControl = document.createElement("button");

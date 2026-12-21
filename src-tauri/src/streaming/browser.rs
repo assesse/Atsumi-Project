@@ -996,7 +996,9 @@ impl OfficialBrowser {
                             "다른 화면을 저장 중입니다. 잠시 후 다시 시도해 주세요.",
                         )
                     })?;
-                let saved = capture.finish_checked(&request_id, channel, generation, || {
+                let label = self.local_channel_name(channel);
+                let broadcast = self.inner.auto_record.observed_live_key(channel);
+                let saved = capture.finish_checked(&request_id, channel, generation, &label, broadcast, || {
                     self.inner.view.lock().is_ok_and(|state| {
                         state.channel.as_deref() == Some(channel)
                             && state.page_generation == generation

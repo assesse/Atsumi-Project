@@ -232,6 +232,12 @@ impl AutoRecorder {
         core.progress.retain(|id, _| ids.contains(id));
         Ok(())
     }
+    fn local_name(&self, channel: &str) -> Option<String> {
+        let core = self.core.try_lock().ok()?;
+        let entry = core.config.channels.iter().find(|c| c.channel_id == channel)?;
+        let name = entry.channel_name.trim();
+        (!name.is_empty() && name != channel).then(|| name.to_owned())
+    }
     pub fn capture_chat(&self) -> bool {
         self.core.lock().map_or(true, |c| c.config.capture_chat)
     }
@@ -316,6 +322,19 @@ impl AutoRecorder {
         result
     }
     fn update(&self, id: &str, action: Change) -> Result<(), StreamError> {
+        if matches!(action, Change::Resume) {
+            let mut resumed = false;
+            self.edit(|config, observations| {
+                let Some(row) = config.channels.iter_mut().find(|c| c.enabled && c.channel_id == id) else {return};
+                let key = observations.get(id).and_then(Observation::live_key);
+                if row.hold_until_offline || key.as_deref().is_some_and(|value| suppressed(row, value)) {
+                    row.hold_until_offline = false;
+                    row.suppressed_live = None;
+                    resumed = true;
+                }
+            })?;
+            return if resumed {Ok(())} else {Err(control_stale())};
+        }
         if matches!(action, Change::Stop) {
             return self.suppress(id);
         }
@@ -330,7 +349,7 @@ impl AutoRecorder {
                     }
                 }
             }
-            Change::Stop => {}
+            Change::Stop | Change::Resume => {}
         })
     }
     pub fn snapshot(&self) -> Snapshot {
@@ -616,6 +635,54 @@ impl OfficialBrowser {
             }
         }
     }
+    pub(super) fn local_channel_name(&self, channel: &str) -> String {
+        self.inner.auto_record.local_name(channel)
+            .or_else(|| self.inner.favorites.local_name(channel))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn mobile_receivers(&self) -> Vec<serde_json::Value> {
+        self.inner.contexts.hosts().into_iter().filter_map(|host| {
+            let s = host.inner.view.lock().ok()?;
+            if !s.open { return None; }
+            let channel = s.channel.clone()?;
+            let mut row = serde_json::json!({
+                "key": host.label(), "channel": channel, "ready": s.ready,
+                "state": s.status, "job": s.recording, "stopping": s.status == "stopping"
+            });
+            drop(s);
+            row["title"] = host.local_channel_name(&channel).into();
+            Some(row)
+        }).collect()
+    }
+    pub(crate) fn mobile_record(&self, app:&AppHandle, channel:&str, expected_job:Option<&str>, enable:bool) -> Result<(),StreamError> {
+        let channel=normalize_channel_input(channel)?;
+        if !enable {
+            let job=expected_job.filter(|s| !s.is_empty()).ok_or_else(control_stale)?;
+            for host in self.inner.contexts.hosts() {
+                let matches=host.inner.view.lock().is_ok_and(|s|s.channel.as_deref()==Some(&channel)&&s.recording.as_deref()==Some(job));
+                if matches {
+                    let pending=host.request_control(ControlAction::RecordStop)?.pending_control.ok_or_else(control_stale)?;
+                    if !host.inner.view.lock().is_ok_and(|s|s.recording.as_deref()==Some(job)){return Err(control_stale());}
+                    host.confirm_control(app,&pending.id,true,true,self.inner.auto_record.capture_chat())?;
+                    return Ok(());
+                }
+            }
+            return Err(control_stale());
+        }
+        let (host,automatic,needs_start)=self.auto_target(app,&channel)?;
+        if !needs_start{return Ok(());}
+        let until=std::time::Instant::now()+std::time::Duration::from_secs(40);
+        let result=loop {
+            let ready=host.inner.view.lock().is_ok_and(|s|s.channel.as_deref()==Some(&channel)&&s.ready);
+            if ready {break app.state::<AppState>().start_browser_managed_checked(app,Some(host.label()),true,self.inner.auto_record.capture_chat(),Some(&channel));}
+            if std::time::Instant::now()>=until{break Err(unavailable());}
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        };
+        if automatic {self.retire_auto_receiver(host.label());}
+        result
+    }
+
     fn auto_target(
         &self,
         app: &AppHandle,
@@ -1179,6 +1246,7 @@ pub enum Change {
     Enabled { enabled: bool },
     Remove,
     Stop,
+    Resume,
 }
 #[tauri::command]
 pub async fn chzzk_auto_record_snapshot(app: AppHandle, window: Webview) -> ApiResult<Snapshot> {
@@ -1279,6 +1347,17 @@ mod tests {
     }
     const CHANNEL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     #[test]
+    fn screenshot_and_mobile_names_stay_local_and_match_the_exact_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = AutoRecorder::load(dir.path());
+        assert_eq!(registry.local_name(CHANNEL), None);
+        registry.add(CHANNEL.into(), "고다요".into()).unwrap();
+        assert_eq!(registry.local_name(CHANNEL).as_deref(), Some("고다요"));
+        assert_eq!(registry.local_name("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), None);
+        let reopened = AutoRecorder::load(dir.path());
+        assert_eq!(reopened.local_name(CHANNEL).as_deref(), Some("고다요"));
+    }
+    #[test]
     fn optional_missing_extension_does_not_block_player_but_profile_faults_still_do() {
         assert!(can_continue_without_extension(&error(
             "BROWSER_EXTENSION_NOT_FOUND",
@@ -1371,6 +1450,10 @@ mod tests {
             .insert(CHANNEL.into(), observed);
         auto.suppress(CHANNEL).unwrap();
         let loaded = AutoRecorder::load(dir.path());
+        auto.update(CHANNEL, Change::Resume).unwrap();
+        assert!(auto.allowed(CHANNEL, "id:42"));
+        assert!(auto.update(CHANNEL, Change::Resume).is_err());
+        assert!(AutoRecorder::load(dir.path()).allowed(CHANNEL, "id:42"));
         assert!(!loaded.capture_chat());
         assert!(!loaded.allowed(CHANNEL, "id:42"));
         assert!(loaded.allowed(CHANNEL, "id:43"));

@@ -53,7 +53,7 @@ exit 37
   $null = & $windowsPowerShell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $fixtureRunner 2> $fixtureErrors
   if ($LASTEXITCODE -ne 37 -or (Get-Item -LiteralPath $fixtureConfig).LastWriteTimeUtc -ne $written) { throw 'Unchanged config must keep the Cargo cache valid.' }
   $launcher = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'start_debug_app_hidden.ps1') -Raw
-  if ($launcher -notmatch '-File \$developmentRunner' -or $launcher -match 'tauri dev --') {
+  if (-not $launcher.Contains("'-File', ('`"' + `$developmentRunner + '`"')") -or $launcher -match 'tauri dev --') {
     throw 'The desktop launcher still sends bare separators across the -File boundary.'
   }
   $launcherAst = [Management.Automation.Language.Parser]::ParseFile(
@@ -79,6 +79,50 @@ exit 37
   }
   $windowSource = $launcherAst.FindAll({param($node) $node -is [Management.Automation.Language.StringConstantExpressionAst] -and $node.Value.Contains('public static class AtsumiLauncherWindow')}, $true)
   if ($windowSource.Count -ne 1 -or $windowSource[0].Value -match '\$developmentRunner|Test-Path') { throw 'PowerShell code leaked into the window-helper C# source.' }
+  # Run the actual supervision block in an isolated directory. Keep the real
+  # desktop, application process list and production mutex out of the test.
+  $fixtureLaunch = Join-Path $fixtureTools 'start_debug_app_hidden.ps1'
+  $fixtureLog = Join-Path $fixtureRuntime 'debug-launch.log'
+  $lockedLog = Join-Path $fixtureRuntime 'debug-app.stdout.log'
+  $testMutex = 'Local\Atsumi.LaunchTest.' + [Guid]::NewGuid().ToString('N')
+  $supervisor = $launcher.Substring($launcher.IndexOf('$createdNew = $false'))
+  $supervisor = $supervisor.Replace('Local\AtsumiNext.DebugLauncher', $testMutex)
+  $supervisor = $supervisor.Replace('$(git -C $projectRoot branch --show-current)', 'test').Replace('$(git -C $projectRoot rev-parse --short HEAD)', 'test')
+  $prefix = $launcher.Substring(0, $launcher.IndexOf('function Show-AtsumiLaunchFailure'))
+  $notify = @'
+function Show-AtsumiLaunchFailure {
+  param([string]$Detail)
+  $remaining = $null
+  if ([Threading.Mutex]::TryOpenExisting($fixtureLock, [ref]$remaining)) {
+    $remaining.Dispose()
+    exit 87
+  }
+}
+'@
+  $fixtureSource = $prefix + "`n`$fixtureLock = '$testMutex.Runner'`n" + $notify + "`n" + $supervisor
+  [IO.File]::WriteAllText($fixtureLaunch, $fixtureSource)
+  [IO.File]::WriteAllText($fixtureRunner, "Write-Output 'runner output'`n[Console]::Error.WriteLine('runner error')`nexit 37")
+  $held = [IO.File]::Open($lockedLog, 'Create', 'Write', 'None')
+  try {
+    $existing = [Threading.Mutex]::new($true, "$testMutex.Runner")
+    try {
+      & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $fixtureLaunch
+      if ($LASTEXITCODE -ne 73) { throw 'Concurrent runner was not refused.' }
+    } finally { $existing.ReleaseMutex(); $existing.Dispose() }
+    & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $fixtureLaunch
+    if ($LASTEXITCODE -ne 37) { throw "Failed runner or retained mutex: $LASTEXITCODE. $(Get-Content $fixtureLog -Raw)" }
+    $log = Get-Content $fixtureLog -Raw
+    foreach ($channel in @('Output', 'Errors')) {
+      $path = [regex]::Match($log, "(?m)^$channel`: (.+)$").Groups[1].Value.Trim()
+      if (-not $path -or $path -eq $lockedLog -or (Get-Content $path -Raw) -notmatch 'runner (output|error)') {
+        throw "Locked-log fallback failed: $channel."
+      }
+    }
+  } finally { $held.Dispose() }
+  [IO.File]::WriteAllText($fixtureRunner, "Write-Output 'success'`nexit 0")
+  & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $fixtureLaunch
+  if ($LASTEXITCODE -ne 0 -or (Get-Content $lockedLog -Raw) -notmatch 'success') { throw 'Subsequent launch failed.' }
+  Write-Output 'PASS: repeated launch, concurrency, locked outputs, direct runner exit and lock released before error notification.'
   Write-Output 'PASS: occupied-port fallback, no process termination, matching Vite/Tauri origins, unchanged-config cache, Windows PowerShell 5.1 arguments, paths with spaces, exit code and launcher syntax. No app was launched.'
 } finally {
   $env:ATSUMI_DEV_PORT = $previousPort
@@ -86,6 +130,14 @@ exit 37
   foreach ($fixtureFile in @($fixtureRunner, $fixtureFrontend, $fixturePort, $fixtureErrors, $fixtureConfig)) {
     if (Test-Path -LiteralPath $fixtureFile) { Remove-Item -LiteralPath $fixtureFile -Force }
   }
+  if (Test-Path -LiteralPath $fixtureRuntime) {
+    foreach ($logFile in Get-ChildItem -LiteralPath $fixtureRuntime -File) {
+      if ($logFile.Name -match '^debug-(launch|app(\.\d+)?\.(stdout|stderr))\.log$') {
+        Remove-Item -LiteralPath $logFile.FullName -Force
+      }
+    }
+  }
+  if ($fixtureLaunch -and (Test-Path -LiteralPath $fixtureLaunch)) { Remove-Item -LiteralPath $fixtureLaunch -Force }
   foreach ($fixtureDirectory in @($fixtureTools, $fixtureRuntime, $fixtureRoot)) {
     if (Test-Path -LiteralPath $fixtureDirectory) { Remove-Item -LiteralPath $fixtureDirectory }
   }

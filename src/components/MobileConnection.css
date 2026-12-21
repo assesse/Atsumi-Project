@@ -1,0 +1,10 @@
+.mobile-link .mobile-link-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 38px; }
+.mobile-link .mobile-link-row > :first-child { margin: 0 auto 0 0; overflow-wrap: anywhere; }
+.mobile-link .mobile-link-row + .mobile-link-row { margin-top: 6px; }
+.mobile-link .mobile-link-dot { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: currentColor; opacity: .5; }
+.mobile-link .mobile-link-dot.on { background: #50c9a1; opacity: 1; }
+.mobile-link .mobile-link-join { margin: 8px 0; padding: 12px; border-radius: 10px; background: color-mix(in srgb, currentColor 5%, transparent); }
+.mobile-link .mobile-link-join img { margin: 10px auto 0; width: min(240px, 100%); display: block; border-radius: 8px; }
+.mobile-link .text-button.mobile-link-primary { background: var(--accent, #f19db4); color: var(--on-accent, #26181e); font-weight: 600; }
+.mobile-link .mobile-link-code { font-variant-numeric: tabular-nums; font-size: 20px; letter-spacing: .06em; }
+.mobile-link .mobile-link-danger, .mobile-link p[role=alert] { color: #f78089; }
