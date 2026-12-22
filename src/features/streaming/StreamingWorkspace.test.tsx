@@ -143,6 +143,38 @@ describe("one live entry", () => {
       expect(view.container.querySelector('[aria-label="archive"]')).not.toBeNull();
     } finally { await view.close(); }
   });
+  it("waits for the grid and logo before showing CHZZK and skips unrelated or absent transitions", async () => {
+    const view = fixture();
+    try {
+      await view.render({ privacyMode: true });
+      const shell = view.container.querySelector<HTMLElement>(".streaming-shell")!;
+      const notch = view.container.querySelector<SVGPathElement>(".brand-notch")!;
+      const transition = (node: Element, transitionProperty: string) => {
+        let finish!: () => void;
+        const finished = new Promise<void>(resolve => { finish = resolve; });
+        node.getAnimations = () => [{ transitionProperty, playState: "running", finished } as unknown as Animation];
+        return () => { node.getAnimations = () => []; finish(); };
+      };
+      const fold = transition(shell, "grid-template-columns");
+      const turn = transition(notch, "transform");
+      await view.navigate("Explore");
+      expect(view.container.querySelector(".official-explore")).toBeNull();
+      await act(async () => fold());
+      expect(view.container.querySelector(".official-explore")).toBeNull();
+      await act(async () => turn());
+      expect(view.container.querySelector(".official-explore-host")).toHaveTextContent("프라이버시 모드");
+      await view.navigate("메뉴 펼치기");
+      expect(view.container.querySelector(".official-explore")).not.toBeNull();
+      await view.navigate("스크린샷");
+      await view.render({ railCollapsed: true, privacyMode: true });
+      transition(shell, "color");
+      await view.navigate("Explore");
+      expect(view.container.querySelector(".official-explore")).not.toBeNull();
+      expect(base.onToggleRail).not.toHaveBeenCalled();
+      expect(calls.invoke).not.toHaveBeenCalled();
+    } finally { await view.close(); }
+  });
+
   it("keeps the Explore destination across mounts without opening a live receiver", async () => {
     const view = fixture();
     try {

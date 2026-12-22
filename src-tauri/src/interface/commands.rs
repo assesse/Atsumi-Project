@@ -1011,6 +1011,15 @@ impl AppState {
         operation()
     }
 
+    // Only observe work. Never admit an idle merge or preempt a running one
+    // on behalf of a recording card.
+    pub(crate) fn preview_busy(&self) -> bool {
+        self.is_quitting()
+            || crate::streaming::browser_store::work_progress::active()
+            || self.browser.get().is_ok_and(|browser| !browser.active_ids().is_empty())
+            || self.existing_platform_media().is_some_and(|service| !service.active_ids().is_empty())
+    }
+
     pub(crate) fn recording_maintenance_busy(
         &self,
         app: &AppHandle,

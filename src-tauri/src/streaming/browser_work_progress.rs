@@ -32,6 +32,9 @@ impl Drop for Scope {
         CURRENT.with(|c| c.replace(self.prior.take()));
     }
 }
+pub(crate) fn active() -> bool {
+    entries().try_lock().map_or(true, |map| !map.is_empty())
+}
 pub(crate) fn snapshot(id: &str) -> Option<WorkProgress> {
     let entry=entries().lock().ok()?.get(id)?.clone();
     let value=entry.lock().ok()?.clone();

@@ -125,6 +125,42 @@ describe("SideRail source switcher", () => {
       expect(onNavigate).not.toHaveBeenCalled();
     } finally { await act(async () => root.unmount()); container.remove(); }
   });
+  it("reverses an interrupted dismissal and commits a platform choice only once after exit", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const change = vi.fn();
+    try {
+      await act(async () => root.render(<SideRail source="chzzk" view="live" collapsed={false} autoFindCount={0}
+        attentionCount={0} onNavigate={vi.fn()} onSourceChange={change} onToggle={vi.fn()} />));
+      const brand = host.querySelector<HTMLButtonElement>(".brand")!;
+      await act(async () => brand.click());
+      const menu = host.querySelector<HTMLElement>(".source-switcher")!;
+      const exit = () => {
+        let finish!: () => void;
+        const finished = new Promise<void>(resolve => { finish = resolve; });
+        menu.getAnimations = () => [{ transitionProperty: "opacity", finished } as unknown as Animation];
+        return finish;
+      };
+      const previous = exit();
+      await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })));
+      expect(document.activeElement).toBe(brand);
+      expect(brand).toHaveAttribute("aria-expanded", "false");
+      expect(menu).toHaveAttribute("inert");
+      expect(menu).toHaveAttribute("aria-hidden", "true");
+      await act(async () => brand.click());
+      await act(async () => previous());
+      expect(menu).toBeInTheDocument();
+      expect(menu).not.toHaveAttribute("inert");
+      const selected = exit();
+      await act(async () => menu.querySelector<HTMLButtonElement>('[data-tour="source-soop"]')!.click());
+      expect(change).not.toHaveBeenCalled();
+      await act(async () => selected());
+      expect(change).toHaveBeenCalledExactlyOnceWith("soop");
+      expect(menu).not.toBeInTheDocument();
+    } finally { await act(async () => root.unmount()); host.remove(); }
+  });
+
   it("opens from the Atsumi banner and hides unsupported Danbooru navigation", async () => {
     const container = document.createElement("div");
     document.body.append(container);

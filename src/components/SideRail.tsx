@@ -1,5 +1,5 @@
 import { BrowserLauncher } from "../features/browser/BrowserLauncher";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   workspaceRegistry,
   hasCommunity,
@@ -72,7 +72,28 @@ export function SideRail<Source extends ContentSource>({
   liveChannelsOpen = false,
   footer,
 }: SideRailProps<Source>) {
-  const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
+  const [picker, setPicker] = useState<"closed" | "open" | { next?: ContentSource }>("closed");
+  const sourceMenuOpen = picker === "open";
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const switchSource = useEffectEvent(onSourceChange);
+
+  useLayoutEffect(() => {
+    if (typeof picker === "string") return;
+    // Keep the outgoing menu inert. Selecting a different platform replaces
+    // this rail, so finish the short exit before handing off to that workspace.
+    const exit = pickerRef.current?.getAnimations?.().find(animation =>
+      "transitionProperty" in animation && animation.transitionProperty === "opacity");
+    let cancelled = false;
+    const finish = () => {
+      if (cancelled) return;
+      setPicker("closed");
+      if (picker.next) switchSource(picker.next);
+    };
+    if (exit) void exit.finished.then(finish, finish);
+    else finish();
+    return () => { cancelled = true; };
+  }, [picker]);
+
   const common = useCommonNavigation();
   const railRef = useRef<HTMLElement>(null);
   const navigationRef = useRef<HTMLElement>(null);
@@ -106,14 +127,14 @@ export function SideRail<Source extends ContentSource>({
       // The same Escape must not also close the active workspace or request exit.
       event.preventDefault();
       event.stopPropagation();
-      setSourceMenuOpen(false);
+      setPicker({});
       railRef.current?.querySelector<HTMLButtonElement>(".brand")?.focus({ preventScroll: true });
     };
     window.addEventListener("keydown", close, true);
     const pointerDown = (event: PointerEvent) => {
       // The tour's Back/Next controls must not dismiss the menu they are explaining.
       if (event.target instanceof Element && event.target.closest('[data-tutorial-active="true"]')) return;
-      if (event.target instanceof Node && !railRef.current?.contains(event.target)) setSourceMenuOpen(false);
+      if (event.target instanceof Node && !railRef.current?.contains(event.target)) setPicker({});
     };
     const pointerMove = (event: PointerEvent) => {
       if (event.pointerType === "touch") return;
@@ -127,10 +148,10 @@ export function SideRail<Source extends ContentSource>({
       if (a && b && a.width > 0 && b.width > 0 && event.clientX >= Math.min(a.left, b.left)
         && event.clientX <= Math.max(a.right, b.right) && event.clientY >= Math.min(a.top, b.top)
         && event.clientY <= Math.max(a.bottom, b.bottom)) return;
-      setSourceMenuOpen(false);
+      setPicker({});
     };
     const pointerOut = (event: PointerEvent) => {
-      if (event.pointerType !== "touch" && event.relatedTarget === null) setSourceMenuOpen(false);
+      if (event.pointerType !== "touch" && event.relatedTarget === null) setPicker({});
     };
     window.addEventListener("pointerdown", pointerDown);
     window.addEventListener("pointermove", pointerMove);
@@ -156,7 +177,7 @@ export function SideRail<Source extends ContentSource>({
         aria-label={`현재 ${workspace.label} 모드. 소스 전환`}
         aria-haspopup="menu"
         aria-expanded={sourceMenuOpen}
-        onClick={() => setSourceMenuOpen((open) => !open)}
+        onClick={() => setPicker(sourceMenuOpen ? {} : "open")}
       >
         <AtsumiMark />
         <div className="brand-copy">
@@ -165,8 +186,9 @@ export function SideRail<Source extends ContentSource>({
         </div>
         <FluentIcon glyph="\uE70D" className="brand-chevron" />
       </button>
-      {sourceMenuOpen ? (
-        <div className="source-switcher" role="menu" aria-label="콘텐츠 소스 선택">
+      {picker !== "closed" ? (
+        <div ref={pickerRef} className="source-switcher" role="menu" aria-label="콘텐츠 소스 선택"
+          aria-hidden={!sourceMenuOpen || undefined} inert={!sourceMenuOpen}>
           {workspaces.map((option) => (
             <button
               key={option.id}
@@ -175,7 +197,7 @@ export function SideRail<Source extends ContentSource>({
               data-tour={`source-${option.id}`}
               aria-checked={source === option.id}
               className={source === option.id ? "is-active" : ""}
-              onClick={() => { onSourceChange(option.id); setSourceMenuOpen(false); }}
+              onClick={() => setPicker({ next: option.id })}
             >
               <img className="platform-icon" src={platformIcons[option.id]} alt="" aria-hidden="true" />
               <strong>{option.label}</strong>

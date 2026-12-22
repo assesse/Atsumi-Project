@@ -1,7 +1,7 @@
 .streaming-workspace.is-official-explore { padding: 0; overflow: hidden; scrollbar-gutter: auto; }
 .platform-main.has-official-explore { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .platform-main.has-official-explore > .official-explore { grid-row: 1 / -1; }
-.platform-main.has-official-explore > .official-explore ~ .platform-content-boundary { display: none; }
+.platform-main.has-official-explore > .platform-content-boundary { display: none; }
 .official-explore {
   display: flex; flex-direction: column; min-width: 0; min-height: 0;
   height: 100%; color: var(--text); background: var(--workspace);
@@ -39,7 +39,7 @@
 .official-explore .site-explore-tab .site-explore-close { flex: none; padding: 3px; height: 23px; width: 23px; min-height: 0; margin-right: 3px; }
 .official-explore .site-explore-tab button:focus-visible { outline-offset: -2px; }
 
-/* Animate only the rail. On open reserve the finished width immediately, on
+/* Once the native view is attached, animate only the rail. On open reserve the finished width immediately, on
    close release it at the end. The WebView gets one resize, not 10-20 paints. */
 .app-shell.has-explore-rail {
   grid-template-columns: 214px minmax(0,1fr);

@@ -1,3 +1,5 @@
+import { invoke } from '@tauri-apps/api/core';
+vi.mock('@tauri-apps/api/core', { spy: true });
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, it, expect, vi } from 'vitest';
@@ -719,6 +721,28 @@ it('selects only visible loaded files and prunes hidden selections without repla
   await click(heading('b')); expect(container.querySelector('video')).toBe(node);
   await render(false); expect(panel()).toBeNull(); expect(container.querySelector('video')).toBe(node);
 });
+it.each(['youtube', 'soop'] as const)('previews the %s representative without loading its file list', async provider => {
+  vi.useFakeTimers();
+  const ipc = vi.mocked(invoke).mockClear().mockResolvedValueOnce({ duration: 120, done: true, frames: Array(12).fill('AA==') });
+  const files = ['first', 'second'].map(id => {
+    const source = recording(id);
+    return { ...source, reference: { ...source.reference, provider } };
+  });
+  groupedApi([group('a', files)]);
+  await act(async () => root.render(<PlatformMediaLibrary provider={provider} active privacyMode={false} api={api} />));
+  const target = heading('a').querySelector('.vault-cover')!;
+  await act(async () => {
+    target.dispatchEvent(new MouseEvent('pointerenter'));
+    await vi.advanceTimersByTimeAsync(401);
+  });
+  expect(ipc).toHaveBeenCalledWith('recording_preview', {provider, recordingId:'first', known:0});
+  expect(target.querySelector('.vault-scene')).not.toBeNull();
+  expect(api.groupMembers).not.toHaveBeenCalled();
+  expect(heading('a')).toHaveAttribute('aria-expanded','false');
+  await act(async () => root.render(<PlatformMediaLibrary provider={provider} active={false} privacyMode={false} api={api} />));
+  expect(container.querySelector('.vault-scene')).toBeNull();
+});
+
 it('bridges hover into the portal, keeps the explicit group and shows no focus or single-selection checks', async () => {
   vi.useFakeTimers(); groupedApi(); await render();
   const pointer = async (target: Element, type: string, delay: number) => act(async () => {
@@ -729,9 +753,11 @@ it('bridges hover into the portal, keeps the explicit group and shows no focus o
   heading('b').focus();
   expect(container.querySelector('.library-tick')).toBeNull();
   await pointer(heading('b'), 'pointerover', 180);
+  expect(panel()).toHaveTextContent('저장 영상 a-1');
+  await pointer(heading('b').querySelector('.vault-files')!, 'pointerover', 180);
   expect(panel()).toHaveTextContent('저장 영상 b-1');
   expect(readOpenMediaGroup('youtube')).toBe('a');
-  await pointer(heading('b'), 'pointerout', 90);
+  await pointer(heading('b').querySelector('.vault-files')!, 'pointerout', 90);
   await pointer(panel(), 'pointerover', 300);
   expect(panel()).toHaveTextContent('저장 영상 b-1');
   const files = panel().querySelectorAll('article');
@@ -755,7 +781,7 @@ it('bridges hover into the portal, keeps the explicit group and shows no focus o
 });
 it('ignores a fly-by, preserves the pinned choice after a preview disappears and never selects on hover', async () => {
   vi.useFakeTimers(); groupedApi(); await render();
-  const move = (id: string, type: string) => heading(id).dispatchEvent(new MouseEvent(type, {bubbles:true}));
+  const move = (id: string, type: string) => heading(id).querySelector('.vault-files')!.dispatchEvent(new MouseEvent(type, {bubbles:true}));
   await act(async () => {
     move('b', 'pointerover');
     await vi.advanceTimersByTimeAsync(60);

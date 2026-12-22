@@ -768,6 +768,13 @@ impl PlatformMediaService {
         };
         profile::read(&directory)
     }
+    pub(crate) fn preview_source(&self, provider: &str, id: &str) -> Option<crate::recording_preview::Source> {
+        let job = self.inner.state.lock().ok()?.jobs.get(id)
+            .filter(|j| j.state == "completed" && j.reference.provider == provider)?.clone();
+        let item = job.library.as_ref()?;
+        let file = storage::owned_file(&job, item).ok()?;
+        Some((self.cloud_media_tools(), file, item.duration))
+    }
     pub fn thumbnail(&self, library_id: &str) -> Result<Option<String>, String> {
         let state = self.inner.state.lock().map_err(|_| "영상 작업 상태 오류")?;
         let job = state
@@ -796,6 +803,20 @@ impl PlatformMediaService {
         let bytes = fs::read(path).map_err(|_| "미리보기를 읽지 못했습니다.")?;
         if !bytes.starts_with(&[0xff, 0xd8, 0xff]) {
             return Err("미리보기 형식이 올바르지 않습니다.".into());
+        }
+        // Existing sidecars can be the white/black opening frame. Never
+        // replace files in the library just because a card came into view.
+        if crate::streaming::browser_merge::blank_preview(&bytes) {
+            let alternate = job.library.as_ref().and_then(|item| {
+                let media = storage::owned_file(&job, item).ok()?;
+                crate::streaming::browser_merge::preview_frame_at(
+                    &self.cloud_media_tools(), &media, &AtomicBool::new(false),
+                    (item.duration / 2.0).min(180.0),
+                )
+            });
+            if let Some(frame) = alternate.filter(|jpeg| !crate::streaming::browser_merge::blank_preview(jpeg)) {
+                return Ok(Some(format!("data:image/jpeg;base64,{}", STANDARD.encode(frame))));
+            }
         }
         Ok(Some(format!(
             "data:image/jpeg;base64,{}",
@@ -1200,6 +1221,7 @@ impl PlatformMediaService {
         });
         state.jobs.insert(expected.job_id.clone(), next);
         drop(state);
+        crate::recording_preview::completed(&expected.reference.provider, &expected.job_id);
         if let Some(partial) = recording { crate::desktop_notifications::recording_saved(partial); }
         Ok(())
     }
@@ -1322,6 +1344,8 @@ impl PlatformMediaService {
             .and_then(|v| v.duration_since(UNIX_EPOCH).ok())
             .map(|v| v.as_millis() as u64)
             .unwrap_or(0);
+        // Fast input seek, scaled for short clips, bounded for long streams.
+        let poster_at = format!("{:.3}", (duration * 0.15).min(60.0));
         let _poster = process::run(
             &self.inner.tools.ffmpeg,
             &[
@@ -1332,6 +1356,8 @@ impl PlatformMediaService {
                 "-n",
                 "-protocol_whitelist",
                 "file,pipe",
+                "-ss",
+                &poster_at,
                 "-i",
                 "media.mp4",
                 "-frames:v",
@@ -1494,6 +1520,51 @@ mod completion_fence_tests {
             title: job.title.clone(), channel_name: job.channel_name.clone(), bytes: 2048,
             duration: 3.0, sha256: "a".repeat(64), completed_at: 2, modified_millis: 3,
         }
+    }
+
+    #[test]
+    #[ignore = "requires managed media tools"]
+    fn library_preview_skips_a_flat_intro_without_mutating_existing_files() {
+        use crate::streaming::browser_merge::{blank_preview, preview_frame, preview_frame_at};
+        let ffmpeg = PathBuf::from(std::env::var_os("ATSUMI_MERGE_TEST_TOOLS_DIR").unwrap()).join("ffmpeg.exe");
+        let fixture = Fixture::with_decoder(Some(ffmpeg.clone()));
+        let tools = fixture.service.cloud_media_tools();
+        let id = &fixture.job.job_id;
+        let dir = storage::job_dir(&fixture.job.download_root, "soop", id).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("media.mp4");
+        let poster = dir.join("thumbnail.jpg");
+        let mut command = std::process::Command::new(ffmpeg);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        assert!(command.args(["-nostdin", "-v", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=320x180:r=5:duration=7", "-vf", "drawbox=color=white:t=fill:enable=lt(t\\,1)",
+            "-c:v", "mpeg4", "-threads", "1"]).arg(&path).status().unwrap().success());
+        let cancel = AtomicBool::new(false);
+        let before = fs::read(&path).unwrap();
+        let opening = preview_frame_at(&tools, &path, &cancel, 0.0).unwrap();
+        assert!(blank_preview(&opening));
+        assert!(!blank_preview(&preview_frame(&tools, &path, &cancel).unwrap()));
+        fs::write(&poster, &opening).unwrap();
+        {
+            let mut state = fixture.service.inner.state.lock().unwrap();
+            let job = state.jobs.get_mut(id).unwrap();
+            let mut saved = item(job, job.revision);
+            saved.duration = 7.0;
+            saved.bytes = before.len() as u64;
+            saved.modified_millis = 0;
+            job.library = Some(saved);
+            job.state = "completed".into();
+        }
+        let url = fixture.service.thumbnail(id).unwrap().unwrap();
+        let visible = STANDARD.decode(url.strip_prefix("data:image/jpeg;base64,").unwrap()).unwrap();
+        assert!(!blank_preview(&visible));
+        assert_eq!(fs::read(&poster).unwrap(), opening);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
     }
 
     #[test]

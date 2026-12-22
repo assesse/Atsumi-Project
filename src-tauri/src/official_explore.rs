@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Mutex};
 #[path = "youtube/explore.rs"]
 mod yt;
+#[path = "youtube/explore_menu.rs"]
+mod yt_menu;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
@@ -279,7 +281,7 @@ impl Pane {
 // YouTube changes the URL without reloading the document. Observe WebView2's
 // actual history, not a site's title, script message or DOM navigation hints.
 #[cfg(windows)]
-fn observe_history(view: &Webview, site: Site, pane: Arc<Pane>) -> Result<(), String> {
+fn observe_history(view: &Webview, site: Site, pane: Arc<Pane>, nonce: String) -> Result<(), String> {
     use webview2_com::{CoTaskMemPWSTR, HistoryChangedEventHandler};
     use windows::core::{BOOL, PWSTR};
     let app = view.app_handle().clone();
@@ -287,6 +289,9 @@ fn observe_history(view: &Webview, site: Site, pane: Arc<Pane>) -> Result<(), St
         let Ok(core) = wv.controller().CoreWebView2() else {
             return;
         };
+        if site == Site::Youtube && yt_menu::listen(&core, app.clone(), pane.clone(), nonce).is_err() {
+            tracing::warn!("YouTube Explore menu listener unavailable");
+        }
         let mut token = 0;
         let _ = core.add_HistoryChanged(
             &HistoryChangedEventHandler::create(Box::new(move |sender, _| {
@@ -379,8 +384,11 @@ fn create(
             }
             loaded.notify(view.app_handle(), site, Some(payload.url()), None);
         });
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
     let builder = match site {
-        Site::Youtube => builder.initialization_script(include_str!("youtube/ad_filter.js")),
+        Site::Youtube => builder
+            .initialization_script(yt_menu::script(&nonce))
+            .initialization_script(include_str!("youtube/ad_filter.js")),
         Site::Chzzk => builder.initialization_script(include_str!("explore_ads.js")),
         Site::Soop => builder.initialization_script(include_str!("explore_ads.js"))
             .initialization_script(include_str!("soop/original_account.js")
@@ -396,7 +404,7 @@ fn create(
         )
         .map_err(|_| FAILED)?;
     #[cfg(windows)]
-    observe_history(&view, site, pane.clone())?;
+    observe_history(&view, site, pane.clone(), nonce)?;
     Ok(view)
 }
 

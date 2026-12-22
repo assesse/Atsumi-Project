@@ -190,6 +190,7 @@ impl PlatformMediaService {
             persist(self, &mut state, next)?;
         }
         self.inner.ready.notify_all();
+        crate::recording_preview::completed("youtube", &job.job_id);
         // Raw pieces, failed attempts and chat remain untouched here. Cleanup
         // needs the later exact-owned proof and truthful partial-source policy.
         Ok(())

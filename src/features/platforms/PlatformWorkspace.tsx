@@ -89,12 +89,12 @@ export function PlatformWorkspace({ source, active, runtime, onSourceChange, sup
     privacyMode: shell.privacyMode, privacyModePending: shell.privacyModePending,
     onPrivacyModeToggle: () => void shell.togglePrivacyMode(),
   };
-  return <div className={`app-shell platform-shell${menu.className}${menu.collapsed && !immersive ? " sidebar-collapsed" : ""}${immersive ? " is-live-immersive" : ""}`} hidden={!active} inert={!active} style={active ? undefined : { display: "none" }}>
+  return <div ref={menu.shellRef} className={`app-shell platform-shell${menu.className}${menu.collapsed && !immersive ? " sidebar-collapsed" : ""}${immersive ? " is-live-immersive" : ""}`} hidden={!active} inert={!active} style={active ? undefined : { display: "none" }}>
     <LiveEdgePanel edge="left" enabled={immersive} label="메뉴" closeKey={`${videoView}:${active}`} runtime={runtime}>
       {source === "x" ? <SideRail {...rail} source="x" view={xView} onNavigate={setXView} footer={<div className="x-sidebar-slot" ref={setXAccountTarget}/>} /> : source === "youtube" || source === "soop" ? <SideRail {...rail} source={source} view={videoView === "favorites" ? "explore" : videoView} onNavigate={next => { if (next === "explore") setLocalExplore(false); setVideoView(next); }} /> : <SideRail {...rail} source={source} view={imageView} onNavigate={setImageView} />}
     </LiveEdgePanel>
-    <main className={exploring && !savedOnly ? "platform-main has-official-explore" : "platform-main"}>
-      {exploring && active && !savedOnly && <OfficialExplore site={source} tabs={tabs} runtime={runtime} privacy={shell.privacyMode}
+    <main aria-busy={menu.entering || undefined} className={exploring && !savedOnly ? "platform-main has-official-explore" : "platform-main"}>
+      {exploring && active && !savedOnly && !menu.entering && <OfficialExplore site={source} tabs={tabs} runtime={runtime} privacy={shell.privacyMode}
         onOpen={openOfficial} />}
       {source === "youtube" ? <ReloadableView load={loadYouTube} viewProps={{ ...videoProps, officialLive: youtubeLive }} />
         : source === "x" ? <ReloadableView load={loadX} viewProps={{ ...common, view: xView, accountPortalTarget: xAccountTarget, supportedLinkRequest }} />

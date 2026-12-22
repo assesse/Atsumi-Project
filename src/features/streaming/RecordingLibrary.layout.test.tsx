@@ -34,7 +34,7 @@ async function frames(){
     container.querySelectorAll<HTMLInputElement>('input[type=checkbox]').forEach(el => el.toggleAttribute('checked', el.checked));
     for(const [i,node] of [...container.querySelectorAll('.recording-broadcast-group')].entries()){
       node.setAttribute('data-layout-probe','group-'+i);
-      for(const selector of ['.recording-broadcast-heading','.recording-broadcast-files','.recording-broadcast-meta','.recording-broadcast-status'])node.querySelector(selector)?.setAttribute('data-layout-probe',selector.slice(1)+'-'+i);
+      for(const selector of ['.recording-broadcast-heading','.recording-broadcast-files','.vault-cover','.vault-meta','.vault-copy strong','.recorded-channel','.recording-broadcast-status'])node.querySelector(selector)?.setAttribute('data-layout-probe',selector.slice(1)+'-'+i);
     }
     result.push({name:index<0?'collapsed':index===0?'single-overlay':index===3?'batch-selected-progress':'multi-overlay',html:'<main class="streaming-workspace" style="padding:20px;container-type:inline-size;height:100vh;overflow:auto">'+container.innerHTML+'</main>'});
     await act(async()=>root.unmount());container.remove();
@@ -50,7 +50,19 @@ describe.skipIf(!layoutBrowser)('recording broadcast layout in an isolated brows
       const probes=(n:number)=>(results[n]!.geometry as {probes:Record<string,Box>}).probes;
       const baseline=probes(0),groups=Object.entries(baseline).filter(([key])=>key.startsWith('group-'));
       expect(groups.length).toBe(4);
-      expect(baseline['group-1']!.x).toBeGreaterThan(baseline['group-0']!.x);
+      if (width >= 900) expect(baseline['group-1']!.x).toBeGreaterThan(baseline['group-0']!.x);
+      else expect(baseline['group-1']!.y).toBeGreaterThan(baseline['group-0']!.y);
+      for (const [i,[,card]] of groups.entries()) {
+        const cover = baseline['vault-cover-'+i]!;
+        expect(cover.width).toBeGreaterThanOrEqual(372);
+        expect(cover.height).toBeCloseTo(cover.width * 9 / 16, 0);
+        expect(cover.height).toBeCloseTo(card.height, 0);
+        for (const key of ['vault-copy strong','recorded-channel','vault-meta']) {
+          const text = baseline[key+'-'+i]!;
+          expect(text.y).toBeGreaterThan(cover.y + cover.height / 2);
+          expect(text.y + text.height).toBeLessThanOrEqual(cover.y + cover.height);
+        }
+      }
       for(const [,box] of groups)expect(box.height).toBeCloseTo(groups[0]![1].height,1);
       for(const n of [1,2])for(const [key,box] of groups)for(const axis of ["x","y","width","height"] as const)expect(probes(n)[key]![axis],results[n]!.name+key+axis).toBeCloseTo(box[axis],1);
       for(const [scene,index] of [[1,0],[2,2]])expect(probes(scene!)["recording-broadcast-files-"+index]?.position).toBe('absolute');

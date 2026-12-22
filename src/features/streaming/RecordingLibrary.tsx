@@ -140,7 +140,7 @@ function BroadcastGroup({ group, busy, expanded, pinned, hover, selecting, onTog
   const total = group.recordings.reduce((sum, item) => sum + (hasCompletedMerge(item) ? item.merge!.bytes! : item.bytesWritten), 0);
   const state = cardState(group.recordings.find(item => item.status === 'recording') ?? group.recordings.find(needsAttention) ?? group.latest);
   const title = privacy ? "녹화 영상" : group.latest.title || group.latest.channelId;
-  return <section ref={root} {...hover.card(group.key)} tabIndex={-1} onContextMenu={event => onContextMenu(event, group.recordings)} className={`vault-row recording-broadcast-group${group.recordings.length === 1 ? " is-single" : ""}${selectedCount ? " is-checked" : ""}`} data-selection={selectedCount ? selectedCount === selectableCount ? "all" : "some" : "none"} aria-label={privacy ? "방송 녹화 묶음" : `${group.latest.title || group.latest.channelId} 녹화 묶음`}>
+  return <section ref={root} tabIndex={-1} onContextMenu={event => onContextMenu(event, group.recordings)} className={`vault-row recording-broadcast-group${group.recordings.length === 1 ? " is-single" : ""}${selectedCount ? " is-checked" : ""}`} data-selection={selectedCount ? selectedCount === selectableCount ? "all" : "some" : "none"} aria-label={privacy ? "방송 녹화 묶음" : `${group.latest.title || group.latest.channelId} 녹화 묶음`}>
     {selecting && selectableCount > 0 && <GroupCheck selected={selectedCount} total={selectableCount} disabled={busy} toggle={onSelectGroup}
       label={title + " 묶음 선택 · 작업 가능 " + selectableCount + "개"} />}
     <RecordedChannel id={group.latest.id} privacy={privacy} />
@@ -148,13 +148,13 @@ function BroadcastGroup({ group, busy, expanded, pinned, hover, selecting, onTog
       title="클릭으로 목록 고정/해제 · Ctrl+클릭으로 묶음 선택/해제" aria-description={selectedCount ? `${selectedCount}개 파일 선택됨` : undefined}
       onMouseDown={event => { if (event.ctrlKey || event.metaKey || event.shiftKey) event.preventDefault(); }}
       onClick={event => { if (event.ctrlKey || event.metaKey) { event.preventDefault(); onSelectGroup(); } else onToggle(); }}>
-      <LibraryCover key={cover?.merge?.file ?? group.latest.id} id={cover?.id ?? group.latest.id} read={!privacy && cover ? readFrame : undefined}
+      <LibraryCover provider="chzzk" paused={busy} key={cover?.merge?.file ?? group.latest.id} id={cover?.id ?? group.latest.id} read={!privacy && cover ? readFrame : undefined}
         duration={privacy ? "" : displayDuration(cover ?? group.latest)} />
-      <LibrarySummary title={title} count={count} date={privacy ? "" : date((group.recordings[0] ?? group.latest).startedAt)}
+      <LibrarySummary fileHover={hover.badge(group.key)} title={title} count={count} date={privacy ? "" : date((group.recordings[0] ?? group.latest).startedAt)}
         bytes={bytes(total)} checked={selectedCount} expandable
         state={<span className={`recording-library-state recording-broadcast-status is-${state.tone}`} title={state.label}>{state.label}</span>} />
     </button>
-    <div ref={files} id={contentId} className="recording-broadcast-files" role="region" aria-label="묶인 녹화 파일" hidden={!expanded}>
+    <div ref={files} {...hover.panel} id={contentId} className="recording-broadcast-files" role="region" aria-label="묶인 녹화 파일" hidden={!expanded}>
       {expanded ? group.recordings.map((item, index) => card(item, index + 1)) : null}
     </div>
   </section>;

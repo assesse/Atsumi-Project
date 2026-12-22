@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
+import { useRecordingPreview } from './useRecordingPreview';
 import './LibraryRow.css';
 
 type ReadPreview = (id: string) => Promise<string | null>;
@@ -12,8 +13,11 @@ function pump() {
 }
 
 // A row reads just one representative, only when visible. Closing the library releases the image.
-export function LibraryCover({ id, read, duration }: { id: string; read?: ReadPreview; duration: string }) {
+export function LibraryCover({ id, read, duration, provider, paused }: {
+  id: string; read?: ReadPreview; duration: string; provider: 'chzzk' | 'youtube' | 'soop'; paused?: boolean;
+}) {
   const ref = useRef<HTMLSpanElement>(null);
+  const scene = useRecordingPreview(ref, provider, id, !!read && !paused);
   const [frame, setFrame] = useState<{ id: string; data: string }>();
   useEffect(() => {
     setFrame(undefined);
@@ -46,11 +50,14 @@ export function LibraryCover({ id, read, duration }: { id: string; read?: ReadPr
       <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" strokeWidth="1.45">
         <rect x="2" y="5" width="20" height="14" rx="3" /><path d="M10 9l5 3-5 3z" fill="currentColor" />
       </svg>}
-    {duration && <span>{duration}</span>}
+    {scene && <><img alt="" className="vault-scene" src={scene.src} />
+      <i className="vault-timeline"><i style={{ transform: 'scaleX(' + scene.progress + ')' }} /></i></>}
+    {(duration || scene) && <span>{scene?.time ?? duration}</span>}
   </span>;
 }
 
-export function LibrarySummary({ title, count, bytes, date, state, checked, expandable = false }: {
+export function LibrarySummary({ title, count, bytes, date, state, checked, expandable = false, fileHover }: {
+  fileHover?: HTMLAttributes<HTMLSpanElement>;
   title: string; count: number; bytes: string; date: string; state: ReactNode; checked: number; expandable?: boolean;
 }) {
   return <>
@@ -58,7 +65,7 @@ export function LibrarySummary({ title, count, bytes, date, state, checked, expa
       <span className="vault-meta">{date && <time>{date}</time>}<span>{bytes}</span></span>
     </span>
     <span className="vault-tail">{state}
-      <span className={count === 1 && !checked ? "vault-files is-single" : "vault-files"}>{checked ? <b aria-label={checked + '개 선택'}>{checked} / {count} 선택</b> : '파일 ' + count + '개'}
+      <span {...fileHover} className={count === 1 && !checked && !expandable ? "vault-files is-single" : "vault-files"}>{checked ? <b aria-label={checked + '개 선택'}>{checked} / {count} 선택</b> : '파일 ' + count + '개'}
         {expandable && <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m3 6 5 5 5-5" /></svg>}
       </span>
     </span>

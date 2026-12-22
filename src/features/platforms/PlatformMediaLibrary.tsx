@@ -371,9 +371,11 @@ export function PlatformMediaLibrary({ provider, active, privacyMode, api = plat
     return start ? savedDate(start) : '저장 ' + savedDate(item.completedAt);
   };
   const summary = (item: MediaLibraryItem, group?: MediaRecordingGroup) => <>
-    <LibraryCover key={item.libraryId + ":" + item.revision} id={item.libraryId} duration={privacyMode ? '' : time(item.duration)}
+    <LibraryCover provider={provider} paused={!!(busy || confirm || menu || playback || cloudSource)}
+      key={item.libraryId + ":" + item.revision} id={item.libraryId} duration={privacyMode ? '' : time(item.duration)}
       read={active && !privacyMode ? api.thumbnail : undefined} />
-    <LibrarySummary date={fileDate(item)} title={privacyMode ? '프라이버시 모드' : displayTitle(item.title)}
+    <LibrarySummary fileHover={group && !busy && !confirm && !menu && !playback && !cloudSource ? hover.badge(group.key) : undefined}
+      date={fileDate(item)} title={privacyMode ? '프라이버시 모드' : displayTitle(item.title)}
       count={group?.fileCount ?? 1} bytes={size(group?.totalBytes ?? item.bytes)}
       checked={group ? groupChecks.count(group.key) : Number(selected.includes(item.libraryId))}
       state={<span><CaptureState item={item} /><ChatStorageWarning item={item} /></span>} expandable={!!group} />
@@ -460,7 +462,7 @@ export function PlatformMediaLibrary({ provider, active, privacyMode, api = plat
       const name = privacyMode ? '녹화 영상' : displayTitle(group.representative.title);
       const toggle = () => { if (!busy && !refreshError) { setChecking(true); void groupChecks.toggle(group); } };
       return <section key={group.key} className={'platform-media-group vault-row' + (checked ? ' is-checked' : '')}
-        {...(!busy && !confirm && !menu && !playback && !cloudSource ? hover.card(group.key) : {})} data-group-key={group.key} aria-busy={groupChecks.reading === group.key}>
+        data-group-key={group.key} aria-busy={groupChecks.reading === group.key}>
         <SavedChannel item={group.representative} active={active} privacyMode={privacyMode} api={api} />
         {selected.length > 1 && <GroupCheck selected={checked} total={group.fileCount} label={name + ' 묶음 선택 · ' + group.fileCount + '개'}
           disabled={busy || !!groupChecks.reading || !!refreshError} toggle={toggle} />}

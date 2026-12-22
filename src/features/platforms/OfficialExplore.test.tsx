@@ -48,7 +48,7 @@ it.each(["youtube", "soop", "chzzk"] as const)("presents only the fixed %s surfa
   expect(actions()).toEqual(["present"]);
   await render(site,true);
   expect(actions()).toEqual(["present","hide"]);
-  expect(bridge.unlisten).toHaveBeenCalledTimes(2);
+  expect(bridge.unlisten).toHaveBeenCalledTimes(site === "youtube" ? 3 : 2);
   expect(host.textContent).toContain("프라이버시 모드");
 });
 it.each(["soop", "chzzk"] as const)("keeps %s history, rejects foreign events and conceals for a modal", async site => {
@@ -136,4 +136,63 @@ it("ignores a live response for a tab that is no longer selected", async () => {
     expect(open).not.toHaveBeenCalled();
     expect(host.textContent).not.toContain("Old");
   } finally { vi.useRealTimers(); }
+});
+
+function menuHandler() {
+  return bridge.listen.mock.calls.find(([event]) => event === "atsumi:youtube-video-menu")?.[1] as
+    ((event: { payload: unknown }) => void) | undefined;
+}
+it("routes a YouTube card to a distinct canonical tab and ignores its old menu afterwards", async () => {
+  await render("youtube");
+  const send = menuHandler()!;
+  await act(async () => send({payload: [1, "tab", "aB_cD-e1234"]}));
+  expect(host.querySelectorAll('[role=tab]')).toHaveLength(2);
+  expect(bridge.invoke).toHaveBeenCalledWith("official_explore", expect.objectContaining({
+    action: "present", tab: 2, start: "https://www.youtube.com/watch?v=aB_cD-e1234",
+  }));
+  await act(async () => send({payload: [1, "tab", "aB_cD-e1234"]}));
+  expect(host.querySelectorAll('[role=tab]')).toHaveLength(2);
+});
+it("submits only one foreground video to the Atsumi queue, and reports errors", async () => {
+  await render("youtube");
+  const send = menuHandler()!;
+  const id = "aB_cD-e1234";
+  const post = () => send({payload:[1, "download", id]});
+  await act(async () => {
+    for (const payload of [null, [2,"download",id], [1,"download",id+"&t=1"], [1,"delete",id], [1,"download",id,"file"]]) send({payload});
+    post(); post();
+  });
+  expect(bridge.invoke.mock.calls.filter(([method]) => method === "platform_media_download")).toEqual([
+    ["platform_media_download", {reference:{provider:"youtube",kind:"video",externalId:id}, requestId:expect.any(String)}]
+  ]);
+  expect(host.textContent).toContain("다운로드 대기열에 추가했습니다");
+  bridge.invoke.mockResolvedValueOnce({state: "completed"});
+  await act(async () => post());
+  expect(host.textContent).toContain("이미 녹화 목록에 저장된 영상입니다.");
+  bridge.invoke.mockResolvedValueOnce({state: "downloading"});
+  await act(async () => post());
+  expect(host.textContent).toContain("이미 다운로드 중인 영상입니다.");
+  bridge.invoke.mockRejectedValueOnce("설정에서 다운로드 폴더를 먼저 선택하세요.");
+  await act(async () => post());
+  expect(host.textContent).toContain("다운로드 폴더를 먼저 선택하세요");
+  bridge.measure.mockReturnValue({ visible:false, player:null, occlusions:[] });
+  await act(async () => resize());
+  await act(async () => post());
+  await render("youtube",true);
+  await act(async () => post());
+  expect(host.textContent).not.toContain("다운로드 폴더");
+  expect(bridge.invoke.mock.calls.filter(([name]) => name === "platform_media_download")).toHaveLength(4);
+});
+it("routes a verified live card to Live without queuing it", async () => {
+  await render("youtube");
+  const id = "aB_cD-e1234", url = "https://www.youtube.com/watch?v=" + id;
+  const live = { id, kind:"video", isLive:true, title:"LIVE", author:"Demo", url };
+  bridge.invoke.mockResolvedValueOnce(live);
+  await act(async () => menuHandler()!({payload:[1,"live",id]}));
+  expect(open).toHaveBeenCalledExactlyOnceWith(live);
+  expect(bridge.invoke.mock.calls.some(([key]) => key === "platform_media_download")).toBe(false);
+});
+it.each(["soop","chzzk"] as const)("keeps YouTube menu events out of %s", async site => {
+  await render(site);
+  expect(menuHandler()).toBeUndefined();
 });

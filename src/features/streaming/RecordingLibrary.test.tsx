@@ -1,3 +1,5 @@
+import { invoke } from '@tauri-apps/api/core';
+vi.mock('@tauri-apps/api/core', { spy: true });
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -302,6 +304,26 @@ describe("recording library", () => {
     expect(bottom?.querySelector('.official-browser-saved-chat-warning')).not.toBeNull();
     expect(container).not.toHaveTextContent('종료 정보');
   });
+  it("previews the completed recording of the group, never opens files on the image, and respects privacy", async () => {
+    vi.useFakeTimers();
+    try {
+      const ipc = vi.mocked(invoke).mockClear().mockResolvedValueOnce({ duration: 120, done: true, frames: Array(12).fill('AA==') });
+      const records = [merged("ready"), item("not-ready")].map(r => ({ ...r, channelId: "same", broadcastKey: "id:99" }));
+      await render(records);
+      const heading = container.querySelector<HTMLElement>('.recording-broadcast-heading')!;
+      await act(async () => {
+        heading.querySelector('.vault-cover')!.dispatchEvent(new MouseEvent("pointerenter"));
+        await vi.advanceTimersByTimeAsync(401);
+      });
+      expect(ipc).toHaveBeenCalledWith('recording_preview', {provider:'chzzk', recordingId:'ready', known:0});
+      expect(heading.querySelector('.vault-scene')).not.toBeNull();
+      expect(heading).toHaveAttribute('aria-expanded','false');
+      await render(records, null, true);
+      expect(heading.querySelector('.vault-scene')).toBeNull();
+      expect(heading.querySelector('.vault-timeline')).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("previews on hover without pinning and only shows ticks during multiselect", async () => {
     vi.useFakeTimers();
     try {
@@ -314,6 +336,9 @@ describe("recording library", () => {
       expect(checks()).toHaveLength(0);
       await act(async () => {
         heading.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+        await vi.advanceTimersByTimeAsync(210);
+        expect(cards()).toHaveLength(0);
+        heading.querySelector(".vault-files")!.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
         await vi.advanceTimersByTimeAsync(200);
       });
       expect(cards()).toHaveLength(3);

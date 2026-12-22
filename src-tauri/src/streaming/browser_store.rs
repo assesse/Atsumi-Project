@@ -1091,6 +1091,10 @@ impl BrowserCaptureStore {
     /// Trusted-main lookup; neither the filename nor the output root is taken
     /// from an IPC caller. Validate a derivative without hashing a whole video.
     pub fn merged_file(&self, id: &str) -> Result<PathBuf, StreamError> {
+        self.merged_preview_source(id).map(|(file, _)| file)
+    }
+
+    pub(crate) fn merged_preview_source(&self, id: &str) -> Result<(PathBuf, f64), StreamError> {
         validate_id(id)?;
         self.ensure_recovered(id)?;
         let state = self.lock()?;
@@ -1118,7 +1122,7 @@ impl BrowserCaptureStore {
         {
             return Err(storage());
         }
-        Ok(file)
+        Ok((file, merge.duration_seconds.unwrap_or(recording.duration_seconds)))
     }
 
     pub(crate) fn replay_source(&self, id: &str) -> Result<BrowserReplaySource, StreamError> {

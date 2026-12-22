@@ -7309,7 +7309,7 @@ dialog::backdrop {
   max-height: calc(100dvh - 160px);
   overflow-y: auto;
   box-sizing: border-box;
-  animation: source-menu-drop 180ms ease-out;
+  transition: opacity 180ms ease-out, transform 180ms ease-out;
   padding: 8px clamp(2px, 5% - 2px, 8px);
   background: var(--surface);
   border: 1px solid var(--line);
@@ -7373,8 +7373,17 @@ dialog::backdrop {
 }
 
 .source-switcher .platform-icon { width: 22px; height: 22px; flex: 0 0 22px; object-fit: contain; }
-@keyframes source-menu-drop { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
-@media(prefers-reduced-motion:reduce) { .source-switcher { animation: none; } }
+@starting-style {
+  .source-switcher { opacity: 0; transform: translateY(-8px); }
+}
+.source-switcher[inert] {
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-8px);
+  transition-duration: 140ms;
+  transition-timing-function: ease-in;
+}
+@media (prefers-reduced-motion: reduce) { .source-switcher { transition: none; } }
 
 .danbooru-workspace {
   display: grid;

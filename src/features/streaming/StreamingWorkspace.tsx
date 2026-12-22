@@ -79,13 +79,13 @@ export function StreamingWorkspace({ runtime, active, railCollapsed, onToggleRai
   }, [active, runtime, view, privacyMode]);
   const rail = useExploreRail(active && view === "explore" && runtime === "tauri" && !tutorialActive, railCollapsed, onToggleRail);
   if (!active) return null;
-  return <div className={`app-shell streaming-shell${rail.className}${rail.collapsed && !immersive ? " sidebar-collapsed" : ""}${immersive ? " is-live-immersive" : ""}`} hidden={!active} style={active ? undefined : { display: "none" }}>
+  return <div ref={rail.shellRef} className={`app-shell streaming-shell${rail.className}${rail.collapsed && !immersive ? " sidebar-collapsed" : ""}${immersive ? " is-live-immersive" : ""}`} hidden={!active} style={active ? undefined : { display: "none" }}>
     <LiveEdgePanel edge="left" enabled={immersive} label="메뉴" closeKey={view} runtime={runtime}>
       <SideRail source="chzzk" view={view} collapsed={immersive ? false : rail.collapsed} autoFindCount={0} attentionCount={0} onNavigate={navigate} onSourceChange={onSourceChange} onToggle={rail.toggle} onSettings={onOpenSettings} privacyMode={privacyMode} privacyModePending={privacyModePending} onPrivacyModeToggle={onPrivacyModeToggle} />
     </LiveEdgePanel>
-    <main className={`streaming-workspace${view === "live" ? " is-official-view is-unified-live" : view === "explore" ? " is-official-explore" : ""}`}>
+    <main aria-busy={rail.entering || undefined} className={`streaming-workspace${view === "live" ? " is-official-view is-unified-live" : view === "explore" ? " is-official-explore" : ""}`}>
       {view === "live" ? <MadoWorkspace runtime={runtime} privacy={privacyMode} tutorialActive={tutorialActive} onWatchingChange={setWatching} unifiedLive onLeave={() => {}} supportedLinkRequest={channelRequest} onSupportedLinkHandled={() => setChannelRequest(null)} officialLive={officialLive} onOfficialLiveHandled={() => setOfficialLive(null)} />
-        : view === "explore" ? <OfficialExplore site="chzzk" runtime={runtime} privacy={privacyMode}
+        : view === "explore" ? !rail.entering && <OfficialExplore site="chzzk" runtime={runtime} privacy={privacyMode}
           tabs={tabs} onOpen={target => { setChannelRequest(null); setOfficialLive(target); setView("live"); }} />
         : view === "screenshots" ? <ScreenshotLibrary runtime={runtime} privacy={privacyMode} />
         : <OfficialBrowserPanel runtime={runtime} active={active} view="recordings" privacyMode={privacyMode} />}

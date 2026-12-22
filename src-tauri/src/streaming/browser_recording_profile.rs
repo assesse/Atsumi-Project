@@ -20,6 +20,14 @@ fn recording(app: &AppHandle, id: &str) -> Result<BrowserRecording, StreamError>
         .find(|r| r.id == id && !r.deletion_pending)
         .ok_or_else(unavailable)
 }
+pub(crate) fn preview_source(app: &AppHandle, id: &str) -> Option<crate::recording_preview::Source> {
+    let host = host(app).ok()?;
+    let tools = host.inner.merges.relay_media_tools()?;
+    let store = host.inner.store.lock().ok()?.clone();
+    let (file, duration) = store.merged_preview_source(id).ok()?;
+    Some((tools, file, duration))
+}
+
 #[tauri::command]
 pub async fn chzzk_recording_thumbnail(
     app: AppHandle,

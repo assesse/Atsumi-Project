@@ -435,7 +435,9 @@ fn worker(shared: Arc<Shared>) {
             if let Ok(store) = shared.store.lock() {
                 match result {
                     Ok(output) => {
-                        if store.complete_merge(&job, output).is_err() {
+                        if store.complete_merge(&job, output).is_ok() {
+                            crate::recording_preview::completed("chzzk", &job.recording.id);
+                        } else {
                             let _ = store.fail_merge(
                                 &job,
                                 BrowserMergeStatus::Failed,
@@ -688,15 +690,63 @@ enum ToolOutput {
 }
 /// Drain both pipes even when their retained data reaches its bound. There is
 /// exactly one child and two short-lived readers, and every exit joins all three.
-// A single bounded frame goes to memory. No replay, merge or thumbnail file is created.
+// Check only small local JPEGs. The 5th..95th percentile range ignores
+// compression noise, small watermarks and logos on an otherwise flat intro.
+pub(crate) fn blank_preview(bytes: &[u8]) -> bool {
+    use image::{ImageFormat, ImageReader};
+    if bytes.len() > MAX_INFO {
+        return false;
+    }
+    let reader = ImageReader::with_format(std::io::Cursor::new(bytes), ImageFormat::Jpeg);
+    if !matches!(reader.into_dimensions(), Ok((1..=1024, 1..=1024))) {
+        return false;
+    }
+    let Ok(image) = image::load_from_memory_with_format(bytes, ImageFormat::Jpeg) else {
+        return false;
+    };
+    let gray = image.into_luma8();
+    let mut levels = [0u32; 256];
+    for &luma in gray.as_raw() {
+        levels[luma as usize] += 1;
+    }
+    let trim = gray.as_raw().len() as u32 / 20;
+    let mut sum = 0;
+    let dark = levels.iter().position(|&n| { sum += n; sum > trim }).unwrap_or(0);
+    sum = 0;
+    let light = levels.iter().rposition(|&n| { sum += n; sum > trim }).unwrap_or(255);
+    light.saturating_sub(dark) < 12
+}
+
+// Keep the original frame for normal starts and very short recordings. An
+// empty title card gets a single bounded seek without changing the source.
 pub(crate) fn preview_frame(tools: &MediaTools, path: &Path, cancel: &AtomicBool) -> Option<Vec<u8>> {
+    let first = preview_frame_at(tools, path, cancel, 0.0)?;
+    if blank_preview(&first) && !cancel.load(Ordering::Acquire) {
+        if let Some(later) = preview_frame_at(tools, path, cancel, 5.0) {
+            if !blank_preview(&later) {
+                return Some(later);
+            }
+        }
+    }
+    (!cancel.load(Ordering::Acquire)).then_some(first)
+}
+
+pub(crate) fn preview_frame_at(
+    tools: &MediaTools,
+    path: &Path,
+    cancel: &AtomicBool,
+    seconds: f64,
+) -> Option<Vec<u8>> {
     let mut cmd = Command::new(&tools.ffmpeg);
+    if seconds.is_finite() && seconds > 0.0 {
+        cmd.args(["-ss", &format!("{seconds:.3}")]);
+    }
     cmd.args(["-nostdin", "-v", "error", "-protocol_whitelist", "file",
         "-format_whitelist", "mov,matroska,webm", "-threads", "1", "-i"])
         .arg(path)
         .args(["-an", "-sn", "-dn", "-map", "0:v:0", "-frames:v", "1",
             "-filter_threads", "1", "-vf",
-            "scale=400:226:force_original_aspect_ratio=decrease:force_divisible_by=2",
+            "scale=640:360:force_original_aspect_ratio=decrease:force_divisible_by=2",
             "-threads", "1", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "pipe:1"]);
     let ToolOutput::Bytes(bytes) = run_tool(cmd, cancel, Duration::from_secs(9), false, None).ok()? else {
         return None;

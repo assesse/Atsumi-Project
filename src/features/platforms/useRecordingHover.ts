@@ -15,7 +15,7 @@ export function useRecordingHover(scope: string, enabled: boolean) {
     hold();
     if (key) timer.current = setTimeout(reset, 230);
   };
-  const card = (id: string) => ({
+  const badge = (id: string) => ({
     onPointerEnter(event: PointerEvent<HTMLElement>) {
       if (!enabled || event.pointerType === 'touch') return;
       hold();
@@ -24,5 +24,5 @@ export function useRecordingHover(scope: string, enabled: boolean) {
     onPointerLeave: leave,
     onPointerCancel: reset,
   });
-  return { key: enabled ? key : null, reset, card, panel: { onPointerEnter: hold, onPointerLeave: leave } };
+  return { key: enabled ? key : null, reset, badge, panel: { onPointerEnter: hold, onPointerLeave: leave } };
 }

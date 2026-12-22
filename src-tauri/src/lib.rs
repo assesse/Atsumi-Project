@@ -34,6 +34,7 @@ pub mod pinterest;
 pub mod pixiv;
 pub mod platform_media;
 mod platform_media_ipc;
+mod recording_preview;
 pub(crate) mod platform_native_geometry;
 pub(crate) mod platform_native_capture;
 pub(crate) mod platform_native_player_intent;
@@ -1612,6 +1613,7 @@ pub fn run_with_context(mut context: tauri::Context<tauri::Wry>) -> tauri::Resul
         .setup(move |app| {
             startup::mark("native_setup");
             desktop_notifications::install(&app.config().identifier);
+            recording_preview::install(app.handle());
             ui_diagnostics::install(app.handle())?;
             if let Err(error) = local_control::install(app.handle()) {
                 tracing::warn!(%error, "local rescue channel unavailable");
@@ -1822,6 +1824,7 @@ pub fn run_with_context(mut context: tauri::Context<tauri::Wry>) -> tauri::Resul
             platform_media_ipc::platform_media_library_groups,
             platform_media_ipc::platform_media_library_group_members,
             platform_media_ipc::platform_media_thumbnail,
+            platform_media_ipc::recording_preview,
             platform_media_ipc::platform_media_profile,
             platform_media_ipc::platform_media_replay_chat,
             platform_media_ipc::platform_media_live_open,

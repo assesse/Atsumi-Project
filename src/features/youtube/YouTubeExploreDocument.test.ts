@@ -3,6 +3,7 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import koreanAds from "../../../src-tauri/src/explore_ads.js?raw";
 import ads from "../../../src-tauri/src/youtube/ad_filter.js?raw";
+import menu from "../../../src-tauri/src/youtube/explore_menu.js?raw";
 import sample from "../../../src-tauri/src/youtube/explore_sample.js?raw";
 
 const id = "abcdefghijk";
@@ -198,5 +199,64 @@ describe("YouTube Explore player documents", () => {
     }
     const ad=fixture({ad:true}); ad.install();
     expect(ad.media.currentTime).toBe(ad.media.duration);
+  });
+});
+
+describe("YouTube Explore video menu", () => {
+  function scene(body: string, page = url) {
+    const doc = document.implementation.createHTMLDocument("Explore");
+    doc.body.innerHTML = body;
+    const handlers = new Map<string, (e: object) => void>();
+    const postMessage = vi.fn();
+    const selection = {isCollapsed: true};
+    const window: Record<string, unknown> = { chrome: { webview: {postMessage} }, getSelection: () => selection,
+      addEventListener: (name:string, handler:(e:object)=>void) => handlers.set(name,handler) };
+    window.top = window;
+    runInNewContext(menu, {document:doc, window, Element, URL, location:new URL(page), innerWidth:800,innerHeight:480});
+    const show = (selector:string, trusted=true) => {
+      const preventDefault = vi.fn();
+      const shadow = vi.spyOn(Element.prototype,"attachShadow");
+      try {
+        handlers.get("contextmenu")?.({ target: doc.querySelector(selector), isTrusted: trusted, clientX:799, clientY:479,
+          preventDefault, stopImmediatePropagation:vi.fn() });
+        const root = shadow.mock.results[0]?.value as ShadowRoot | undefined;
+        expect(preventDefault).toHaveBeenCalledTimes(root ? 1 : 0);
+        return root;
+      } finally { shadow.mockRestore(); }
+    };
+    return {show, postMessage, handlers, selection};
+  }
+  it.each(["/watch?v=abcdefghijk&list=PL123456", "/shorts/abcdefghijk", "/live/abcdefghijk",
+    "https://youtu.be/abcdefghijk?t=10"])("finds a video at %s, including its inline preview", href => {
+    const f = scene(`<yt-lockup-view-model><a href="${href}"><img></a><video></video></yt-lockup-view-model>`);
+    expect(f.show("img",false)).toBeUndefined();
+    expect(f.show("img")?.textContent).toContain("새 탭에서 열기");
+    const root = f.show("video")!;
+    const buttons = root.querySelectorAll("button");
+    expect(Array.from(buttons, el => el.textContent)).toEqual(["새 탭에서 열기","다운로드","영상 링크 복사"]);
+    buttons[1]!.click();
+    expect(f.postMessage).not.toHaveBeenCalled();
+    f.handlers.get("yt-navigate-start")?.({});
+    expect(root.host.isConnected).toBe(false);
+  });
+  it("does not steal edit, channel, malformed link, ad or text-selection menus", () => {
+    const f = scene(`<ytd-video-renderer><a href="${url}">Video</a><input><button>More</button>
+      <a id="channel" href="https://youtube.com/@sample">Channel</a>
+      <a id="other" href="https://notyoutube.test/watch?v=abcdefghijk">External</a>
+      <a id="bad" href="${url}&v=other">Ambiguous</a>
+      <ytd-ad-slot-renderer><a href="${url}">Ad</a></ytd-ad-slot-renderer></ytd-video-renderer>`);
+    for (const selector of ["input","button","#channel","#other","#bad","ytd-ad-slot-renderer a"])
+      expect(f.show(selector)).toBeUndefined();
+    f.selection.isCollapsed = false;
+    expect(f.show("a")).toBeUndefined();
+    expect(scene('<a href="'+url+'"></a>',"https://accounts.google.com/").show("a")).toBeUndefined();
+  });
+  it("replaces download with watch for an on-air card and recognizes the current player", () => {
+    const live = scene(`<ytd-video-renderer><a href="${url}"></a><span overlay-style="LIVE"></span></ytd-video-renderer>`);
+    const body = live.show("a")?.querySelector('[role=menu]')?.textContent;
+    expect(body).toContain("라이브에서 보기");
+    expect(body).not.toContain("다운로드");
+    expect(scene('<div id="movie_player"><video></video></div>').show("video")).toBeDefined();
+    expect(scene('<div id="movie_player" class="ad-showing"><video></video></div>').show("video")).toBeUndefined();
   });
 });

@@ -4,6 +4,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { isSupportedLinkRequest, type SupportedLinkRequest } from "../../app/supportedLinkNavigation";
 import { measureNativePlayerGeometry, observeNativePlayerGeometry, type NativeViewport } from "./nativePlayerGeometry";
 import { ExploreTabBar, providers, type ExploreTabs, type YouTubeSample } from "./ExploreTabs";
+import { createYouTubeApi } from "../youtube/api";
+import { mediaJobActive, platformMediaApi } from "./platformMedia";
 import "./OfficialExplore.css";
 
 type Site = keyof typeof providers;
@@ -50,13 +52,14 @@ export function OfficialExplore({ site, runtime, privacy, onOpen, tabs }: Props)
   const slot = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState<Page>();
   const [error, setError] = useState("");
+  const [menuNotice, setMenuNotice] = useState("");
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
   const enabled = runtime === "tauri" && !privacy && site === tabs.site;
   const title = providers[site];
   useLayoutEffect(() => {
     const host = slot.current;
-    setError(""); setPage(undefined);
+    setError(""); setPage(undefined); setMenuNotice("");
     if (!enabled || !host) return;
     const epoch = ++generation.current;
     const current = () => generation.current === epoch;
@@ -98,6 +101,46 @@ export function OfficialExplore({ site, runtime, privacy, onOpen, tabs }: Props)
       } catch { /* A changing document is sampled again after navigation. */ }
       finally { if (current() && version === observed) schedule(delay); }
     };
+    const foreground = () => current() && visible && !transferring && !document.hidden && callbacks.current.selected.id === tab;
+    const downloading = new Set<string>();
+    let hideNotice: number | undefined;
+    const notify = (value: string) => {
+      if (!foreground()) return;
+      setMenuNotice(value);
+      window.clearTimeout(hideNotice);
+      hideNotice = window.setTimeout(() => { if (current()) setMenuNotice(""); }, 5000);
+    };
+    const videoMenu = site === "youtube" ? listen<[number, string, string]>("atsumi:youtube-video-menu", ({ payload }) => {
+      if (!foreground() || !Array.isArray(payload) || payload.length !== 3 || payload[0] !== tab) return;
+      const [, action, id] = payload;
+      if (typeof id !== "string" || !/^[A-Za-z0-9_-]{11}$/.test(id)) return;
+      const url = "https://www.youtube.com/watch?v=" + id;
+      if (action === "tab") {
+        if (callbacks.current.full) notify("열린 탭 하나를 닫은 후 다시 시도해 주세요.");
+        else callbacks.current.open(url);
+      } else if (action === "live") {
+        // Use the same player handoff as a normal live link. A stale badge
+        // must not start a recording or turn an archived stream into a live.
+        void createYouTubeApi(runtime).metadata({ kind: "video", id, url }).then(item => {
+          if (!foreground()) return;
+          if (item.id === id && item.isLive) callbacks.current.onLive?.(item);
+          else callbacks.current.open(url);
+        }).catch(() => { if (foreground()) callbacks.current.open(url); });
+      } else if (action === "download" && !downloading.has(id)) {
+        downloading.add(id);
+        notify("다운로드 준비 중…");
+        // The existing queue resolves the source and rejects live/upcoming
+        // streams. No page-supplied path, URL or browser download is accepted.
+        void platformMediaApi.download({ provider: "youtube", kind: "video", externalId: id }, crypto.randomUUID())
+          .then(job => {
+            if (job.state === "completed") notify("이미 녹화 목록에 저장된 영상입니다.");
+            else if (job.state !== "queued" && mediaJobActive(job)) notify("이미 다운로드 중인 영상입니다.");
+            else notify("다운로드 대기열에 추가했습니다.");
+          })
+          .catch(reason => notify(typeof reason === "string" && reason ? reason : "다운로드를 시작하지 못했습니다."))
+          .finally(() => downloading.delete(id));
+      }
+    }).catch(() => undefined) : undefined;
     const popup = listen<[number, SupportedLinkRequest]>("atsumi:explore-new-tab", ({ payload }) => {
       if (!current() || !visible || payload[0] !== tab || !isSupportedLinkRequest(payload[1]) || payload[1].source !== site) return;
       callbacks.current?.open(payload[1].url);
@@ -133,6 +176,8 @@ export function OfficialExplore({ site, runtime, privacy, onOpen, tabs }: Props)
     return () => {
       generation.current++;
       window.clearTimeout(timer);
+      window.clearTimeout(hideNotice);
+      void videoMenu?.then(unlisten => unlisten?.());
       void popup?.then(unlisten => unlisten?.());
       stop();
       document.removeEventListener("visibilitychange", refresh);
@@ -161,6 +206,7 @@ export function OfficialExplore({ site, runtime, privacy, onOpen, tabs }: Props)
     }
   };
 
+  const notice = menuNotice || page?.error;
   return <section className="official-explore" aria-label={title + " 탐색"}>
     <div className="official-explore-bar" role="group" aria-label={title + " 탐색 도구"}>
       {(["back", "forward", "reload", "home"] as const).map(action => {
@@ -170,7 +216,7 @@ export function OfficialExplore({ site, runtime, privacy, onOpen, tabs }: Props)
           onClick={() => void navigate(action)}><NavigationIcon name={action} /></button>;
       })}
       <ExploreTabBar tabs={tabs} privacy={privacy} close={closeTab} />
-      {page?.error && !privacy && <span className="official-explore-notice" role="status" title={page.error}>{page.error}</span>}
+      {notice && !privacy && <span className="official-explore-notice" role="status" title={notice}>{notice}</span>}
     </div>
     <div ref={slot} className="official-explore-host" aria-label={title + " 공식 홈페이지"}>
       {privacy ? <span>프라이버시 모드</span> : runtime !== "tauri" ? <span>공식 홈은 데스크톱 앱에서 열립니다.</span>

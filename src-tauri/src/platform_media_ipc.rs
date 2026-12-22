@@ -174,6 +174,18 @@ pub async fn platform_media_profile(window: tauri::Webview, library_id: String, 
     } else { run(window,move |_,service|service.profile(&library_id)).await }
 }
 #[tauri::command]
+pub async fn recording_preview(
+    window: tauri::Webview,
+    provider: String,
+    recording_id: String,
+    known: usize,
+) -> Result<Option<crate::recording_preview::Preview>, String> {
+    let app = trusted(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::recording_preview::read(&app, provider, recording_id, known)
+    }).await.map_err(|_| "녹화 미리보기를 준비하지 못했습니다.".to_string())
+}
+#[tauri::command]
 pub async fn platform_media_thumbnail(window: tauri::Webview, library_id: String) -> Result<Option<String>,String> {
     static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     trusted(&window)?;

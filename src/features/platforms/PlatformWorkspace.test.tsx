@@ -43,6 +43,34 @@ it.each(["youtube", "soop"] as const)("uses the %s official home for sidebar Exp
   expect(fixture.unmount).not.toHaveBeenCalled();
 });
 
+it.each(["youtube", "soop"] as const)("waits for the %s rail and ignores stale completions on re-entry", async source => {
+  await act(async () => root.render(<PlatformWorkspace source={source} active runtime="tauri" onSourceChange={vi.fn()} />));
+  const shell = host.querySelector<HTMLElement>(".platform-shell")!;
+  const player = host.querySelector("video");
+  const fold = () => {
+    let end!: () => void;
+    const finished = new Promise<void>(resolve => { end = resolve; });
+    const motion = { transitionProperty: "grid-template-columns", playState: "running", finished };
+    shell.getAnimations = () => [motion as unknown as Animation];
+    return () => { motion.playState = "finished"; end(); };
+  };
+  const old = fold();
+  await clickText("explore");
+  expect(shell).toHaveClass("sidebar-collapsed");
+  expect(host.querySelector("main")).toHaveAttribute("aria-busy", "true");
+  expect(host.querySelector(".official-explore")).toBeNull();
+  await clickText("live");
+  const current = fold();
+  await clickText("explore");
+  await act(async () => old());
+  expect(host.querySelector(".official-explore")).toBeNull();
+  await act(async () => current());
+  expect(host.querySelector(".official-explore-host")).not.toBeNull();
+  expect(host.querySelector("main")).not.toHaveAttribute("aria-busy");
+  expect(host.querySelector("video")).toBe(player);
+  expect(fixture.unmount).not.toHaveBeenCalled();
+});
+
 it("owns all X sidebar views without remounting the provider and supplies the footer portal",async()=>{
   await render(true,"x");const provider=host.querySelector('[data-testid="provider"]');
   expect(provider).toHaveAttribute("data-view","explore");
