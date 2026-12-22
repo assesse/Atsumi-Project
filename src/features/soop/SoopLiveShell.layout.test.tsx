@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { SoopWorkspace } from "./SoopWorkspace";
 import { SOOP_FAVORITES_KEY } from "./soopFavorites";
 import { auditLayouts, layoutBrowser } from "../../test/offlineLayoutBrowser";
+import inkCss from "../../atsumi-ink.css?raw";
 import appCss from "../../styles.css?raw";
 import workspaceCss from "./SoopWorkspace.css?raw";
 import shellCss from "./SoopLiveShell.css?raw";
@@ -42,7 +43,7 @@ describe.skipIf(!layoutBrowser)("SOOP CHZZK-clone offline geometry", () => {
         expect(container.querySelectorAll('.soop-favorite')).toHaveLength(count);
         frames.push({ name: `drawer-${panelWidth}-${count}`, html: `<main style="position:relative;width:${Math.min(width, panelWidth)}px;height:${height}px">${geometryAliases(container)}</main>` });
       }
-      const results = await auditLayouts(frames, `${appCss}\n${workspaceCss}\n${shellCss}`, width, height, "soop-live-shell");
+      const results = await auditLayouts(frames, `${appCss}\n${inkCss}\n${workspaceCss}\n${shellCss}`, width, height, "soop-live-shell");
       expect(results).toHaveLength(frames.length);
       expect(results.flatMap(result => result.issues.map(issue => `${result.name}: ${issue}`))).toEqual([]);
     } finally { await act(async () => root.unmount()); container.remove(); localStorage.clear(); }

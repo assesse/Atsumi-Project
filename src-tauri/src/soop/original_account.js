@@ -90,6 +90,16 @@
       }
     }
   };
+  // Explore shares the home-only proof. It does not install a login-window
+  // command bridge or inspect account IDs, and nothing is sent to the web page.
+  if (nonce === null) {
+    if (!homeDocument) return;
+    Object.defineProperty(window, "__atsumiSoopExploreStatus", { get: () => observed });
+    window.addEventListener("pagehide", () => { closed = true; stopProbe(); }, { once: true });
+    startedAt = performance.now();
+    void probeHome(serial);
+    return;
+  }
   Object.defineProperty(window, "__atsumiSoopAccount", { value: Object.freeze({
     configure(value) {
       if (!Number.isSafeInteger(value) || value < 1 || closed) return false;

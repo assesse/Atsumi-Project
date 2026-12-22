@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mobilePlatformFavorites } from "../../app/mobilePlatformFavorites";
 import { PinterestWorkspace } from "./PinterestWorkspace";
 import { createPinterestApi } from "./api";
 import { type PinterestBrowserApi } from "./browserApi";
@@ -63,6 +64,30 @@ describe("Pinterest session-native home", () => {
   const show = async (api: PinterestApi, accountApi: PinterestAccountApi, view: PinterestView = "explore", active = true, privacy = false) => {
     await act(async () => root.render(<PinterestWorkspace active={active} runtime="browser-mock" privacyMode={privacy} view={view} api={api} accountApi={accountApi} />));
   };
+  it("updates the mounted favorite list from mobile and exposes a desktop click back to mobile", async () => {
+    await show(mockApi(), account(), "favorites");
+    const item=pin();
+    await act(async () => { mobilePlatformFavorites({platform:"pinterest",operation:"set",id:item.id,enabled:true,pin:item}); });
+    expect(container.querySelector(".pinterest-card")?.textContent).toContain(item.title);
+    await act(async () => container.querySelector<HTMLButtonElement>(".pinterest-card .pinterest-bookmark")!.click());
+    expect(mobilePlatformFavorites({platform:"pinterest",operation:"state",id:item.id}).saved).toBe(false);
+  });
+  it("fills an underfull first screen and hides the viewer label in privacy mode", async () => {
+    const api = mockApi(), auth = account();
+    vi.mocked(auth.status).mockResolvedValue({ ...proof(), accountName: "@home_viewer" });
+    vi.mocked(api.discover).mockResolvedValueOnce(result([pin()], 1, "cursor-a"))
+      .mockResolvedValueOnce(result(Array.from({ length: 16 }, (_, i) => pin("6210042361037001" + String(i).padStart(2, "0"))), 1, "cursor-b"));
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(810);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 810, 500));
+    await show(api, auth);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
+    expect(api.discover).toHaveBeenCalledTimes(2);
+    expect(container.querySelectorAll(".pinterest-card")).toHaveLength(17);
+    expect(container.querySelector(".pinterest-account")).toHaveTextContent("@home_viewer로그인됨");
+    await show(api, auth, "explore", true, true);
+    expect(container).not.toHaveTextContent("@home_viewer");
+  });
   it("loads home automatically once and uses the same card actions for local favorites and original saving", async () => {
     const api = mockApi(), auth = account(); vi.mocked(api.discover).mockResolvedValue(result([pin()]));
     await show(api, auth);

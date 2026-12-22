@@ -40,7 +40,7 @@ fn same(first:&VodClock,next:&VodClock)->bool {
         &&first.fields.source_generation==next.fields.source_generation
         &&first.fields.seek_generation==next.fields.seek_generation
 }
-fn call(view:&Webview,script:String)->Result<Value,String> {
+pub(super) fn call(view:&Webview,script:String)->Result<Value,String> {
     let(tx,rx)=std::sync::mpsc::sync_channel(1);
     view.eval_with_callback(script,move|value|{let _=tx.try_send(value);}).map_err(|_|"remote_frame_document")?;
     let raw=rx.recv_timeout(Duration::from_secs(1)).map_err(|_|"remote_frame_callback")?;

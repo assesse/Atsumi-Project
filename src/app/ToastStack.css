@@ -17,7 +17,40 @@
   position: static;
   max-width: min(420px, calc(100vw - 44px));
 }
-.app-toast-stack .reading-notice { pointer-events: auto; }
-@media (min-width: 850px) {
-  body:has(.activity-panel) .app-toast-stack:has(.reading-notice) { right: 442px; }
+.download-ai-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: min(400px, calc(100vw - 44px));
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  pointer-events: auto;
+}
+.download-ai-notice span { margin-right: 10px; }
+.download-ai-notice strong { color: var(--primary-strong); font-variant-numeric: tabular-nums; }
+.download-ai-notice button {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text-soft);
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 600;
+}
+.download-ai-notice button.approve {
+  color: var(--primary-strong);
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.download-ai-notice button:hover { border-color: var(--primary-strong); color: var(--text); }
+@media (min-width: 880px) {
+  body:has(.activity-panel) .app-toast-stack:has(.download-ai-notice) { right: 442px; }
 }

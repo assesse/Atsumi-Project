@@ -1,3 +1,5 @@
+mod editions;
+mod groups;
 mod priority;
 mod providers;
 mod throughput;
@@ -20,6 +22,7 @@ use std::fs;
 
 pub(super) fn pair() -> Pair {
     Pair {
+        color_incoming: None,
         review: "review-1".into(),
         candidate: "candidate-1".into(),
         revision: 1,
@@ -109,6 +112,9 @@ fn fixture() -> (tempfile::TempDir, OverlapAi) {
     fixture_sizes(3, 4)
 }
 fn fixture_sizes(left: usize, right: usize) -> (tempfile::TempDir, OverlapAi) {
+    fixture_editions(left, right, false)
+}
+fn fixture_editions(left: usize, right: usize, with_third: bool) -> (tempfile::TempDir, OverlapAi) {
     let temp = tempfile::tempdir().unwrap();
     // Exercise the desktop read-only WAL snapshot, including pre-send checks.
     let repo = Arc::new(SqliteRepository::open(temp.path().join("review.sqlite3")).unwrap());
@@ -139,13 +145,13 @@ fn fixture_sizes(left: usize, right: usize) -> (tempfile::TempDir, OverlapAi) {
             params![entry,id,dir,n,format!("{dir}/manifest.json"),temp.path().to_string_lossy()]).unwrap();
         for number in 1..=n {
             let mut bytes = Vec::new();
+            let rgb = match (with_third, id) {
+                (true, 101) => [number as u8; 3],
+                (true, 303) => [number as u8, 90, 60],
+                _ => [number as u8, 10, 60],
+            };
             WebPEncoder::new_lossless(&mut bytes)
-                .write_image(
-                    &[number as u8, 10, 60].repeat(600 * 7),
-                    600,
-                    7,
-                    ExtendedColorType::Rgb8,
-                )
+                .write_image(&rgb.repeat(600 * 7), 600, 7, ExtendedColorType::Rgb8)
                 .unwrap();
             let path = format!("{dir}/{number:04}.webp");
             db.execute("INSERT INTO download_pages(entry_id,gallery_id,source_page_number,relative_path,state,byte_length,sha256,storage_format,source_revision,verified_at)
@@ -162,6 +168,7 @@ fn fixture_sizes(left: usize, right: usize) -> (tempfile::TempDir, OverlapAi) {
     };
     let (a, af) = seed(101, left);
     let (b, bf) = seed(202, right);
+    let third = with_third.then(|| seed(303, left));
     {
         let db = repo.connection().unwrap();
         db.execute("INSERT INTO download_overlap_reviews(review_id,entry_id,incoming_gallery_id,revision,state,profile_version,policy_version,incoming_fingerprint,created_at,updated_at)
@@ -172,6 +179,16 @@ fn fixture_sizes(left: usize, right: usize) -> (tempfile::TempDir, OverlapAi) {
         for x in 1..=3 {
             db.execute("INSERT INTO download_overlap_page_pairs VALUES('candidate-1',?1,?1,?1,1,0,0,0,1,1,0)",[x]).unwrap();
         }
+    }
+    if let Some((_, fingerprint)) = third {
+        repo.connection()
+            .unwrap()
+            .execute_batch("CREATE TEMP TABLE test_third(fingerprint TEXT);")
+            .unwrap();
+        repo.connection()
+            .unwrap()
+            .execute("INSERT INTO test_third VALUES(?1)", [fingerprint])
+            .unwrap();
     }
     let service = OverlapAi::new(
         repo,
@@ -185,8 +202,6 @@ fn options() -> Options {
     Options {
         model: DEFAULT_MODEL.into(),
         scope: Scope::Manual,
-        difference: 4,
-        requests: 10,
         images: 20,
     }
 }
@@ -199,6 +214,125 @@ fn start(service: &OverlapAi) -> (Plan, CancellationToken) {
 }
 fn extra() -> Value {
     reply(json!([{"id":1,"label":"extra","confidence":93,"peer":0,"reason":"번역 후기"}]))
+}
+
+fn enable_automatic(service: &OverlapAi) {
+    use crate::application::StateRepository;
+    let mut settings = service.repository.settings_get().unwrap();
+    let revision = settings.revision;
+    settings.download_check_mode = crate::domain::DownloadCheckMode::LocalAi;
+    settings.revision += 1;
+    assert!(service.repository.settings_compare_and_set(&settings, revision).unwrap());
+}
+
+fn enqueue_automatic(service: &OverlapAi) {
+    enqueue_review(&service.repository.connection().unwrap(), "review-1").unwrap();
+}
+
+#[test]
+fn overlap_download_ai_requires_fresh_native_ids_saved_mode_budget_and_key() {
+    let (_temp, service) = fixture();
+    enable_automatic(&service);
+    // The existing manual review does not acquire consent just by changing settings.
+    assert!(matches!(service.begin_downloads(Some(options()), None), Ok(automatic::Start::Idle)));
+    enqueue_automatic(&service);
+    assert!(matches!(service.begin_downloads(Some(options()), None), Err(msg) if msg.contains("API 키")));
+    assert_eq!(service.queued_downloads().unwrap().len(), 1);
+    service.begin_downloads(None, None).unwrap();
+    assert!(service.queued_downloads().unwrap().is_empty());
+    assert_eq!(service.preview(options(), None, 1, false).unwrap().requests, 1);
+}
+
+#[cfg(windows)]
+fn auto_fixture(tokens: u64) -> (tempfile::TempDir, OverlapAi) {
+    let (temp, service) = fixture();
+    enable_automatic(&service);
+    enqueue_automatic(&service);
+    let cache = Cache::open(&service.root).unwrap();
+    cache.set_key(Provider::OpenAI, Some("test-credential-no-provider".into())).unwrap();
+    cache.track_usage(preset(DEFAULT_MODEL).unwrap(), false, 1,
+        &json!({"usage": {"prompt_tokens": tokens, "completion_tokens": 1}}));
+    (temp, service)
+}
+
+#[cfg(windows)]
+fn reopen_automatic(dir: &tempfile::TempDir) -> OverlapAi {
+    let repo = Arc::new(SqliteRepository::open(dir.path().join("review.sqlite3")).unwrap());
+    OverlapAi::new(repo, Arc::new(FilesystemArtifactStore::new()), dir.path().join("overlap-ai"))
+}
+
+#[cfg(windows)]
+#[test]
+fn automatic_overlap_reopens_at_one_dollar_and_never_rebills_saved_findings() {
+    let (temp, service) = auto_fixture(999_995); // $1 exactly including the one output token.
+    drop(service);
+    let service = reopen_automatic(&temp);
+    let automatic::Start::Run(plan, _) = service.begin_downloads(Some(options()), None).unwrap() else { panic!() };
+    assert_eq!(plan.pairs.len(), 1);
+    let expected = plan.pairs[0].key();
+    assert!(service.queued_downloads().unwrap()["review-1"].as_ref().unwrap().contains(&expected));
+    // Provider failed before a durable result. Do not retry on our own completion event.
+    service.settle_downloads(&["review-1".to_owned()], false).unwrap();
+    service.finish(Err("test"));
+    assert!(matches!(service.begin_downloads(Some(options()), None), Ok(automatic::Start::Idle)));
+    drop(service);
+    let service = reopen_automatic(&temp);
+    let automatic::Start::Run(plan, cancel) = service.begin_downloads(Some(options()), None).unwrap() else { panic!() };
+    let mut calls = 0;
+    service.run(plan, &cancel, || false, |_| { calls += 1; Ok(extra()) }).unwrap();
+    assert_eq!(calls, 1);
+    // Simulate quit between saving the paid result and clearing the queue.
+    drop(service);
+    let service = reopen_automatic(&temp);
+    assert!(matches!(service.begin_downloads(Some(options()), None), Ok(automatic::Start::Idle)));
+    assert!(service.queued_downloads().unwrap().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn automatic_overlap_stop_only_revokes_the_current_work() {
+    let (temp, service) = auto_fixture(1000);
+    // A different comparison is already running when this download finishes.
+    let (_, cancel) = start(&service);
+    {
+        let mut state = service.lock().unwrap();
+        state.active_reviews = ["other-review".to_owned()].into_iter().collect();
+        service.stop_active(&mut state).unwrap();
+    }
+    assert!(cancel.is_cancelled());
+    assert!(service.queued_downloads().unwrap().contains_key("review-1"));
+    service.finish(Ok(()));
+    let automatic::Start::Run(_, cancel) = service.begin_downloads(Some(options()), None).unwrap() else { panic!() };
+    service.stop_active(&mut service.lock().unwrap()).unwrap();
+    assert!(cancel.is_cancelled());
+    drop(service);
+    assert!(reopen_automatic(&temp).queued_downloads().unwrap().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn automatic_overlap_over_one_dollar_requires_current_consent_and_decline_survives_restart() {
+    use automatic::{Decision, Start};
+    let (temp, service) = auto_fixture(999_996);
+    let Start::Ask { token, usd } = service.begin_downloads(Some(options()), None).unwrap() else { panic!() };
+    assert!(usd > 1.0);
+    assert!(!service.lock().unwrap().progress.running);
+    assert!(service.begin_downloads(Some(options()), Some(Decision { token: "wrong".into(), approve: true })).is_err());
+    let changed = Options { images: 19, ..options() };
+    let Start::Ask { token: next, .. } = service.begin_downloads(Some(changed.clone()),
+        Some(Decision { token: token.clone(), approve: true })).unwrap() else { panic!() };
+    assert_ne!(next, token);
+    let Start::Run(_, _) = service.begin_downloads(Some(changed),
+        Some(Decision { token: next.clone(), approve: true })).unwrap() else { panic!() };
+    drop(service);
+    let service = reopen_automatic(&temp);
+    let Start::Ask { token, .. } = service.begin_downloads(Some(options()), None).unwrap() else { panic!() };
+    assert_ne!(token, next);
+    assert!(matches!(service.begin_downloads(Some(options()), Some(Decision { token, approve: false })), Ok(Start::Idle)));
+    drop(service);
+    let service = reopen_automatic(&temp);
+    assert!(matches!(service.begin_downloads(Some(options()), None), Ok(Start::Idle)));
+    assert_eq!(service.preview(options(), None, 1, false).unwrap().requests, 1);
 }
 
 #[test]
@@ -347,7 +481,12 @@ fn locally_resolvable_pairs_never_reach_the_provider_even_after_preview() {
     assert_eq!(preview.progress.skipped, 1);
     assert_eq!(preview.requests, 0);
     assert_eq!(preview.images, 0);
-    assert!(preview.counts.is_empty());
+    assert_eq!(preview.counts[&Category::Local], 1);
+    let filtered = service.preview(options(), Some(Category::Local), 1, true).unwrap();
+    assert_eq!(filtered.review_ids, vec!["review-1"]);
+    assert_eq!(filtered.requests, 0);
+    assert_eq!(json!(filtered)["rows"][0]["appDecision"], "keep_incoming");
+    assert!(service.begin(&filtered.token, DEFAULT_MODEL, &["candidate-1".into()]).is_err());
     service.repository.connection().unwrap().execute_batch(
         "UPDATE download_overlap_candidates SET relation='translation_edition';
          INSERT INTO download_overlap_decisions(decision_id,review_id,review_revision,candidate_id,action,created_at,actor)
@@ -360,28 +499,12 @@ fn locally_resolvable_pairs_never_reach_the_provider_even_after_preview() {
 fn positive_limits_are_user_selected_and_request_errors_stop_without_retry() {
     let (_temp, service) = fixture();
     let large = Options {
-        difference: 9_000_000_000,
-        requests: 301,
         images: 9_000_000_000,
         ..options()
     };
     assert_eq!(service.preview(large, None, 1, false).unwrap().requests, 1);
-    for options in [
-        Options {
-            difference: 0,
-            ..options()
-        },
-        Options {
-            requests: 0,
-            ..options()
-        },
-        Options {
-            images: 0,
-            ..options()
-        },
-    ] {
-        assert!(service.preview(options, None, 1, false).is_err())
-    }
+    let zero = Options { images: 0, ..options() };
+    assert!(service.preview(zero, None, 1, false).is_err());
     let (mut plan, cancel) = start(&service);
     plan.pairs.push(plan.pairs[0].clone());
     let mut attempts = 0;
@@ -422,22 +545,15 @@ fn both_sides_use_only_unpaired_pages_and_suppress_reordered_copies() {
         )
         .unwrap();
     assert_eq!(p.requests, 0);
-    let p = service
-        .preview(
-            Options {
-                difference: 2,
-                ..options()
-            },
-            None,
-            1,
-            false,
-        )
-        .unwrap();
-    assert_eq!(p.counts[&Category::Over], 1);
+    assert_eq!(p.counts[&Category::Waiting], 1);
+    assert_eq!(json!(p)["batch"][0]["images"], 3);
+    let full = service.preview(options(), None, 1, false).unwrap();
+    assert_eq!((full.requests, full.images), (1, 3));
     let pair = service.pairs(Scope::Manual, None).unwrap().remove(0);
     let pages = || {
+        let evidence = service.prepare(&pair, &CancellationToken::new()).unwrap();
         service
-            .prepare(&pair, &CancellationToken::new())
+            .load_batch(&evidence, 0, &CancellationToken::new())
             .unwrap()
             .images
             .into_iter()
@@ -487,12 +603,44 @@ fn duplicate_work_is_skipped_and_changed_fingerprints_invalidate_cached_results(
 
 #[cfg(windows)]
 #[test]
+fn automatic_overlap_is_one_shot_and_cancellable_without_affecting_manual_runs() {
+    use crate::application::StateRepository;
+    let (_temp, service) = fixture();
+    let mut settings = service.repository.settings_get().unwrap();
+    settings.revision += 1;
+    settings.download_check_mode = crate::domain::DownloadCheckMode::LocalAi;
+    assert!(service.repository.settings_compare_and_set(&settings, settings.revision - 1).unwrap());
+    Cache::open(&service.root).unwrap().set_key(Provider::OpenAI, Some("test-credential-no-provider".into())).unwrap();
+    enqueue_automatic(&service);
+    let automatic::Start::Run(plan, cancel) = service.begin_downloads(Some(options()), None).unwrap() else { panic!() };
+    assert_eq!(plan.pairs.len(), 1);
+    assert_eq!(plan.pairs[0].review, "review-1");
+    service.begin_downloads(None, None).unwrap();
+    assert!(cancel.is_cancelled());
+    service.finish(Ok(()));
+    assert!(matches!(service.begin_downloads(Some(options()), None), Ok(automatic::Start::Idle)));
+    let (_, manual) = start(&service);
+    service.begin_downloads(None, None).unwrap();
+    assert!(!manual.is_cancelled());
+}
+
+#[cfg(windows)]
+#[test]
 fn credential_is_encrypted_and_never_returned_by_preview() {
     let (_temp, service) = fixture();
     let cache = Cache::open(&service.root).unwrap();
     let key = "test-credential-no-provider";
     cache.set_key(Provider::OpenAI, Some(key.into())).unwrap();
     assert_eq!(cache.load_key(Provider::OpenAI).unwrap(), key);
+    let preview = service.preview(options(), None, 1, false).unwrap();
+    let settings = service.settings_snapshot().unwrap();
+    assert!(!settings.to_string().contains(key));
+    assert!(settings.get("token").is_none() && settings.get("rows").is_none());
+    assert_eq!(settings["running"], false);
+    assert!(settings["keys"].as_array().unwrap().contains(&json!(DEFAULT_MODEL)));
+    assert!(service.begin(&preview.token, DEFAULT_MODEL, &["candidate-1".into()]).is_ok());
+    assert_eq!(service.settings_snapshot().unwrap()["running"], true);
+    service.finish(Ok(()));
     let db = fs::read(service.root.join("results.sqlite3")).unwrap();
     assert!(!db.windows(key.len()).any(|s| s == key.as_bytes()));
     assert!(!json!(service.preview(options(), None, 1, false).unwrap())

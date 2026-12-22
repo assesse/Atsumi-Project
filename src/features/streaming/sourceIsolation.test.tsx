@@ -89,7 +89,7 @@ describe("CHZZK App composition", () => {
       expect(container.querySelector(".recording-library")).toHaveTextContent("유지되는 공식 녹화");
       expect(container.querySelector(".recording-library")).toHaveTextContent("녹화 중");
       expect(container.querySelector(".recording-library")).not.toHaveTextContent("segment-000000.webm");
-      expect(container.querySelector(".recording-library")).toHaveTextContent("저장 폴더 열기");
+      expect(container.querySelector('.recording-library button[data-icon="folder"]')).toHaveAccessibleName("저장 폴더 열기");
       expect(container.querySelector(".official-browser-stage")).toBeNull();
       expect(container.querySelector("video,.streaming-chat")).toBeNull();
       await switchMode("Hitomi");

@@ -1,3 +1,4 @@
+import { RoseSwitch } from "../../components/RoseSwitch";
 import type { ReactNode } from "react";
 import { FluentIcon } from "../../components/FluentIcon";
 import { SoopConnectionHelp } from "./SoopConnectionHelp";
@@ -39,10 +40,9 @@ export function SoopConnectionSetup(props: Props) {
       {props.error && !props.disabled ? <p className="soop-inline-error" role="alert">{props.error}</p> : null}
       <div className="soop-watch-actions soop-connection-actions">
         <div className="soop-view-choice soop-connection-view-options">
-          <div className="soop-mode" role="group" aria-label="영상 표시" data-mode={props.mode}>
-            <button type="button" aria-pressed={props.mode === "all"} disabled={props.disabled} onClick={() => props.onMode("all")}>모두 보기</button>
-            <button type="button" aria-pressed={props.mode === "selected"} disabled={props.disabled} onClick={() => props.onMode("selected")}>선택 보기</button>
-          </div>
+          <RoseSwitch<Props["mode"]> className="soop-mode" label="영상 표시" value={props.mode}
+            onChange={props.onMode} onReselect={props.onMode}
+            options={[{ value: "all", label: "모두 보기", disabled: props.disabled }, { value: "selected", label: "선택 보기", disabled: props.disabled }]} />
           <label className="soop-broadcast-select">
             <span>{props.mode === "selected" ? "영상 방송" : "화면 배치"}</span>
             <span className="soop-broadcast-select-control">

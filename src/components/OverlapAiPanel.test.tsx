@@ -2,8 +2,10 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { galleryId } from "../core/types";
-import { overlapAi, initialAiView, loadAiView, estimateAi, type ModelPreset, type Preview } from "../downloadOverlap/ai";
+import { overlapAi, initialAiView, loadAiView, estimateAi, requestGroups, type ModelPreset, type Preview } from "../downloadOverlap/ai";
+import { OverlapAiSettings } from "./OverlapAiSettings";
 import { ActivityDrawer } from "./ActivityDrawer";
+import { ThumbnailClient } from "../thumbnail";
 import { auditLayouts, layoutBrowser } from "../test/offlineLayoutBrowser";
 import appCss from "../styles.css?raw";
 import inkCss from "../atsumi-ink.css?raw";
@@ -27,81 +29,242 @@ const opus: ModelPreset = {
   inputRate: 4, outputRate: 20, imageTokens: 990, readingImageTokens: 3950,
 };
 const result: Preview = {
-  models: [terra, lite, opus], waitingImages: 817, waitingGroups: { 2: 80, 3: 219 },
+  models: [terra, lite, opus], waitingImages: 4,
   reviewIds: ["r1", "r9"], token: "scope-1", keySaved: true, model: terra.id, requests: 2, images: 4, page: 1, filtered: 716,
-  counts: { waiting: 299, review: 1, exclusive: 1, over: 414, extra: 1 }, progress: idle,
-  batch: [{ candidateId: "c1", a: 1111111, b: 2222222, images: 1 }, { candidateId: "c2", a: 3333333, b: 4444444, images: 3 }],
+  counts: { waiting: 713, review: 1, exclusive: 1, extra: 1 }, progress: idle,
+  batch: [{ candidateId: "c1", a: 1111111, b: 2222222, readingImages: 0, images: 1 }, { candidateId: "c2", a: 3333333, b: 4444444, readingImages: 0, images: 3 }],
   rows: [{ candidateId: "c0", reviewId: "r1", revision: 2, a: galleryId(5555555), b: galleryId(6666666),
     aUnique: 1, bUnique: 0, matched: 32, category: "exclusive", reason: "한쪽에만 있는 삽화가 있습니다.", ai: true, model: "gpt-5.4-mini",
     tokens: 431, pages: [{ side: "A", number: 33, category: "exclusive", peer: null, confidence: 91, reason: "특전 삽화" }] }],
 };
 
-afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(() => {
+  vi.restoreAllMocks(); vi.useRealTimers();
+  window.localStorage.removeItem("atsumi.overlapAi.model.v1");
+  window.localStorage.removeItem("atsumi.overlapAi.limits.v1");
+});
 
-async function mount(snapshot = result) {
+async function mount(snapshot = result, coverCache?: ThumbnailClient) {
   vi.useFakeTimers();
   const preview = vi.spyOn(overlapAi, "preview").mockResolvedValue(snapshot);
-  const review = vi.fn(), sequence = vi.fn();
+  const review = vi.fn(), sequence = vi.fn(), settings = vi.fn();
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const byText = (text: string) => [...container.querySelectorAll("button")].find(b => b.textContent?.includes(text))!;
+  const byText = (text: string) => [...container.querySelectorAll("button")].find(b => b.textContent?.includes(text) || b.getAttribute("aria-label")?.includes(text))!;
   const click = async (text: string) => { await act(async () => byText(text).click()); };
   const tick = async (t = 130) => { await act(async () => vi.advanceTimersByTimeAsync(t)); };
-  await act(async () => root.render(<ActivityDrawer open galleries={[]} sessionDownloads={[]} onReview={vi.fn()}
-    onClose={vi.fn()} onStartAutomationSequence={sequence} onRetry={vi.fn()} onCancel={vi.fn()}
-    onReviewAi={review} queuePanel={<div/>} />));
-  await click("자동분류 검토");
+  const render = async (openSettings = false) => act(async () => root.render(<>
+    <ActivityDrawer open coverCache={coverCache} galleries={[]} sessionDownloads={[]} onReview={vi.fn()}
+      onClose={vi.fn()} onStartAutomationSequence={sequence} onRetry={vi.fn()} onCancel={vi.fn()}
+      onAiSettings={settings} onReviewAi={review} queuePanel={<div/>} />
+    {openSettings && <OverlapAiSettings />}
+  </>));
+  const showSettings = async (keys = [terra.id], running = false) => {
+    const read = vi.spyOn(overlapAi, "settings").mockResolvedValue({ models: result.models, keys, running });
+    await render(true);
+    return read;
+  };
+  await render();
   expect(preview).not.toHaveBeenCalled();
-  await click("AI 분류");
+  await click("판본 분석");
   await tick();
   const dispose = async () => { await act(async () => root.unmount()); container.remove(); };
-  return { container, preview, review, sequence, byText, click, tick, dispose };
+  const range = () => container.querySelector<HTMLInputElement>(".ai-rail input")!;
+  const key = (key: string) => act(async () => {
+    range().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
+  const filter = (value: string) => act(async () => {
+    const select = container.querySelector<HTMLSelectElement>(".ai-filters select")!;
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  return { range, key, filter, container, preview, review, sequence, byText, click, tick, dispose, settings, showSettings };
 }
 
 describe("overlap AI", () => {
+  it("uses the correct review identity and side for A, B and specific recommendations", async () => {
+    const client = new ThumbnailClient({ resolve: () => new Promise(() => {}) });
+    const snapshot = vi.spyOn(client, "getSnapshot");
+    const ui = await mount(result, client);
+    try {
+      for (const [selector, side, id] of [
+        [".ai-alignment > span:first-child b", "existing", 5555555],
+        [".ai-alignment > span:last-child b", "incoming", 6666666],
+        [".ai-suggestion [data-activity-gallery]", "existing", 5555555],
+      ] as const) {
+        await act(async () => { ui.container.querySelector(selector)!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
+        expect(document.querySelectorAll(".queue-album-preview")).toHaveLength(1);
+        expect(document.querySelector(".queue-album-preview")).toHaveTextContent("#" + id);
+        expect(snapshot).toHaveBeenLastCalledWith(expect.objectContaining({
+          kind: "overlap-review-page", reviewId: "r1", candidateId: "c0", reviewRevision: 2, side, page: 1,
+        }));
+      }
+    } finally { await ui.dispose(); client.dispose(); }
+  });
+  it.each([
+    { choice: "existing", second: 81, label: "A 가독성 우선", text: "A 85.5점 · B 85점" },
+    { choice: "tie", second: 80, label: "가독성 동점 · 최신본", text: "A 85점 · B 85점" },
+  ] as const)("distinguishes scores from confidence for $choice", async ({ choice, second, label, text }) => {
+    const ui = await mount({ ...result, rows: [{ ...result.rows[0]!, category: "extra", readability: {
+      choice, confidence: 75, reason: "장면별 우세가 다름", model: terra.id, tokens: 201,
+      samples: [[11,11],[22,22]], scores: [
+        { scene: 1, comparable: true, a: 90, b: 80 },
+        { scene: 2, comparable: true, a: second, b: 90 },
+      ],
+    } }] });
+    try {
+      expect(ui.container.querySelector(".ai-suggestion")).toHaveTextContent(label);
+      expect(ui.container.querySelector(".ai-evidence")).toHaveTextContent(text + " · 확신도 75%");
+    } finally { await ui.dispose(); }
+  });
+
+  it("shows unsent rows and preserves filtered comparison order across pages", async () => {
+    const start = vi.spyOn(overlapAi, "start");
+    const ui = await mount({ ...result, following: [["r2", galleryId(101), "c2"]],
+      rows: [{ ...result.rows[0]!, aUnique: 2, bUnique: 3, ai: false, category: "waiting", pages: [] }] });
+    try {
+      expect(ui.container).not.toHaveTextContent("조건 외");
+      expect(ui.container.querySelector(".ai-pair")).toHaveTextContent("AI 후보");
+      expect(ui.container).not.toHaveTextContent("한도 초과");
+      await ui.click("비교");
+      expect(ui.review).toHaveBeenCalledWith(expect.anything(), [{reviewId:"r2",incomingGalleryId:101,candidateId:"c2"}]);
+      expect(start).not.toHaveBeenCalled();
+    } finally { await ui.dispose(); }
+  });
+
+  it("shows only the selected model's failed request with a registered key", async () => {
+    const progress = { ...idle, total: 1, model: lite.id, error: "인증 거절 (401)" };
+    const ui = await mount({ ...result, progress });
+    try {
+      expect(ui.container).not.toHaveTextContent("인증 거절");
+      expect(ui.container).not.toHaveTextContent("등록 필요");
+      ui.preview.mockResolvedValue({ ...result, progress: { ...progress, model: terra.id } });
+      await ui.click("새로 고침"); await ui.tick();
+      expect(ui.container).toHaveTextContent("인증 거절 (401)");
+      expect(ui.container).not.toHaveTextContent("등록 필요");
+      ui.preview.mockResolvedValue({ ...result, keySaved: false, progress: { ...progress, model: terra.id } });
+      await ui.click("새로 고침"); await ui.tick();
+      expect(ui.container).toHaveTextContent("등록 필요");
+      expect(ui.container).not.toHaveTextContent("인증 거절");
+    } finally { await ui.dispose(); }
+  });
   it("opens only the native log directory without starting a paid review", async () => {
     const open = vi.spyOn(overlapAi, "openLogs").mockResolvedValue(undefined);
     const start = vi.spyOn(overlapAi, "start");
     const ui = await mount();
     try {
+      expect(ui.byText("로그 폴더")).toBeUndefined();
+      await ui.showSettings();
       await ui.click("로그 폴더");
       expect(open).toHaveBeenCalledExactlyOnceWith();
       expect(start).not.toHaveBeenCalled();
     } finally { await ui.dispose(); }
   });
 
-  it("remembers positive limits beyond the old caps and ignores unfinished edits", async () => {
+  it("includes local verdicts and prior AI on the same queue even without keys and separates completed records", async () => {
+    const start = vi.spyOn(overlapAi, "start");
+    const row = { ...result.rows[0]!, candidateId: "local", category: "local" as const, appDecision: "keep_existing" as const,
+      ai: false, model: null, reason: "앱 판정", pages: [] };
+    const ui = await mount({ ...result, rows: [row, ...result.rows], aiCount: 1, keySaved: false });
+    try {
+      expect(ui.byText("AI 분류")).toBeUndefined();
+      expect(ui.container.querySelector(".ai-model, .ai-key, input[type=password]")).toBeNull();
+      expect(ui.container).toHaveTextContent("A 보존 추천");
+      expect(ui.container).toHaveTextContent("AI · 판본 고유");
+      await ui.click("순차 검토");
+      expect(ui.sequence).toHaveBeenCalledWith(undefined);
+      await ui.click("등록 필요");
+      expect(ui.settings).toHaveBeenCalledOnce();
+      await ui.click("처리 기록");
+      expect(ui.container.querySelector(".ai-results")).toBeNull();
+      await ui.click("검토 대기"); await ui.tick();
+      expect(ui.container.querySelectorAll(".ai-pair")).toHaveLength(2);
+      expect(start).not.toHaveBeenCalled();
+    } finally { await ui.dispose(); }
+  });
+
+  it("keeps local review available without asking for a key when the app matched every page", async () => {
+    const ui = await mount({ ...result, keySaved: false, requests: 0, filtered: 1,
+      counts: { same: 1 }, batch: [], images: 0, rows: [{ ...result.rows[0]!, ai: false,
+        aUnique: 0, bUnique: 0, model: null, pages: [], category: "same", appDecision: "keep_existing" }] });
+    try {
+      expect(ui.container).toHaveTextContent("앱 · 내용 동일");
+      expect(ui.container).not.toHaveTextContent("등록 필요");
+      expect(ui.byText("AI 설정")).toBeEnabled();
+      expect(ui.byText("분석 시작")).toBeDisabled();
+      expect(ui.byText("비교")).toBeEnabled();
+    } finally { await ui.dispose(); }
+  });
+
+  it("shows the incremental AI matches alongside app matches without counting a scene twice", async () => {
+    const ui = await mount({ ...result, rows: [{ ...result.rows[0]!, category: "variant", bUnique: 1,
+      pages: ([ "A", "B" ] as const).map(side => ({
+        side, number: 33, peer: 33, category: "variant", confidence: 99, reason: "일치",
+      })) }] });
+    try {
+      const line = ui.container.querySelector(".ai-alignment");
+      expect(line).toHaveTextContent("대응 33");
+      expect(line).toHaveTextContent("앱 32 + AI 1");
+      expect(line).not.toHaveTextContent("+1");
+    } finally { await ui.dispose(); }
+  });
+
+  it("disables the old approval after removing a provider key without changing the model", async () => {
+    const ui = await mount();
+    const key = vi.spyOn(overlapAi, "key").mockResolvedValue();
+    const start = vi.spyOn(overlapAi, "start");
+    try {
+      const read = await ui.showSettings([terra.id, lite.id]);
+      read.mockResolvedValue({ models: result.models, keys: [lite.id], running: false });
+      ui.preview.mockResolvedValue({ ...result, keySaved: false, token: "removed" });
+      await ui.click("키 삭제");
+      expect(key).toHaveBeenCalledExactlyOnceWith(terra.id, null);
+      expect(ui.byText("확인 중")).toBeDisabled();
+      await ui.tick();
+      expect(ui.byText("API 키 등록 필요")).toBeEnabled();
+      expect(ui.container.querySelector(".ai-credential")).toHaveTextContent("등록 필요");
+      expect(start).not.toHaveBeenCalled();
+    } finally { await ui.dispose(); }
+  });
+
+  it("keeps model selection and protected keys locked during a paid batch", async () => {
     const ui = await mount();
     try {
-      const fields = [...ui.container.querySelectorAll<HTMLInputElement>(".ai-limits input")];
-      expect(fields.map(input => input.value)).toEqual(["4","10","20"]);
-      const change = async (index: number, value: string) => {
-        const input = fields[index]!;
-        expect(input.hasAttribute("max")).toBe(false);
-        await act(async () => {
-          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-        });
-      };
-      await act(async () => { fields[0]!.focus(); });
-      await change(0, "");
-      await change(0, "1");
-      expect(fields[0]!.closest("details")!.open).toBe(true);
-      await change(0, "16");
-      await change(1, "301");
-      await change(2, "1204");
+      const read = await ui.showSettings([terra.id], true);
+      expect(ui.container.querySelector(".ai-model select")).toBeDisabled();
+      expect(ui.container.querySelector(".ai-key input")).toBeDisabled();
+      read.mockResolvedValue({ models: result.models, keys: [terra.id], running: false });
+      await ui.tick(1500);
+      expect(ui.container.querySelector(".ai-model select")).toBeEnabled();
+      expect(ui.preview).toHaveBeenCalledOnce();
+    } finally { await ui.dispose(); }
+  });
+
+  it("migrates only the remembered image budget and saves one positive field in settings", async () => {
+    window.localStorage.setItem("atsumi.overlapAi.limits.v1", JSON.stringify({ difference: 9, requests: 13, images: 1204 }));
+    const ui = await mount();
+    try {
+      expect(ui.container.querySelector(".overlap-ai input[type=number]")).toBeNull();
+      await ui.showSettings();
+      const input = ui.container.querySelector<HTMLInputElement>(".ai-budget input")!;
+      expect(input.value).toBe("1204");
+      expect(input.hasAttribute("max")).toBe(false);
+      const change = async (value: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await change("2345");
       await ui.tick();
-      const saved = { ...initialAiView.options, difference: 16, requests: 301, images: 1204 };
+      const saved = { ...initialAiView.options, images: 2345 };
       expect(ui.preview).toHaveBeenLastCalledWith({ ...initialAiView, options: saved });
-      await change(0, "");
-      await change(1, "1.5");
-      expect(ui.byText("분석 시작")).toBeDisabled();
       expect(loadAiView().options).toEqual(saved);
-    } finally {
-      await ui.dispose();
-      window.localStorage.removeItem("atsumi.overlapAi.limits.v1");
-    }
+      for (const invalid of ["", "0", "1.5"]) {
+        await change(invalid);
+        expect(input).toHaveAttribute("aria-invalid", "true");
+        expect(loadAiView().options).toEqual(saved);
+      }
+    } finally { await ui.dispose(); }
   });
   it("keeps provider evidence readable and lets the user pair the scene without another request", async () => {
     const classify = vi.spyOn(overlapAi, "classify").mockResolvedValue();
@@ -140,17 +303,22 @@ describe("overlap AI", () => {
     try {
       expect(ui.preview).toHaveBeenCalledWith(initialAiView);
       expect(start).not.toHaveBeenCalled();
-      await act(async () => ui.container.querySelector<HTMLInputElement>(".ai-choices input")!.click());
-      expect(ui.container).toHaveTextContent("선택 1쌍 · 최대 3장");
+      ui.preview.mockResolvedValueOnce({ ...result, requests: 1, images: 1, token: "scope-2" });
+      await ui.key("ArrowLeft");
+      expect(ui.container).toHaveTextContent("1 / 4장");
+      expect(ui.byText("분석 시작")).toBeDisabled();
+      await ui.tick();
+      expect(ui.preview).toHaveBeenLastCalledWith({ ...initialAiView, options: { ...initialAiView.options, images: 1 } });
+      expect(loadAiView().options.images).toBe(20);
       await ui.click("분석 시작");
-      expect(start).toHaveBeenCalledWith("scope-1", terra.id, ["c2"]);
+      expect(start).toHaveBeenCalledWith("scope-2", terra.id, ["c1"]);
       expect(ui.container).toHaveTextContent("분석 중");
       await ui.click("분석 중단");
       expect(stop).toHaveBeenCalledOnce();
       await ui.tick(610);
       expect(status).toHaveBeenCalledOnce();
       await ui.tick();
-      expect(ui.preview).toHaveBeenCalledTimes(2);
+      expect(ui.preview).toHaveBeenLastCalledWith(initialAiView);
       expect(start).toHaveBeenCalledTimes(1);
     } finally { await ui.dispose(); }
   });
@@ -160,18 +328,18 @@ describe("overlap AI", () => {
     try {
       expect(ui.container).toHaveTextContent("A 33쪽 · 판본 고유 91% · 특전 삽화");
       await ui.click("비교");
-      expect(ui.review).toHaveBeenCalledWith(result.rows[0]);
-      await ui.click("판본 고유");
+      expect(ui.review).toHaveBeenCalledWith(result.rows[0], []);
+      await ui.filter("exclusive");
       await ui.tick();
-      await ui.click("2건 순차 검토");
+      await ui.click("순차 검토");
       expect(ui.sequence).toHaveBeenCalledWith(["r1", "r9"]);
-      await ui.click("전체 716");
+      await ui.filter("");
       await ui.tick();
       await ui.click("다음");
       await ui.tick();
       expect(ui.preview).toHaveBeenLastCalledWith({ ...initialAiView, page: 2 });
       expect(ui.byText("자동 처리 이력")).toBeUndefined();
-      expect(ui.container.querySelector(".ai-options")).not.toHaveAttribute("open");
+      expect(ui.container.querySelector(".ai-options")).toBeNull();
       expect(ui.container.querySelector(".ai-suggestion")).toHaveTextContent("A 33쪽 보존");
       expect(ui.container.querySelector(".ai-alignment")).toHaveTextContent("대응 32");
       expect(ui.container.querySelector(".ai-filters")).not.toHaveTextContent("내용 동일 0");
@@ -192,6 +360,32 @@ describe("overlap AI", () => {
     expect(estimateAi(terra, { 2: 1 }, [], true)).toMatchObject({ input: 6330, output: 55 });
   });
 
+  it("prices split requests and live pointer changes with no half-set selection", async () => {
+    expect(requestGroups({ 8: 2, 12: 1, 26: 2 }, 12)).toEqual({ 2: 2, 8: 2, 12: 5 });
+    const ui = await mount({ ...result, groupSize: 12, images: 3, requests: 1, waitingImages: 29,
+      counts: { waiting: 2 }, batch: [result.batch[1]!, { ...result.batch[0]!, images: 26 }],
+      usage: [{ images: 12, calls: 2, input: 10000, output: 200 }],
+    });
+    try {
+      const cost = ui.container.querySelector<HTMLOutputElement>("output.ai-cost")!;
+      expect(cost).toHaveTextContent(/^예상 \$0\.003$/);
+      const slider = ui.range();
+      vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({ left: 0, width: 306 } as DOMRect);
+      await act(async () => {
+        slider.dispatchEvent(new MouseEvent("pointermove", { clientX: 288, bubbles: true }));
+      });
+      expect(ui.container.querySelector('[role="tooltip"]')).toHaveTextContent("2세트 · 최대 29장");
+      expect(slider.value).toBe("3");
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, "28");
+        slider.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(slider.value).toBe("29");
+      expect(cost).toHaveTextContent("예상 $0.017");
+      expect(cost.title).toContain("최대 4회");
+    } finally { await ui.dispose(); }
+  });
+
   it("shows an updated price and keeps stop available during a rate limit", async () => {
     const limited = { ...idle, scope: "manual" as const, running: true, total: 2, calls: 1, retryAtMs: Date.now() + 5000 };
     vi.spyOn(overlapAi, "start").mockResolvedValue(limited);
@@ -201,8 +395,8 @@ describe("overlap AI", () => {
     try {
       const cost = ui.container.querySelector<HTMLOutputElement>("output.ai-cost")!;
       expect(cost).toHaveTextContent("예상 $0.007");
-      expect(cost.title).toContain("1쌍 실측 반영");
-      await ui.click("분석 시작 · 2쌍");
+      expect(cost.title).toContain("2세트");
+      await ui.click("분석 시작");
       await ui.tick(650);
       expect(ui.container).toHaveTextContent("초 후 자동 재개");
       await ui.click("분석 중단");
@@ -211,29 +405,27 @@ describe("overlap AI", () => {
     } finally { await ui.dispose(); }
   });
 
-  it("keeps a static selection price and independent estimates without expanding the drawer", async () => {
-    const ui = await mount();
+  it("includes optional and cached reading samples, priced separately, in the same slider", async () => {
+    const ui = await mount({ ...result, images: 10, waitingImages: 10,
+      batch: [{ ...result.batch[0]!, images: 0, readingImages: 4 }, { ...result.batch[1]!, images: 2, readingImages: 4 }],
+      readingUsage: [{ images: 4, calls: 2, input: 20000, output: 400 }],
+    });
     try {
-      const costs = ui.container.querySelector<HTMLOutputElement>("output.ai-cost")!;
-      const batch = ui.container.querySelector<HTMLDetailsElement>(".ai-batch")!;
-      expect(costs.closest("details")).toBeNull();
-      expect(costs).toHaveTextContent(/^예상 \$0\.005$/);
-      expect(costs.title).toContain("이번 선택 2쌍 · 4장");
-      expect(costs.title).not.toContain("한도");
-      expect(costs.title).toContain("미분석 전체 299쌍 · 817장");
-      await act(async () => costs.click());
-      expect(batch.open).toBe(false);
-      expect(ui.container.querySelectorAll(".ai-plan details")).toHaveLength(1);
-      await act(async () => batch.querySelector("summary")!.click());
-      expect(batch.open).toBe(true);
-      const choices = ui.container.querySelectorAll<HTMLInputElement>(".ai-choices input");
-      await act(async () => choices.item(0).click());
-      expect(costs).toHaveTextContent(/^예상 \$0\.003$/);
-      expect(costs.title).toContain("이번 선택 1쌍 · 3장");
-      expect(costs.title).toContain("미분석 전체 299쌍 · 817장");
-      await act(async () => choices.item(1).click());
-      expect(costs).toHaveTextContent(/^예상 \$0\.000$/);
+      const cost = ui.container.querySelector<HTMLOutputElement>("output.ai-cost")!;
+      expect(cost.closest("details")).toBeNull();
+      expect(cost).toHaveTextContent("예상 $0.024");
+      expect(cost.title).toContain("가독성 최대 8장 포함");
+      expect(ui.container.querySelector(".ai-options, .ai-batch, .ai-choices, .ai-limits")).toBeNull();
+      await ui.key("ArrowLeft");
+      expect(ui.range().value).toBe("4");
+      expect(cost).toHaveTextContent("예상 $0.011");
+      await ui.key("Home");
+      expect(ui.range().value).toBe("0");
+      expect(cost).toHaveTextContent("예상 $0.000");
       expect(ui.byText("분석 시작")).toBeDisabled();
+      await ui.key("End");
+      expect(ui.range()).toHaveAttribute("aria-valuetext", "2세트 · 최대 10장 / 전체 10장");
+      expect(ui.preview).toHaveBeenCalledOnce();
     } finally { await ui.dispose(); }
   });
 
@@ -241,6 +433,7 @@ describe("overlap AI", () => {
     const save = vi.spyOn(overlapAi, "key").mockResolvedValue(undefined);
     const start = vi.spyOn(overlapAi, "start").mockResolvedValue({ ...idle, running: true });
     const ui = await mount();
+    const read = await ui.showSettings();
     const select = ui.container.querySelector<HTMLSelectElement>(".ai-model select")!;
     const input = () => ui.container.querySelector<HTMLInputElement>(".ai-key input")!;
     try {
@@ -248,7 +441,7 @@ describe("overlap AI", () => {
       expect(select.value).toBe(terra.id);
       expect(select.querySelector('option[value="gpt-5.4-mini"]')).toBeNull();
       expect(input()).toHaveAccessibleName("회사별 API 키 · OpenAI");
-      expect(ui.container.querySelector(".ai-transfer")).toHaveTextContent("긴 변 최대 1024px");
+      expect(ui.byText("분석 시작").title).toContain("1024px");
       input().value = "not-for-google";
       ui.preview.mockResolvedValue({ ...result, model: lite.id, token: "google", keySaved: false });
       await act(async () => {
@@ -256,17 +449,20 @@ describe("overlap AI", () => {
         select.dispatchEvent(new Event("change", { bubbles: true }));
       });
       expect(input().value).toBe("");
-      expect(ui.byText("대상 확인 중")).toBeDisabled();
+      expect(ui.byText("확인 중")).toBeDisabled();
       await ui.tick();
       expect(ui.preview).toHaveBeenLastCalledWith({ ...initialAiView, options: { ...initialAiView.options, model: lite.id } });
-      expect(ui.byText("분석 시작")).toBeDisabled();
+      expect(ui.byText("API 키 등록 필요")).toBeEnabled();
       expect(input()).toHaveAccessibleName("회사별 API 키 · Google Gemini");
       expect(input().placeholder).toBe("Google Gemini 키 입력");
-      expect(ui.container.querySelector(".ai-credential")).toHaveTextContent("회사별 API 키 · Google Gemini · 등록 필요");
-      expect(ui.container).toHaveTextContent("Google 무료 등급");
+      expect(ui.container.querySelector(".ai-credential")).toHaveTextContent("등록 필요");
+      expect(loadAiView().options.model).toBe(lite.id);
+      expect(JSON.stringify(window.localStorage)).not.toContain("not-for-google");
+      expect(ui.container).toHaveTextContent("무료 등급");
       expect(ui.container.querySelector("output.ai-cost")).toHaveTextContent(/^예상 \$0\.002$/);
       expect(ui.container.querySelector(".ai-results")).toHaveTextContent("GPT-5.4 mini");
       input().value = "google-test-credential";
+      read.mockResolvedValue({ models: result.models, keys: [terra.id, lite.id], running: false });
       ui.preview.mockResolvedValue({ ...result, model: lite.id, token: "google2", keySaved: true });
       await ui.click("저장");
       expect(save).toHaveBeenCalledWith(lite.id, "google-test-credential");
@@ -274,7 +470,9 @@ describe("overlap AI", () => {
       expect(start).not.toHaveBeenCalled();
       await ui.click("분석 시작");
       expect(start).toHaveBeenCalledWith("google2", lite.id, ["c1", "c2"]);
-      expect(select).toBeDisabled();
+      expect(JSON.stringify(window.localStorage)).not.toContain("google-test-credential");
+      expect(ui.container.querySelector(".ai-credential")).toHaveTextContent("등록됨");
+      expect(ui.container.querySelector(".ai-model select")).toHaveValue(lite.id);
     } finally { await ui.dispose(); }
   });
 
@@ -282,7 +480,9 @@ describe("overlap AI", () => {
     const save = vi.spyOn(overlapAi, "key").mockRejectedValue("do-not-print");
     const ui = await mount({ ...result, keySaved: false });
     try {
-      expect(ui.byText("분석 시작")).toBeDisabled();
+      expect(ui.byText("API 키 등록 필요")).toBeEnabled();
+      expect(ui.byText("분석 시작")).toBeUndefined();
+      await ui.showSettings([]);
       const input = ui.container.querySelector<HTMLInputElement>('input[type="password"]')!;
       input.value = "do-not-print";
       await ui.click("저장");
@@ -296,7 +496,7 @@ describe("overlap AI", () => {
 describe.skipIf(!layoutBrowser)("overlap AI drawer layout", () => {
   it.each([[960, 640], [1280, 720]])("keeps the budget and result controls inside the panel at %ix%i", async (width, height) => {
     const ui = await mount();
-    const input = ui.container.querySelector<HTMLInputElement>(".ai-limits input")!;
+    const input = ui.range();
     expect(input.value).toBe("4");
     input.setAttribute("value", input.value);
     const markControls = () => {
@@ -308,18 +508,28 @@ describe.skipIf(!layoutBrowser)("overlap AI drawer layout", () => {
     };
     markControls();
     const scenes = [{ name: "results", html: ui.container.innerHTML }];
+    vi.spyOn(input, "getBoundingClientRect").mockReturnValue({ left: 0, width: 316 } as DOMRect);
+    await act(async () => { input.dispatchEvent(new MouseEvent("pointermove", { clientX: 198, bubbles: true })); });
+    for (const [id, selector] of Object.entries({ cost: ".ai-cost", tip: ".ai-tip", slider: ".ai-rail" })) {
+      ui.container.querySelector<HTMLElement>(selector)!.dataset.layoutProbe = id;
+    }
+    scenes.push({ name: "hover", html: ui.container.innerHTML });
     ui.container.querySelectorAll("details").forEach(el => { el.open = true; });
     scenes.push({ name: "expanded", html: ui.container.innerHTML });
     ui.container.querySelectorAll("details").forEach(el => { el.open = false; });
     const drawer = ui.container.querySelector<HTMLElement>(".activity-panel")!;
     drawer.style.width = "320px";
     const filters = drawer.querySelector<HTMLElement>(".ai-filters")!;
-    filters.dataset.wide = "true";
-    filters.querySelectorAll("b").forEach(b => { b.textContent = "12345"; });
+    filters.querySelectorAll("option").forEach(option => { option.textContent += "12345"; });
     scenes.push({ name: "narrow-counts", html: ui.container.innerHTML });
     await ui.dispose();
     vi.useRealTimers();
     const results = await auditLayouts(scenes, appCss + inkCss + activityCss + aiCss, width, height, "overlap-ai");
     expect(results.flatMap(s => s.issues)).toEqual([]);
+    for (const scene of results.filter(s => s.name === "hover" || s.name === "narrow-counts")) {
+      const { probes } = scene.geometry as { probes: Record<"cost" | "tip" | "slider", { y: number; height: number }> };
+      expect(probes.tip.y).toBeGreaterThan(probes.cost.y + probes.cost.height);
+      expect(probes.tip.y).toBeGreaterThanOrEqual(probes.slider.y + probes.slider.height);
+    }
   }, 60000);
 });

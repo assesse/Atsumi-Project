@@ -178,9 +178,9 @@ struct Replies {
     epoch: u64,
 }
 impl Replies {
-    fn clock_probe(&self, run:Uuid, nonce:Uuid) {
+    fn clock_probe(&self, run:Uuid, nonce:Uuid, gift:bool) {
         if let Some(view)=&self.view {
-            let _=view.eval(&format!("window.__atsumiSoopOriginal?.relayClockProbe({},{},{})",json!(nonce.to_string()),json!(run.to_string()),self.epoch));
+            let _=view.eval(&format!("window.__atsumiSoopOriginal?.relayClockProbe({},{},{},{})",json!(nonce.to_string()),json!(run.to_string()),self.epoch,gift));
         }
     }
     fn send(&self, id: &str, result: Result<Value, String>) {
@@ -472,13 +472,18 @@ fn dispatch_fields(
             "relay_clock" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all="camelCase",deny_unknown_fields)]
-                struct Reply {nonce:String,run_id:String,source_id:String,actual_channel:String,actual_broadcast:String,sample:Option<ClockSample>}
+                struct Reply {nonce:String,run_id:String,source_id:String,actual_channel:String,actual_broadcast:String,sample:Option<ClockSample>,gift_visible:Option<bool>}
                 let reply:Reply=serde_json::from_value(message.fields).map_err(|_|STALE)?;
                 identity(context,&reply.run_id,&reply.actual_channel,&reply.actual_broadcast)?;
                 let state=lock(&owner.shared);
                 if state.stopped||!state.admitted||state.source!=Some(uuid(&reply.source_id)?){return Err(STALE.into());}
                 let timing=state.timing.as_ref().ok_or(STALE)?;
-                if !timing.observe(uuid(&reply.nonce)?,reply.sample,Instant::now()){return Err(STALE.into());}
+                let nonce = uuid(&reply.nonce)?;
+                let accepted = match reply.gift_visible {
+                    Some(visible) => timing.observe_gift(nonce, reply.sample, visible, Instant::now()),
+                    None => timing.observe(nonce, reply.sample, Instant::now()),
+                };
+                if !accepted { return Err(STALE.into()); }
                 Ok(None)
             }
             "relay_begin" => {

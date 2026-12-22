@@ -330,6 +330,7 @@ impl WatchHost {
         let builder=WebviewBuilder::new(&session.label,WebviewUrl::External("about:blank".parse().unwrap()))
             .data_directory(profile(app)?).focused(false).browser_extensions_enabled(false)
             .initialization_script(platform_native_geometry::pointer_script(url.as_str(),&nonce))
+            .initialization_script(include_str!("../explore_ads.js"))
             .initialization_script(page_script)
             .additional_browser_args("--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows")
             .on_navigation(move|next|next.as_str()=="about:blank"&&navigation.epoch.load(Ordering::Acquire)==0||policy::matches_document(next,&navigation.video))

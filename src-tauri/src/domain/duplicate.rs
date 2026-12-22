@@ -285,6 +285,8 @@ pub struct DuplicateSnapshot {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DuplicatePageHash {
+    /// Content-addressed color sample, independent of the grayscale hash profile.
+    pub color_score: Option<u8>,
     pub entry_id: String,
     pub gallery_id: GalleryId,
     pub source_page_number: SourcePageNumber,

@@ -4,8 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { DuplicateReview } from "../api/contracts";
 import { galleryId } from "../core/types";
 import { ThumbnailClient } from "../thumbnail";
-import { completedPairReview } from "../state/completedPairReview";
+import { completedPairReview, followingCompletedPairs } from "../state/completedPairReview";
 import { DuplicateReviewDialog } from "./DuplicateReviewDialog";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const reviewFixture = (patch: Partial<DuplicateReview> = {}): DuplicateReview => ({
   candidate: {
@@ -85,28 +87,39 @@ describe("completed pairs share DownloadOverlapReviewDialog", () => {
       await act(async () => root.unmount()); client.dispose(); container.remove();
     } };
   };
+  it("follows the visible list once per pair and never enters hidden pairs", () => {
+    const current = reviewFixture().candidate;
+    const other = (id: number) => ({ ...current, candidateId: String(id),
+      parent: { ...current.parent, galleryId: galleryId(id) },
+      candidate: { ...current.candidate, galleryId: galleryId(id + 1) } });
+    const pairs = [current, other(600), other(400), other(300)];
+    expect(followingCompletedPairs(pairs, [300,101,202,400,401,600].map(id => galleryId(id)), galleryId(101), current.candidateId))
+      .toEqual(["400", "600"]);
+    expect(followingCompletedPairs(pairs, [], galleryId(101), current.candidateId)).toEqual([]);
+  });
   it("uses the shared heading, full A/B alignment and source coordinates", async () => {
     const f = await mount();
     expect(f.container.textContent).toContain("판본 비교");
     expect(f.container.textContent).not.toContain("DUPLICATE REVIEW");
     expect(f.container.querySelector('[aria-label="두 판본 검토"]')).not.toBeNull();
     expect(f.container.querySelector(".overlap-group-edition-info")).toHaveTextContent("일치 2/20");
+    await f.click('동일함');
     expect(f.container.querySelector('.download-overlap-page-cell[aria-label^="#101 2페이지"]')).not.toBeNull();
     expect(f.container.querySelector('.download-overlap-page-cell[aria-label^="#202 9페이지"]')).not.toBeNull();
     expect(f.container.querySelector(".download-overlap-metrics")).toBeNull();
     await f.dispose();
   });
-  it("uses edition switches for both completed artifacts and keeps false-positive distinct", async () => {
+  it("uses edition switches for both completed artifacts without a separate false-positive action", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true), f = await mount();
     const mode = async (id:number,label:string) => act(async()=>[...f.container.querySelectorAll<HTMLButtonElement>('[aria-label="#'+id+' 남길 범위"] button')].find(b=>b.textContent===label)!.click());
-    await mode(101,'제거'); await f.click('적용');
-    await mode(101,'남기기'); await mode(202,'제거'); await f.click('적용');
-    await mode(202,'남기기'); await f.click('적용'); await f.click('중복 아님');
-    for (const action of ["remove_existing_continue", "remove_incoming", "false_positive_continue", "keep_both_continue"]) {
+    await mode(101,'제거'); await f.click('적용하기');
+    await mode(101,'남기기'); await mode(202,'제거'); await f.click('적용하기');
+    await mode(202,'남기기'); await f.click('적용하기'); expect(f.container).not.toHaveTextContent('중복 아님');
+    for (const action of ["remove_existing_continue", "remove_incoming", "keep_both_continue"]) {
       expect(f.onDecision).toHaveBeenCalledWith({ reviewId: "duplicate:candidate-real-evidence", candidateId: "candidate-real-evidence", expectedRevision: 7, action });
     }
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('#101'));
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('#202'));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(f.onDecision).toHaveBeenCalledTimes(3);
     await f.dispose(); confirm.mockRestore();
   });
   it("maps inverse containment and both unequal page numbers without swapping A/B", () => {
@@ -123,11 +136,12 @@ describe("completed pairs share DownloadOverlapReviewDialog", () => {
     const confirm=vi.spyOn(window,"confirm").mockReturnValue(true);
     review.pagePairs = review.pagePairs.map((p, i) => ({ ...p, parentSourcePage: i + 1, candidateSourcePage:i+1 }));
     const f = await mount(review);
+    await f.click('동일함');
     for (const page of [2,1]) {
       const cell = f.container.querySelector<HTMLElement>(`.download-overlap-page-cell[aria-label^="#101 ${page}페이지"]`)!;
       await act(async () => cell.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })));
     }
-    await f.click("적용");
+    await f.click("적용하기");
     expect(f.onMergePages).toHaveBeenCalledWith({ reviewId: "duplicate:candidate-real-evidence", candidateId: "candidate-real-evidence", expectedRevision: 7, sourceSide: "existing", sourcePages: [1,2], selectedPages: { existing: [1,2], incoming: [] }, targetSelectionOnly:false,excludeSource:true });
     confirm.mockRestore();
     await f.dispose();
@@ -136,6 +150,10 @@ describe("completed pairs share DownloadOverlapReviewDialog", () => {
     const review = reviewFixture({ decisions: [{ decisionId: "d", candidateId: "candidate-real-evidence", candidateRevision: 7, action: "exclude_pair", createdAt: "now" }] });
     const f = await mount(review);
     expect(f.container.textContent).toContain("읽기 전용 판정 기록");
+    expect(f.container.querySelectorAll(".overlap-group-grid-row")).toHaveLength(2);
+    expect(f.container.querySelector(".overlap-group-actions, .overlap-edition-modes, .can-merge")).toBeNull();
+    expect(f.container.querySelector(".filter-ai")).toHaveAttribute("data-columns", "0");
+    expect(f.container.querySelector(".difference-window")).not.toBeNull();
     expect([...f.container.querySelectorAll("button")].some((b) => b.textContent === "A 제외")).toBe(false);
     await f.dispose();
   });

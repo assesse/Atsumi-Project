@@ -19,12 +19,29 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 describe('screenshot library', () => {
+  it('keeps same-day broadcasts separate, clears selection and masks names in privacy mode', async () => {
+    api.list.mockResolvedValue([1,2,3].map(n=>({...item(n),channelName:'테스트 방송인',channelId:'fixture',broadcastKey:n===3?'B':'A'})));
+    await render();
+    await click(0);
+    const choose = (selector:string,index=0) => act(async()=>container.querySelectorAll<HTMLButtonElement>(selector)[index]!.click());
+    await choose('.shot-sort button',1);
+    expect(container.querySelectorAll('.shot-folders button')).toHaveLength(2);
+    expect(container.querySelector('.recording-library-single-actions')).toBeNull();
+    await choose('.shot-folders button',1); expect(cards()).toHaveLength(2);
+    await choose('.shot-sort button',1); // Re-select the current grouping to return to its folders.
+    expect(container.querySelectorAll('.shot-folders button')).toHaveLength(2);
+    await choose('.shot-folders button',1);
+    await choose('.shot-parent'); await choose('.shot-sort button',2);
+    expect(container.querySelectorAll('.shot-folders button')).toHaveLength(1);
+    expect(container).toHaveTextContent('3장'); await render(true);
+    expect(container).not.toHaveTextContent('테스트 방송인');
+  });
   it('targets the right-clicked screenshot and keeps the root folder distinct', async () => {
     await act(async () => root.render(<ScreenshotLibrary runtime="tauri" api={api} />));
-    const folder = container.querySelector<HTMLButtonElement>('.library-actions button:last-child')!;
-    expect(folder).toHaveTextContent('저장 폴더 열기');
+    const folder = container.querySelector<HTMLButtonElement>('.library-tools > button:last-child')!;
+    expect(folder).toHaveAttribute('aria-label', '저장 폴더 열기');
     await act(async () => { cards()[1]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 35, clientY: 45 })); });
-    expect(folder).toHaveTextContent('선택한 파일 위치 열기');
+    expect(folder).toHaveAttribute('aria-label', '선택한 파일 위치 열기');
     const menu = document.querySelector('[role=menu]')!;
     const actions = [...menu.querySelectorAll<HTMLButtonElement>('[role=menuitem]')];
     expect(actions).toHaveLength(3);

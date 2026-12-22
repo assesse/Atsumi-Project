@@ -49,38 +49,91 @@ fn text(value: String) -> Value {
     json!({"type":"text", "text":value})
 }
 
+#[cfg(test)]
 pub(super) fn body(model: &Preset, pair: &Pair, images: &[Image]) -> Value {
-    let lite = model.id == "gemini-3.5-flash-lite";
+    batch_body(model, pair, images, 0, 1, 0)
+}
+
+pub(super) fn batch_body(
+    model: &Preset,
+    pair: &Pair,
+    images: &[Image],
+    index: usize,
+    count: usize,
+    hints: usize,
+) -> Value {
     let reading = !pair.samples.is_empty();
     let (instructions, response_schema, intro) = if pair.samples.is_empty() {
-        (
-            INSTRUCTIONS,
-            schema(),
-            format!(
-                "A {}쪽, B {}쪽. 다음 {}장은 미대응 페이지다.",
-                pair.matches + pair.a_unique,
-                pair.matches + pair.b_unique,
-                images.len()
-            ),
-        )
+        let mut intro = format!(
+            "A {}쪽, B {}쪽. 다음 {}장은 미대응 페이지다.",
+            pair.matches + pair.a_unique,
+            pair.matches + pair.b_unique,
+            images.len()
+        );
+        if count > 1 {
+            intro.push_str(&format!(" 묶음 {}/{}. 다른 묶음의 페이지는 보이지 않는다. 이 묶음에 짝이 없다는 이유만으로 판본 고유라고 판단하지 말고 근거가 부족하면 review로 남겨라.",index+1,count));
+        }
+        if hints > 0 {
+            let ids = (0..hints)
+                .map(|i| format!("{}↔{}", 2 * i + 1, 2 * i + 2))
+                .collect::<Vec<_>>()
+                .join(", ");
+            intro.push_str(&format!(" 같은 장면 후보 id {ids}. 후보는 틀릴 수 있다. 먼저 그림과 컷 구성으로 독립 검증하고, 맞지 않으면 강제로 연결하지 마라. 나머지도 양쪽을 대조한 뒤 용도를 분류하라."));
+        }
+        (INSTRUCTIONS, schema(), intro)
     } else {
         (
             super::readability::INSTRUCTIONS,
             super::readability::schema(),
             format!(
-                "같은 장면 {}곳의 가독성 비교. 각 장면은 A와 B 순서로 제시한다.",
+                "같은 장면 {}곳의 가독성 비교. 순서대로 이미지 id 1·2는 장면 1, 3·4가 있으면 장면 2다. 각 장면은 A와 B 순서다.",
                 pair.samples.len()
             ),
         )
     };
+    render(
+        model,
+        images,
+        reading,
+        instructions,
+        response_schema,
+        intro,
+        images.len(),
+        false,
+    )
+}
+
+pub(super) fn editions_body(
+    model: &Preset,
+    images: &[Image],
+    intro: String,
+    slots: usize,
+) -> Value {
+    let rules = INSTRUCTIONS.replacen(
+        "비교 대상은 같은 작품으로 추정되는 판본 A, B다.",
+        "여러 판본을 함께 대조한다. 같은 실제 이미지는 한 번만 제공한다. 아래 대응표의 각 비교는 별도의 A와 B이다. 이미지 번호와 판정 id를 구분하라. 출력 id는 대응표의 판정 id이며 peer도 그 비교 안의 판정 id만 쓴다. 다른 판본을 맥락으로 참고하되 비교에 없는 페이지를 짝으로 만들지 마라. 한 쪽과 펼침면, 채색 차이는 구별하고 근거가 불충분하면 review로 남겨라.",1);
+    render(model, images, false, &rules, schema(), intro, slots, true)
+}
+
+fn render(
+    model: &Preset,
+    images: &[Image],
+    reading: bool,
+    instructions: &str,
+    response_schema: Value,
+    intro: String,
+    slots: usize,
+    multi: bool,
+) -> Value {
+    let lite = model.id == "gemini-3.5-flash-lite";
     let mut content = vec![text(intro)];
     for (index, image) in images.iter().enumerate() {
-        content.push(text(format!(
-            "id {} / {} {}쪽",
-            index + 1,
-            image.side,
-            image.number
-        )));
+        let label = if multi {
+            format!("이미지 {} / {}판 {}쪽", index + 1, image.side, image.number)
+        } else {
+            format!("id {} / {} {}쪽", index + 1, image.side, image.number)
+        };
+        content.push(text(label));
         let data = STANDARD.encode(&image.jpeg);
         content.push(match model.provider {
             Provider::OpenAI => json!({"type":"image_url","image_url":{
@@ -91,7 +144,7 @@ pub(super) fn body(model: &Preset, pair: &Pair, images: &[Image]) -> Value {
                 "type":"base64","media_type":"image/jpeg","data":data}}),
         });
     }
-    let max = model.output_base + model.output_per_image * images.len();
+    let max = model.output_base + model.output_per_image * slots;
     match model.provider {
         Provider::OpenAI => json!({
             "model":model.id, "store":false, "reasoning_effort":"none",
@@ -154,6 +207,39 @@ pub(super) fn request(
         .map_err(|_| TRANSPORT)
 }
 
+fn authorization_error(status: StatusCode, body: &Value) -> Option<Error> {
+    match status {
+        StatusCode::UNAUTHORIZED if body["error"]["code"] == "invalid_api_key" => {
+            Some("저장된 API 키가 유효하지 않습니다 (401).")
+        }
+        StatusCode::UNAUTHORIZED => Some("저장된 키로 인증이 거절됐습니다 (401)."),
+        StatusCode::FORBIDDEN => Some("이 요청에 대한 접근이 거절됐습니다 (403)."),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn separates_authentication_from_authorization_without_echoing_secrets() {
+    let body = json!({"error":{"code":"invalid_api_key","message":"private"}});
+    assert_eq!(
+        authorization_error(StatusCode::UNAUTHORIZED, &body),
+        Some("저장된 API 키가 유효하지 않습니다 (401).")
+    );
+    assert_eq!(
+        authorization_error(StatusCode::UNAUTHORIZED, &Value::Null),
+        Some("저장된 키로 인증이 거절됐습니다 (401).")
+    );
+    assert_eq!(
+        authorization_error(StatusCode::FORBIDDEN, &body),
+        Some("이 요청에 대한 접근이 거절됐습니다 (403).")
+    );
+    assert_eq!(
+        authorization_error(StatusCode::TOO_MANY_REQUESTS, &body),
+        None
+    );
+}
+
 pub(super) fn send(
     client: &Client,
     provider: Provider,
@@ -172,9 +258,6 @@ pub(super) fn send(
     let status = response.status();
     log.status(status.as_u16());
     if status != StatusCode::OK {
-        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-            return Err("선택한 회사의 API 키와 모델 접근 권한을 확인하세요.".into());
-        }
         let headers = response.headers().clone();
         let mut data = Vec::new();
         let error = if response.take(16 * 1024).read_to_end(&mut data).is_ok() {
@@ -183,6 +266,9 @@ pub(super) fn send(
             Value::Null
         };
         log.http_error(&error, key);
+        if let Some(message) = authorization_error(status, &error) {
+            return Err(message.into());
+        }
         if status == StatusCode::TOO_MANY_REQUESTS {
             return Err(super::throttle::rate_limit(provider, &headers, &error));
         }
@@ -299,6 +385,15 @@ pub(super) fn parse_checked(
     response: &Value,
     images: &[Image],
 ) -> (Finding, Option<Value>) {
+    parse_scoped(model, response, images, &[])
+}
+
+pub(super) fn parse_scoped(
+    model: &Preset,
+    response: &Value,
+    images: &[Image],
+    comparisons: &[usize],
+) -> (Finding, Option<Value>) {
     let tokens = usage(model.provider, response);
     let fallback = |reason: &str| Finding {
         category: Category::Review,
@@ -361,6 +456,12 @@ pub(super) fn parse_checked(
             if page.peer == 0 || page.peer > images.len() {
                 return issue("peer_range");
             }
+            if !comparisons.is_empty()
+                && (comparisons.len() != images.len()
+                    || comparisons[index] != comparisons[page.peer - 1])
+            {
+                return issue("cross_pair");
+            }
             let other = &answer.pages[page.peer - 1];
             let target = &images[page.peer - 1];
             if target.side == image.side || other.label != page.label || other.peer != page.id {
@@ -386,6 +487,10 @@ pub(super) fn parse_checked(
             confidence: page.confidence,
         });
     }
+    (summarize(model, pages, tokens), None)
+}
+
+pub(super) fn summarize(model: &Preset, pages: Vec<Observation>, tokens: Option<u64>) -> Finding {
     let has = |label| pages.iter().any(|p| p.category == label);
     let (category, reason) = if has(Category::Review) {
         (
@@ -411,16 +516,13 @@ pub(super) fn parse_checked(
     } else {
         (Category::Same, "차이 페이지도 서로 같은 내용으로 보입니다.")
     };
-    (
-        Finding {
-            category,
-            reason: reason.into(),
-            ai: true,
-            model: Some(model.id.into()),
-            tokens,
-            pages,
-            readability: None,
-        },
-        None,
-    )
+    Finding {
+        category,
+        reason: reason.into(),
+        ai: true,
+        model: Some(model.id.into()),
+        tokens,
+        pages,
+        readability: None,
+    }
 }

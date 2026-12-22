@@ -20,6 +20,10 @@ const MAX_MEAN_DISTANCE_MILLI: u32 = 10_000;
 const NEAR_BEST_MILLI: u32 = 1_500;
 const UNIQUE_WINDOW_MARGIN_MILLI: u32 = 4_000;
 
+#[path = "live_alignment_sequence.rs"]
+mod sequence;
+pub(super) use sequence::align_sequences;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AlignmentBinding {
     pub run_id: Uuid,
@@ -100,7 +104,55 @@ pub(crate) struct MeasuredAlignment {
     pub offset: OffsetInterval90k,
     pub windows: Vec<WindowMatch>,
     pub two_window_estimate: bool,
+    pub reconfirmed: bool,
     pub history_incomplete: bool,
+}
+
+/// Persist only the bounds and source segment identities of a full measurement.
+/// The account-local cache key includes the immutable selection, source reference
+/// digest, verified archive receipt, actual duration and current rendition versions.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SavedAlignment {
+    key: String,
+    lower: i64,
+    upper: i64,
+    anchors: Vec<(u64, String)>,
+}
+impl SavedAlignment {
+    pub(super) fn from_measurement(key: String, measured: &MeasuredAlignment) -> Option<Self> {
+        if measured.reconfirmed || !(2..=3).contains(&measured.windows.len()) { return None; }
+        Some(Self { key, lower: measured.offset.lower, upper: measured.offset.upper,
+            anchors: measured.windows.iter().map(|w| (w.source_ordinal, w.segment_sha256.clone())).collect() })
+    }
+    pub(super) fn belongs_to(&self, key: &str, source: &ReferenceSet) -> bool {
+        self.key == key && self.lower.unsigned_abs() <= MAX_TIME && self.upper.unsigned_abs() <= MAX_TIME
+            && self.lower <= self.upper && self.upper - self.lower <= MAX_OFFSET_WIDTH
+            && (2..=3).contains(&self.anchors.len()) && self.anchors.windows(2).all(|p| p[0].0 < p[1].0)
+            && self.anchors.iter().all(|(ordinal, hash)| source.windows.iter()
+                .any(|w| w.ordinal == *ordinal && w.segment_sha256 == *hash))
+    }
+    pub(super) fn confirm(&self, key: &str, source: &ReferenceSet, timing: &RelayTimingSummary,
+        binding: &AlignmentBinding, observed: &[RemoteWindow]) -> Result<MeasuredAlignment> {
+        if !self.belongs_to(key, source) { return Err(AlignmentError::SourceIdentity); }
+        let windows = sequence::sequence_matches(source, timing, binding, observed)?;
+        if !windows.iter().any(|w| self.anchors.iter().any(|(n,h)| *n == w.source_ordinal && *h == w.segment_sha256)) {
+            return Err(AlignmentError::NoMatch);
+        }
+        let mut offset = OffsetInterval90k { lower: self.lower, upper: self.upper };
+        let mut overlap = offset;
+        for w in &windows {
+            overlap.lower = overlap.lower.max(w.offset.lower);
+            overlap.upper = overlap.upper.min(w.offset.upper);
+            offset.lower = offset.lower.min(w.offset.lower);
+            offset.upper = offset.upper.max(w.offset.upper);
+        }
+        if overlap.lower > overlap.upper || offset.upper - offset.lower > MAX_OFFSET_WIDTH {
+            return Err(AlignmentError::OffsetDisagreement);
+        }
+        Ok(MeasuredAlignment { binding: binding.clone(), offset, windows, reconfirmed: true,
+            two_window_estimate: self.anchors.len() == 2, history_incomplete: timing.sidecar_incomplete })
+    }
 }
 
 /// No timestamp, successful HTTP response or renderer JSON can independently
@@ -114,33 +166,21 @@ pub(crate) fn align(
 ) -> Result<MeasuredAlignment> {
     validate_source(source, timing, binding)?;
     validate_remote(remote, binding)?;
-    let mut used = Vec::new();
-    let mut windows = Vec::new();
+    let mut windows: Vec<WindowMatch> = Vec::new();
     for observed in remote {
-        let mut choices = Vec::new();
-        for (index, reference) in source.windows.iter().enumerate() {
-            if let Some(fit) = fit_window(reference, observed)? {
-                choices.push((index, fit));
-            }
-        }
-        choices.sort_by_key(|(_, fit)| fit.mean_hamming_milli);
-        let Some((index, best)) = choices.first() else {
-            return Err(AlignmentError::NoMatch);
-        };
-        if choices.get(1).is_some_and(|(_, second)| {
-            second.mean_hamming_milli < best.mean_hamming_milli + UNIQUE_WINDOW_MARGIN_MILLI
-        }) {
-            return Err(AlignmentError::Ambiguous);
-        }
-        if used.contains(index) {
+        let best = match_reference(source, observed)?;
+        if windows.iter().any(|previous| previous.source_ordinal == best.source_ordinal) {
             return Err(AlignmentError::ReusedWindow);
         }
-        if used.last().is_some_and(|previous| previous >= index) {
+        if windows.last().is_some_and(|previous| previous.source_ordinal > best.source_ordinal) {
             return Err(AlignmentError::Boundary);
         }
-        used.push(*index);
-        windows.push(best.clone());
+        windows.push(best);
     }
+    combine(timing,binding,windows)
+}
+fn combine(timing:&RelayTimingSummary,binding:&AlignmentBinding,windows:Vec<WindowMatch>)->Result<MeasuredAlignment> {
+    if windows.len()<2 {return Err(AlignmentError::InsufficientWindows);}
     // Intersect only to test whether one constant offset is possible. Report
     // the hull, not the artificially narrow intersection: visual sampling is
     // correlated, so more matches must not fabricate sub-frame precision.
@@ -160,12 +200,38 @@ pub(crate) fn align(
         binding: binding.clone(),
         offset,
         two_window_estimate: windows.len() == 2,
+        reconfirmed: false,
         windows,
         history_incomplete: timing.sidecar_incomplete,
     })
 }
 
-fn validate_source(s: &ReferenceSet, t: &RelayTimingSummary, b: &AlignmentBinding) -> Result<()> {
+// Called with a validated source set and a nonempty contiguous native sample.
+// One matching sample can select a candidate. Only align() certifies a pair.
+pub(super) fn match_reference(source: &ReferenceSet, observed: &RemoteWindow) -> Result<WindowMatch> {
+    if !(8..=48).contains(&observed.frames.len()) {
+        return Err(AlignmentError::InsufficientWindows);
+    }
+    validate_clock(observed.frames.iter().map(|f| f.media_pts90k))?;
+    if !has_motion(observed.frames.iter().map(|f| &f.feature), false) { return Err(AlignmentError::Static); }
+    let mut choices = Vec::new();
+    for reference in &source.windows {
+        if let Some(fit) = fit_window(reference, observed)? {
+            choices.push(fit);
+        }
+    }
+    choices.sort_by_key(|fit| fit.mean_hamming_milli);
+    let mut choices = choices.into_iter();
+    let best = choices.next().ok_or(AlignmentError::NoMatch)?;
+    if choices.next().is_some_and(|second| {
+        second.mean_hamming_milli < best.mean_hamming_milli + UNIQUE_WINDOW_MARGIN_MILLI
+    }) {
+        return Err(AlignmentError::Ambiguous);
+    }
+    Ok(best)
+}
+
+pub(super) fn validate_source(s: &ReferenceSet, t: &RelayTimingSummary, b: &AlignmentBinding) -> Result<()> {
     if b.run_id.is_nil()
         || b.source_id.is_nil()
         || b.stream_id.is_nil()
@@ -176,13 +242,13 @@ fn validate_source(s: &ReferenceSet, t: &RelayTimingSummary, b: &AlignmentBindin
     {
         return Err(AlignmentError::SourceIdentity);
     }
-    if !(2..=3).contains(&s.windows.len()) {
+    if s.windows.len() < 2 || !s.supported_window_count() {
         return Err(AlignmentError::InsufficientWindows);
     }
     if s.cancelled
         || s.queue_dropped != 0
         || s.decode_failures != 0
-        || (s.incomplete && s.windows.len() == 3)
+        || (s.incomplete && s.windows.len() >= 3)
         || !t.transport_complete
         || !t.end_seen
         || t.timing_incomplete
@@ -192,8 +258,7 @@ fn validate_source(s: &ReferenceSet, t: &RelayTimingSummary, b: &AlignmentBindin
     let (Some(origin), Some(video), Some(end)) = (t.origin, t.video, t.transport_end_90k) else {
         return Err(AlignmentError::SourceShape);
     };
-    if s.version != 1
-        || s.remote_anchor != "unknown"
+    if s.remote_anchor != "unknown"
         || end == 0
         || end > MAX_TIME
         || origin.timescale == 0
@@ -220,7 +285,7 @@ fn validate_source(s: &ReferenceSet, t: &RelayTimingSummary, b: &AlignmentBindin
         if w.frames.last().unwrap().pts90k >= end {
             return Err(AlignmentError::Clock);
         }
-        if !dynamic(w.frames.iter().map(|f| &f.feature)) {
+        if !super::live_fingerprint::dynamic(w) {
             return Err(AlignmentError::Static);
         }
         if i > 0 {
@@ -270,7 +335,7 @@ fn validate_remote(windows: &[RemoteWindow], b: &AlignmentBinding) -> Result<()>
         {
             return Err(AlignmentError::Uncertainty);
         }
-        if !dynamic(w.frames.iter().map(|f| &f.feature)) {
+        if !has_motion(w.frames.iter().map(|f| &f.feature), false) {
             return Err(AlignmentError::Static);
         }
         if i > 0 {
@@ -325,7 +390,27 @@ fn distance(a: &FrameFeature, b: &FrameFeature) -> u32 {
         hamming(a, b)
     }
 }
-fn dynamic<'a>(features: impl Iterator<Item = &'a FrameFeature>) -> bool {
+#[cfg(test)]
+pub(super) fn qa_overlap(source:&ReferenceSet, observed:&RemoteWindow)->Vec<(u64,usize,u32,u32)> {
+    // Diagnostic only. Comparing the two numeric timelines at zero offset is
+    // not proof of an alignment. Return counts and distances, never pixels.
+    source.windows.iter().filter_map(|reference| {
+        let start=reference.frames.first()?.pts90k;
+        let end=reference.frames.last()?.pts90k;
+        let mut distances=Vec::new();
+        let mut uncertainty=0;
+        for remote in &observed.frames {
+            if remote.media_pts90k<start || remote.media_pts90k>end {continue;}
+            let nearest=reference.frames.iter().min_by_key(|f|f.pts90k.abs_diff(remote.media_pts90k))?;
+            distances.push(distance(&nearest.feature,&remote.feature));
+            uncertainty=uncertainty.max(remote.uncertainty_ticks);
+        }
+        if distances.is_empty(){return None;}
+        distances.sort_unstable();
+        Some((reference.ordinal,distances.len(),distances[distances.len()/2],uncertainty))
+    }).collect()
+}
+fn has_motion<'a>(features: impl Iterator<Item = &'a FrameFeature>, strong: bool) -> bool {
     let features: Vec<_> = features.collect();
     let mut distinct = Vec::new();
     for feature in &features {
@@ -333,13 +418,55 @@ fn dynamic<'a>(features: impl Iterator<Item = &'a FrameFeature>) -> bool {
             distinct.push(feature.gradient);
         }
     }
-    distinct.len() >= 6
+    distinct.len() >= if strong { 6 } else { 4 }
         && features.iter().filter(|f| f.spread >= 8).count() * 4 >= features.len() * 3
         && features
             .windows(2)
             .map(|p| hamming(p[0], p[1]))
             .sum::<u32>()
-            >= 32
+            >= if strong { 32 } else { 16 }
+}
+
+// Count changes at the same spatial bit in the same direction. A persistent
+// compression difference between two similar pictures supplies no evidence.
+#[derive(Default)]
+struct EdgeChanges {
+    source: u32,
+    remote: u32,
+    common: u32,
+    positions: [u32; 4],
+    first: Option<u64>,
+    last: u64,
+    steps: u32,
+}
+impl EdgeChanges {
+    fn observe(&mut self, before: (&FrameFeature, &FrameFeature), after: (&FrameFeature, &FrameFeature), pts: u64) {
+        let previous = self.common;
+        for i in 0..4 {
+            let source = before.0.gradient[i] ^ after.0.gradient[i];
+            let remote = before.1.gradient[i] ^ after.1.gradient[i];
+            let common = source & remote & !(after.0.gradient[i] ^ after.1.gradient[i]);
+            self.source += source.count_ones();
+            self.remote += remote.count_ones();
+            self.common += common.count_ones();
+            self.positions[i] |= common;
+        }
+        if self.common > previous {
+            self.steps += 1;
+            self.first.get_or_insert(pts);
+            self.last = pts;
+        }
+    }
+    fn phase_cost(&self) -> Option<u32> {
+        let total = self.source + self.remote;
+        let distinct_positions = self.positions.iter().map(|v| v.count_ones()).sum::<u32>();
+        if self.common < 8 || self.steps < 3 || distinct_positions < 4
+            || self.last - self.first? < MIN_SPAN || self.common * 10 < total * 3
+        {
+            return None;
+        }
+        Some((total - 2 * self.common) * 16_000 / total)
+    }
 }
 
 #[derive(Clone)]
@@ -348,6 +475,7 @@ struct Candidate {
     allowance: i64,
     matched: usize,
     score: u32,
+    rank: u32,
     source_first: u64,
     source_last: u64,
     remote_first: u64,
@@ -358,12 +486,16 @@ fn evaluate(
     r: &RemoteWindow,
     offset: i64,
     allowance: i64,
+    use_changes: bool,
 ) -> Option<Candidate> {
     let mut matched = 0;
     let mut sum = 0;
     let mut previous = None;
     let mut first = None;
     let mut last = None;
+    let mut changes = EdgeChanges::default();
+    let mut previous_pair = None;
+    let max_distance = if use_changes { 28 } else { MAX_FRAME_DISTANCE };
     for frame in &r.frames {
         let predicted = frame.media_pts90k as i64 + offset;
         let upper = s.frames.partition_point(|f| (f.pts90k as i64) < predicted);
@@ -382,8 +514,15 @@ fn evaluate(
             continue;
         }
         let d = distance(&source.feature, &frame.feature);
-        if d > MAX_FRAME_DISTANCE {
+        if d > max_distance {
             continue;
+        }
+        if use_changes {
+            let next = (&source.feature, &frame.feature);
+            if let Some(prior) = previous_pair {
+                changes.observe(prior, next, frame.media_pts90k);
+            }
+            previous_pair = Some(next);
         }
         previous = Some(index);
         matched += 1;
@@ -401,11 +540,21 @@ fn evaluate(
         return None;
     }
     let score = sum * 1_000 / matched as u32;
-    (score <= MAX_MEAN_DISTANCE_MILLI).then_some(Candidate {
+    let max_mean = if use_changes { 18_000 } else { MAX_MEAN_DISTANCE_MILLI };
+    if score > max_mean {
+        return None;
+    }
+    let rank = if use_changes {
+        score + changes.phase_cost()?
+    } else {
+        score
+    };
+    Some(Candidate {
         offset,
         allowance,
         matched,
         score,
+        rank,
         source_first: first.0,
         source_last: last.0,
         remote_first: first.1,
@@ -436,18 +585,23 @@ fn fit_window(s: &ReferenceWindow, r: &RemoteWindow) -> Result<Option<WindowMatc
     }
     offsets.sort_unstable();
     offsets.dedup();
-    let mut candidates: Vec<_> = offsets
-        .into_iter()
-        .filter_map(|offset| evaluate(s, r, offset, allowance))
-        .collect();
-    candidates.sort_by_key(|c| (c.score, std::cmp::Reverse(c.matched)));
+    let strong = has_motion(s.frames.iter().map(|f| &f.feature), true)
+        && has_motion(r.frames.iter().map(|f| &f.feature), true);
+    let mut candidates = Vec::new();
+    if strong {
+        candidates.extend(offsets.iter().filter_map(|&offset| evaluate(s, r, offset, allowance, false)));
+    }
+    if candidates.is_empty() {
+        candidates.extend(offsets.iter().filter_map(|&offset| evaluate(s, r, offset, allowance, true)));
+    }
+    candidates.sort_by_key(|c| (c.rank, std::cmp::Reverse(c.matched)));
     let Some(best) = candidates.first() else {
         return Ok(None);
     };
     let plausible: Vec<_> = candidates
         .iter()
         .filter(|c| {
-            c.score <= best.score + NEAR_BEST_MILLI
+            c.rank <= best.rank + NEAR_BEST_MILLI
                 && c.matched + r.frames.len() / 10 + 1 >= best.matched
         })
         .collect();

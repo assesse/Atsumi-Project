@@ -1,4 +1,3 @@
-import { watchSiteFavorites } from "../../app/mobilePlatformFavorites";
 import { ListPager, LoadMoreButton } from "../../components/ListNavigation";
 import { FavoritesHeading, FavoriteKinds } from "../../components/FavoritesHeader";
 import { NoSearchMatches, WorkspaceSearchField, WorkspaceSearchAction } from "../../components/WorkspaceSearch";
@@ -7,12 +6,14 @@ import { CardContextMenu, isCardControl, useCardContextMenu } from "../../compon
 import { splitGalleryTitle } from "../../components/galleryCardLayout";
 import { normalizeImagePreviewWidth } from "../platforms/imagePreviewPreferences";
 import { createPinterestApi, pinterestError, pinterestRequestId } from "./api";
+import { watchSiteFavorites } from "../../app/mobilePlatformFavorites";
 import { loadPinterestFavorites, savePinterestFavorites } from "./storage";
 import { createPinterestBrowserApi, type PinterestBrowserApi } from "./browserApi";
 import { PinterestOfficialSearch } from "./PinterestOfficialSearch";
 import { createPinterestAccountApi, type PinterestAccountApi, type PinterestAccountSnapshot } from "./accountApi";
 import { PinterestAccountControls } from "./PinterestAccountControls";
 import { usePinterestBoards } from "./usePinterestBoards";
+import { usePinterestViewport } from "./usePinterestViewport";
 import { PinterestMasonry } from "./PinterestMasonry";
 import { pinterestImageDimensions, type PinterestImageDimensions } from "./pinterestMasonryLayout";
 import { normalizePinterestInput, pinterestFavoriteKey, selectPinterestCard, type PinterestApi, type PinterestDiscovery, type PinterestDiscoveryKind, type PinterestDownload, type PinterestDownloadOutcome, type PinterestFavorite, type PinterestPin, type PinterestRemoved, type PinterestView } from "./types";
@@ -364,9 +365,16 @@ export function PinterestWorkspace({ active, runtime, privacyMode, view, preview
     : (view === "downloads" ? downloads.map(record => record.pin) : pins).map(pin => ({ pin, page: null }));
   const entries = view === "explore" || !filter.trim() ? unfilteredEntries : unfilteredEntries.filter(item => `${item.pin.title} ${item.pin.creatorName ?? ""} ${item.pin.id}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
   const entryIds = entries.map(item => pinterestFavoriteKey(item.pin.id, item.page));
-  const pageCount = Math.max(1, Math.ceil(entries.length / 48));
+  const discovery = tabs.find(tab => tab.key === currentTab)?.result;
+  const pageSize = usePinterestViewport(workspace, {
+    scope: JSON.stringify([currentTab, sessionRevision, previewWidth]),
+    enabled: view === "explore" && active && !privacyMode && listPage === 0 && !detail && !request && !error,
+    count: entries.length, cursor: discovery?.cursor, loadMore,
+    explore: view === "explore",
+  });
+  const pageCount = Math.max(1, Math.ceil(entries.length / pageSize));
   const visiblePage = Math.min(listPage, pageCount - 1);
-  const visibleEntries = entries.slice(visiblePage * 48, (visiblePage + 1) * 48);
+  const visibleEntries = entries.slice(visiblePage * pageSize, (visiblePage + 1) * pageSize);
   const downloadIds = new Set(downloads.map(item => item.pin.id));
   const picked = entries.filter(item => selected.has(pinterestFavoriteKey(item.pin.id, item.page)));
   const selectedPins = picked.map(item => item.pin);
@@ -377,7 +385,6 @@ export function PinterestWorkspace({ active, runtime, privacyMode, view, preview
     rememberListPage(0, 0);
     if (workspace.current) workspace.current.scrollTop = 0;
   };
-  const discovery = tabs.find(tab => tab.key === currentTab)?.result;
   const activateTab = (key: string) => {
     const tab = tabs.find(item => item.key === key); if (!tab) return;
     if (key === currentTab) { setDraft(tab.input); setDiscoveryKind(tab.kind === "home" ? "keyword" : tab.kind); return; }

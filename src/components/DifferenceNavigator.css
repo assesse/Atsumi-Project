@@ -4,11 +4,11 @@
   font-size: var(--font-size-min); font-variant-numeric: tabular-nums;
   background: var(--ink-rail); color: var(--ink-muted);
 }
-.overlap-group .overlap-group-comparison, .download-overlap-dialog .download-overlap-page-map { overflow: clip }
+.overlap-group .overlap-group-comparison { overflow: clip }
 .difference-nav { position: sticky; top: 0; z-index: 5 }
 /* Only hide the horizontal track. Keep wheel, keyboard and vertical scrolling native. */
 @media (forced-colors: none) {
-  .difference-nav ~ :is(.overlap-group-grid-scroll, .download-overlap-alignment-scroll)::-webkit-scrollbar {
+  .difference-nav ~ .overlap-group-grid-scroll::-webkit-scrollbar {
     height: 0;
   }
 }

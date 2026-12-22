@@ -1,9 +1,10 @@
-import { watchSiteFavorites } from "../../app/mobilePlatformFavorites";
+import { RoseSwitch } from '../../components/RoseSwitch';
 import { LoadMoreButton } from "../../components/ListNavigation";
 import { NoSearchMatches, WorkspaceSearchField, WorkspaceSearchAction } from "../../components/WorkspaceSearch";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { ContextMenuLabel } from '../../components/ContextMenuLabel';
 import { createYouTubeApi, type YouTubeApi, type YouTubeSearchItem, type YouTubeSearchRequest } from './api';
+import { watchSiteFavorites } from "../../app/mobilePlatformFavorites";
 import { parseYouTubeTarget, readYouTubeFavorites, saveYouTubeFavorites, targetKey, type YouTubeFavorite, type YouTubeMetadata } from './model';
 import { YouTubePlayer } from './YouTubePlayer';
 import { YouTubeViewingControls, type YouTubeArrangement, type YouTubeViewingMode } from './YouTubeViewingControls';
@@ -21,7 +22,7 @@ import { subscribeYouTubeThumbnail } from './thumbnailRequests';
 import './YouTubeMultiView.css';
 import type { SupportedLinkRequest } from '../../app/supportedLinkNavigation';
 
-export type YouTubeWorkspaceProps = { active: boolean; runtime: 'tauri' | 'browser-mock'; privacyMode: boolean; view: 'explore' | 'live' | 'favorites' | 'screenshots' | 'downloads'; onViewChange?: (view: 'explore' | 'live' | 'favorites' | 'screenshots' | 'downloads') => void; onNotice?: (message: string) => void; api?: YouTubeApi; mediaApi?: PlatformMediaApi; onWatchingChange?: (watching: boolean) => void; previewWidth?: number; supportedLinkRequest?: SupportedLinkRequest | null };
+export type YouTubeWorkspaceProps = { officialLive?: YouTubeMetadata; active: boolean; runtime: 'tauri' | 'browser-mock'; privacyMode: boolean; view: 'explore' | 'live' | 'favorites' | 'screenshots' | 'downloads'; onViewChange?: (view: 'explore' | 'live' | 'favorites' | 'screenshots' | 'downloads') => void; onNotice?: (message: string) => void; api?: YouTubeApi; mediaApi?: PlatformMediaApi; onWatchingChange?: (watching: boolean) => void; previewWidth?: number; supportedLinkRequest?: SupportedLinkRequest | null };
 type SearchTab = { id: string; label: string; request: YouTubeSearchRequest; items: YouTubeSearchItem[]; cursor?: string | null; loading: boolean; error?: string; scroll: number };
 type DetailResolution = { token: number; pending: boolean; error?: string; verifiedAt?: number };
 const errorText = (error: unknown) => error instanceof Error ? error.message : typeof error === 'string' ? error : '요청을 마치지 못했습니다.';
@@ -40,7 +41,7 @@ function Cover({ item, api, privacy, active }: { item: YouTubeMetadata; api: You
   }, [item.id, item.kind, item.thumbnail, api, privacy, active]);
   return <div className="youtube-card-cover" data-kind={item.kind} ref={root}>{source && !privacy ? <img src={source} alt="" /> : <span aria-hidden="true">{privacy ? '' : item.kind === 'channel' ? '◉' : '▶'}</span>}</div>;
 }
-export function YouTubeWorkspace({ active, runtime, privacyMode, view, onViewChange, onNotice, api: providedApi, mediaApi = platformMediaApi, onWatchingChange, previewWidth = 320, supportedLinkRequest }: YouTubeWorkspaceProps) {
+export function YouTubeWorkspace({ active, runtime, privacyMode, view, onViewChange, onNotice, api: providedApi, mediaApi = platformMediaApi, onWatchingChange, previewWidth = 320, supportedLinkRequest, officialLive }: YouTubeWorkspaceProps) {
   const api = useMemo(() => providedApi ?? createYouTubeApi(runtime), [providedApi, runtime]);
   const handledSupportedLink = useRef<string | null>(null);
   const actionApi = useMemo(() => ({ ...api, metadata: createYouTubeMetadataResolver(api) }), [api]);
@@ -119,6 +120,25 @@ export function YouTubeWorkspace({ active, runtime, privacyMode, view, onViewCha
   useEffect(() => { if (!active || view !== 'live') setViewingControlsOpen(false); }, [active, view]);
   useEffect(() => { onWatchingChange?.(isWatching); }, [isWatching, onWatchingChange]);
   useEffect(() => () => { onWatchingChange?.(false); }, [onWatchingChange]);
+  const lastLive = useRef<YouTubeMetadata | undefined>(undefined);
+  useEffect(() => {
+    if (!active || privacyMode || view !== 'live' || !officialLive || lastLive.current === officialLive
+      || !officialLive.isLive || officialLive.kind !== 'video' || !/^[\w-]{11}$/.test(officialLive.id)) return;
+    lastLive.current = officialLive;
+    const key = targetKey(officialLive);
+    const already = playingRef.current.includes(key);
+    if (!already && playingRef.current.length >= 4) {
+      const message = '동시에 네 개까지 시청할 수 있습니다. 방송 하나를 종료해 주세요.';
+      setError(message); setViewingControlsOpen(true); onNotice?.(message);
+      return;
+    }
+    setDetails(old => old.some(x => targetKey(x) === key)
+      ? old.map(x => targetKey(x) === key ? { ...x, ...officialLive } : x) : [...old, officialLive]);
+    setDetailResolution(old => ({ ...old, [key]: {token: ++detailSequence.current, pending: false, verifiedAt: Date.now()} }));
+    if (already) resumeLive(key);
+    else setPlayingIds(old => old.includes(key) || old.length >= 4 ? old : [...old, key]);
+    setViewingLead(key); setChatTab(key); setDetailId(''); setViewingControlsOpen(false); setError('');
+  }, [active, privacyMode, view, officialLive, onNotice]);
   const showFavorites = view === 'favorites' || browseMode === 'saved';
   const archiveView = view === 'downloads' || view === 'screenshots';
   const favoriteTerm = favoriteFilters[category].trim().toLocaleLowerCase();
@@ -275,15 +295,13 @@ export function YouTubeWorkspace({ active, runtime, privacyMode, view, onViewCha
       ) : null}
       <h1>탐색</h1>
       <div className="youtube-browse-controls">
-        <div className="youtube-categories workspace-segments" role="group" aria-label="탐색 범위">
-          <button type="button" aria-pressed={!showFavorites} onClick={() => setBrowseMode('search')}>전체 탐색</button>
-          <button type="button" aria-pressed={showFavorites} onClick={() => setBrowseMode('saved')}>즐겨찾기</button>
-        </div>
+        <RoseSwitch<"search" | "saved"> className="youtube-categories workspace-segments" label="탐색 범위"
+          value={showFavorites ? "saved" : "search"} onChange={setBrowseMode}
+          options={[{ value: "search", label: "전체 탐색" }, { value: "saved", label: "즐겨찾기" }]} />
         {showFavorites && (
-          <div className="youtube-categories workspace-segments" role="group" aria-label="즐겨찾기 종류">
-            <button type="button" aria-pressed={category === 'video'} onClick={() => setCategory('video')}>영상</button>
-            <button type="button" aria-pressed={category === 'channel'} onClick={() => setCategory('channel')}>채널</button>
-          </div>
+          <RoseSwitch<"video" | "channel"> className="youtube-categories workspace-segments" label="즐겨찾기 종류"
+            value={category} onChange={setCategory}
+            options={[{ value: "video", label: "영상" }, { value: "channel", label: "채널" }]} />
         )}
       </div>
       {!showFavorites ? <div className="youtube-search-tabs">{tabs.map(tab => <div key={tab.id} className={tab.id === tabId ? 'is-active' : ''}><button onClick={() => setTabId(tab.id)}>{tab.loading ? <span className="youtube-spinner" /> : null}{privacyMode ? '탐색' : tab.label}</button><button aria-label="검색 탭 닫기" onClick={() => { setTabs(old => old.filter(value => value.id !== tab.id)); if (tabId === tab.id) setTabId(tabs.find(value => value.id !== tab.id)?.id ?? ''); }}>×</button></div>)}</div> : null}
@@ -323,6 +341,6 @@ export function YouTubeWorkspace({ active, runtime, privacyMode, view, onViewCha
         setDetails(old => [...old.map(item => playingRef.current.includes(targetKey(item)) ? item : resolved.find(value => targetKey(value) === targetKey(item)) ?? item), ...resolved.filter(item => !old.some(value => targetKey(value) === targetKey(item)))]);
         setDetailResolution(old => ({ ...old, ...Object.fromEntries(resolved.map(item => [targetKey(item), { token: ++detailSequence.current, pending: false, verifiedAt: Date.now() }])) }));
         setPlayingIds(ids); setViewingMode(mode); setViewingLead(lead); setError('');
-      }} onStop={() => { setPlayingIds([]); setViewingLead(''); }} onExplore={(saved = false) => { setViewingControlsOpen(false); setBrowseMode(saved ? 'saved' : 'search'); onViewChange?.('explore'); }} onCloseItem={closeDetail} onFavorite={favorite} onDownload={item => void download([item])} />
+      }} onStop={() => { setPlayingIds([]); setViewingLead(''); }} onExplore={(saved = false) => { setViewingControlsOpen(false); setBrowseMode(saved ? 'saved' : 'search'); onViewChange?.(saved && runtime === 'tauri' ? 'favorites' : 'explore'); }} onCloseItem={closeDetail} onFavorite={favorite} onDownload={item => void download([item])} />
   </div>;
 }

@@ -930,7 +930,6 @@ impl AppState {
         let result = self.cloud_recording.get_or_init(|| {
             let source_app = app.clone();
             let plan_app = app.clone();
-            let candidate_app = app.clone();
             // OAuth/config initialization does not start unrelated media jobs.
             // Native catalogs are opened lazily for an actual selected source.
             let service = crate::cloud_recording::CloudService::new_with_planner(
@@ -947,24 +946,7 @@ impl AppState {
                     crate::cloud_recording::source::prepare_plan(&state.deferred_browser(), &platform, &state.data_dir, source, context)
                 }),
             ).map_err(|error| error.to_string())?;
-            let started = service.start_automatic(Arc::new(move |rules| {
-                let state = candidate_app.try_state::<AppState>().ok_or("앱을 준비 중입니다.")?;
-                if state.is_quitting() { return Err("앱을 종료하는 중입니다.".into()); }
-                let mut candidates = Vec::new();
-                if rules.iter().any(|rule| rule.target.provider() == "soop") {
-                    candidates.extend(state.platform_media(&candidate_app)?.automatic_upload_candidates(rules)?);
-                }
-                if rules.iter().any(|rule| rule.target.provider() == "chzzk") {
-                    let browser = state.deferred_browser().get().map_err(|error| error.message)?;
-                    let store = browser.capture_store().lock().map_err(|_| "녹화 상태를 확인하지 못했습니다.")?.clone();
-                    candidates.extend(store.automatic_upload_candidates(rules).map_err(|error| error.message)?);
-                }
-                Ok(candidates)
-            }));
-            if let Err(error) = started {
-                let _ = service.shutdown_and_wait();
-                return Err(error.to_string());
-            }
+            // Playback only. Never re-arm saved upload rules when the catalog opens.
             Ok(service)
         }).clone();
         if self.is_quitting() {
@@ -976,6 +958,14 @@ impl AppState {
 
     pub(crate) fn existing_cloud_recording(&self) -> Option<Arc<crate::cloud_recording::CloudService>> {
         self.cloud_recording.get().and_then(|value| value.as_ref().ok()).cloned()
+    }
+    #[cfg(all(test, windows))]
+    pub(crate) fn bind_existing_archive_qa_service(&self, service: Arc<crate::cloud_recording::CloudService>) -> Result<(), String> {
+        let valid_profile = self.data_dir.file_name().and_then(|s|s.to_str())
+            .and_then(|s|s.strip_prefix("local.atsumi.livealignmentqa."))
+            .is_some_and(|s|s.len()==32 && s.bytes().all(|b|b.is_ascii_hexdigit()));
+        if !valid_profile { return Err("QA_PROFILE_PATH".into()); }
+        self.cloud_recording.set(Ok(service)).map_err(|_|"QA_SERVICE_ALREADY_OPEN".into())
     }
     pub(crate) fn cloud_recording_data_dir(&self) -> &std::path::Path { &self.data_dir }
 
@@ -1901,12 +1891,17 @@ pub async fn download_overlap_review_get(
     state: State<'_, AppState>,
     review_id: String,
     snapshot_only: Option<bool>,
+    inspect_color: Option<bool>,
+    colors: State<'_, Arc<crate::infrastructure::overlap_ai::OverlapAi>>,
 ) -> Result<ApiResult<DownloadOverlapReview>, ApiError> {
     let downloads = state.downloads.clone();
+    let colors = colors.inner().clone();
     Ok(
         run_application_blocking("download_overlap_review_get", move || {
             let review = if snapshot_only.unwrap_or(false) { downloads.overlap_review_snapshot(&review_id) } else { downloads.overlap_review_get(&review_id) }?;
-            review.ok_or(ApplicationError::DownloadOverlapReviewNotFound(review_id))
+            let mut review = review.ok_or(ApplicationError::DownloadOverlapReviewNotFound(review_id))?;
+            colors.check_colors(&mut review, inspect_color.unwrap_or(false));
+            Ok(review)
         })
         .await,
     )
@@ -1981,6 +1976,62 @@ pub async fn download_overlap_decision_apply(
         })
         .await,
     )
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn download_overlap_merge_history(
+    state: State<'_, AppState>,
+) -> Result<ApiResult<Vec<crate::infrastructure::MergeHistoryItem>>, ApiError> {
+    let merges = state.overlap_merges.clone();
+    Ok(run_application_blocking("download_overlap_merge_history", move || {
+        merges.ok_or_else(|| crate::application::RepositoryError::Other("page merge service is unavailable".into()))?.history()
+    }).await)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn download_overlap_merge_undo(
+    state: State<'_, AppState>,
+    merge_id: String,
+    review_id: String,
+) -> Result<ApiResult<crate::infrastructure::MergeHistoryItem>, ApiError> {
+    let downloads = state.downloads.clone();
+    let merges = state.overlap_merges.clone();
+    let excluded = state.excluded_artifacts.clone();
+    let work = state.managed_work.clone();
+    let thumbnails = state.thumbnails.clone();
+    let disk = state.thumbnail_disk_cache.clone();
+    let previews = state.gallery_previews.clone();
+    Ok(run_application_blocking("download_overlap_merge_undo", move || {
+        work.run(|| {
+            let unavailable = || crate::application::RepositoryError::Other("복구 서비스를 사용할 수 없습니다.".into());
+            let merges = merges.ok_or_else(unavailable)?;
+            let excluded = excluded.ok_or_else(unavailable)?;
+            let result = downloads.with_overlap_review_lock(&review_id, || {
+                merges.undo(&merge_id, &review_id, &excluded)
+            })?;
+            let invalidate = |key: ThumbnailKey| {
+                let _ = thumbnails.invalidate(&key);
+                if let Some(cache) = disk.as_ref() {
+                    let _ = cache.invalidate(&key);
+                }
+            };
+            for (id, entry, count) in [
+                (result.source_gallery_id, &result.source_entry_id, result.source_pages),
+                (result.target_gallery_id, &result.target_entry_id, result.original_pages.max(result.merged_pages)),
+            ] {
+                invalidate(ThumbnailKey::GalleryCover { gallery_id: id });
+                for number in 1..=count {
+                    invalidate(ThumbnailKey::GalleryPage { gallery_id: id, source_page: number });
+                    invalidate(ThumbnailKey::ArtifactPage { entry_id: entry.clone(), source_page: number });
+                }
+                if let (Some(service), Ok(gallery)) = (previews.as_ref(), crate::domain::GalleryId::new(id)) {
+                    service.enqueue(gallery);
+                    let _ = service.publish_saved(&[gallery], true);
+                }
+            }
+            Ok(result)
+        })
+    }).await)
 }
 
 #[tauri::command(rename_all = "camelCase")]

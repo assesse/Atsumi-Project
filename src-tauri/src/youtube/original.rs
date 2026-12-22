@@ -1180,6 +1180,15 @@ impl YouTubeOriginalHost {
             .requests
             .retain(|_, token| remaining.contains(token));
     }
+    pub(crate) fn explore_revision(&self) -> Option<u64> {
+        let flow = lock(&self.account_flow);
+        flow.nonce().is_none().then(|| lock(&self.authenticated).revision)
+    }
+    pub(crate) fn observe_explore(&self, revision: u64, authenticated: bool) -> Option<u64> {
+        let flow = lock(&self.account_flow);
+        if flow.nonce().is_some() { return None; }
+        lock(&self.authenticated).observe_explore(revision, authenticated)
+    }
     pub fn account(&self, app: &AppHandle) -> AccountSnapshot {
         let registry = lock(&self.registry);
         let states = registry
@@ -1653,6 +1662,7 @@ impl YouTubeOriginalHost {
                     }
                 });
             if !is_chat {
+                builder = builder.initialization_script(include_str!("ad_filter.js"));
                 builder = builder.initialization_script(include_str!("original_raw_framing.js"));
                 builder = builder.initialization_script(include_str!("original_capture.js"));
             }

@@ -187,6 +187,7 @@ export type SettingsSnapshot = {
   downloadRoot: string;
   folderNameTemplate: string;
   autoFindHistoryMode: AutoFindHistoryMode;
+  downloadCheckMode: "download_only" | "local" | "local_ai";
   /** Controls conservative containment recommendations and optional quarantine automation. */
   downloadOverlapAutoMode: "off" | "recommend" | "strict_quarantine";
   /** Number of albums requested for each Explore result page. */
@@ -815,11 +816,15 @@ export type DownloadOverlapDisplayMatchRequest = { reviewId: string; expectedRev
 export type DownloadOverlapDisplayMatches = { reviewId: string; revision: number; candidateId: string; incomingFingerprint: string; existingFingerprint: string; additionalPairs: DownloadOverlapPagePair[] };
 
 export type DownloadOverlapCandidate = {
+  colorIncoming?: boolean;
+  colorPages?: [existing: number, incoming: number][];
+  colorPending?: boolean;
   aiFinding?: import("../downloadOverlap/ai").AiFinding;
   trustedMatch?: boolean;
   personalScene?: boolean;
+  personalCategory?: import("../downloadOverlap/ai").Category;
   editionChoice?: {
-    incoming: boolean; reason: "uncensored" | "page_count" | "readability" | "latest";
+    incoming: boolean; reason: "uncensored" | "page_count" | "readability" | "latest" | "ai_containment" | "exact_containment";
     matchedBodyPages: number; existingExtras: number; incomingExtras: number;
   };
   aiPairs?: [existingPage: number, incomingPage: number][];

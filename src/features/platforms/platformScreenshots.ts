@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { MediaProvider, MediaRef } from './platformMedia';
 
 export interface PlatformScreenshotItem {
-  id: string; provider: MediaProvider; reference: MediaRef; title: string; channelName: string;
+  id: string; provider: MediaProvider; reference: MediaRef; broadcastKey?: string; title: string; channelName: string;
   /** createdAt is Unix epoch milliseconds, matching the screenshot collection. */
   fileName: string; createdAt: number; bytes: number; width: number; height: number;
 }

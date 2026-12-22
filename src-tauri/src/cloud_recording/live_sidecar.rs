@@ -159,9 +159,9 @@ impl LiveHistoryLease {
                 let summary = self.timing.summary();
                 let incomplete = reference.cancelled || reference.queue_dropped != 0
                     || reference.decode_failures != 0 || reference.windows.len() < 3;
-                if reference.version != 1 || reference.remote_anchor != "unknown"
+                if !reference.supported_window_count() || reference.remote_anchor != "unknown"
                     || !self.capture.owns_reference(reference.run_id, reference.source_id)
-                    || reference.windows.len() > 3 || reference.sampled_segments > reference.acknowledged_segments
+                    || reference.sampled_segments > reference.acknowledged_segments
                     || reference.windows.len() as u64 > reference.sampled_segments
                     || reference.decode_failures.checked_add(reference.static_windows)
                         .and_then(|n| n.checked_add(reference.windows.len() as u64))

@@ -87,6 +87,17 @@ aside.activity-panel { display: flex; flex-direction: column; overflow: hidden; 
   border-color: var(--primary-strong);
 }
 
+
+.merge-history { display: grid; gap: 6px; padding: 4px 0; font-size: var(--font-size-min); }
+.merge-history > div, .merge-history article { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.merge-history input { flex: 1; min-width: 0; padding: 7px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line); border-radius: 7px; }
+.merge-history article { padding: 9px; border: 1px solid var(--line); border-radius: 9px; font-variant-numeric: tabular-nums; }
+.merge-history article > div { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.merge-history time, .merge-history small { color: var(--muted); font-size: inherit; }
+.merge-history article > b { color: var(--text-soft); white-space: nowrap; }
+.merge-history button { white-space: nowrap; }
+.merge-history [role=alert] { color: var(--warning); overflow-wrap: anywhere; margin: 3px 0; }
+
 .activity-history-toolbar small {
   color: var(--muted);
   font-size: var(--font-size-min);

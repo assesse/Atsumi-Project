@@ -25,7 +25,7 @@ export type PixivDownloadOutcome = { id: string; saved?: PixivDownload; error?: 
 // Desktop originals include encoded byte size; string values support fixture APIs.
 export type PixivMedia = string | { url: string; bytes: number; preview?: boolean };
 // No account identifiers, cookie values or authorization material cross IPC.
-export type PixivAccountSnapshot = { authenticated: boolean | null; open: boolean; busy: boolean; revision: number; error?: string | null };
+export type PixivAccountSnapshot = { accountName?: string | null; authenticated: boolean | null; open: boolean; busy: boolean; revision: number; error?: string | null };
 export type PixivApi = {
   account?(): Promise<PixivAccountSnapshot>;
   login?(): Promise<PixivAccountSnapshot>;

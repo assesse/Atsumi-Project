@@ -1,0 +1,43 @@
+nav.shot-sort{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 14px}
+nav.shot-sort button,.shot-folders button{font:inherit;color:var(--text);cursor:pointer;border:1px solid var(--line);background:var(--surface-soft)}
+nav.shot-sort button{border-radius:18px;font-size:13px;padding:6px 13px}
+nav.shot-sort button.shot-parent{display:inline-flex;align-items:center;gap:6px;max-width:100%;border:none;background:none;font-weight:600}
+.shot-parent span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.shot-folders{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(246px,100%),1fr));gap:12px;padding-bottom:18px}
+.shot-folders button{display:flex;gap:14px;align-items:center;min-width:0;padding:17px 16px;border-radius:12px;text-align:left}
+.shot-folders button:hover,nav.shot-sort button:not([aria-pressed=true]):hover{background:var(--surface-hover)}
+.shot-folders svg{width:36px;flex-shrink:0;color:var(--accent,#e99ab0)}
+.shot-folders span{display:grid;min-width:0;gap:5px}
+.shot-folders strong{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shot-folders small{font-size:12px;opacity:.7}
+
+/* Shared screenshot surface. Selection remains on the original card; captions pass all input through. */
+.screenshot-library .recording-library-grid.screenshot-grid,
+.platform-screenshot-library .platform-shot-grid{
+  grid-template-columns:repeat(auto-fill,minmax(min(100%,372px),1fr));gap:12px
+}
+.screenshot-library .screenshot-grid .recording-library-card.screenshot-card,
+.platform-screenshot-library .platform-shot-grid article{
+  position:relative;display:block;isolation:isolate;aspect-ratio:16/9;width:100%;height:auto;
+  min-height:0;padding:0;overflow:hidden;background:#080a0d;border-radius:10px
+}
+.screenshot-library .screenshot-grid .screenshot-thumbnail,
+.platform-screenshot-library .platform-shot-grid .platform-shot-thumbnail{
+  position:absolute;inset:0;display:grid;width:100%;height:100%;margin:0;grid-template-rows:minmax(0,1fr);min-height:0
+}
+.screenshot-library .screenshot-card .screenshot-card-caption,
+.platform-screenshot-library .platform-shot-grid .platform-shot-card-caption{
+  position:absolute;inset:auto 0 0;display:flex;align-items:baseline;flex-wrap:wrap;
+  padding:38px 14px 12px;gap:4px 10px;pointer-events:none;text-align:left;
+  color:#fff;background:linear-gradient(to bottom,transparent,rgba(6,6,9,.52) 45%,rgba(6,6,9,.87));
+  text-shadow:0 1px 3px #0009;font-variant-numeric:tabular-nums
+}
+.screenshot-library .screenshot-card-caption strong,
+.platform-screenshot-library .platform-shot-card-caption strong{
+  width:100%;min-width:0;color:#fff;font-size:16px;line-height:1.3;font-weight:600
+}
+.platform-screenshot-library .platform-shot-card-caption strong span{font-weight:400;font-size:14px;margin-left:8px}
+.screenshot-library .screenshot-card-caption :is(time,small),
+.platform-screenshot-library .platform-shot-card-caption :is(time,small){color:#efeff2;font-size:12px;line-height:1.4}
+.screenshot-library .screenshot-grid .screenshot-card[aria-pressed=true],
+.platform-screenshot-library .platform-shot-grid article.is-focused{outline:3px solid var(--primary);outline-offset:-3px}

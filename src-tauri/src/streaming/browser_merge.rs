@@ -1080,7 +1080,7 @@ fn probe(
         duration,
     })
 }
-fn timeline_duration(
+pub(super) fn timeline_duration(
     segments: &[BrowserSegment],
     index: usize,
     media_duration: f64,

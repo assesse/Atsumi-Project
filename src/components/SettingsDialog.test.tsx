@@ -12,6 +12,7 @@ import type {
 } from "../api/contracts";
 import { galleryId, type GalleryId } from "../core/types";
 import { SettingsDialog } from "./SettingsDialog";
+import { initialAiView, overlapAi } from "../downloadOverlap/ai";
 
 beforeEach(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
 afterEach(() => vi.unstubAllGlobals());
@@ -23,7 +24,7 @@ const settings: SettingsSnapshot = {
   autoFindHistoryMode: "include_all_history",
   explorePageSize: 50,
   danbooruPageSize: 60,
-  downloadOverlapAutoMode: "off",
+  downloadCheckMode: "local", downloadOverlapAutoMode: "off",
   maxColumns: 3,
   previewWidth: 220,
   danbooruPreviewWidth: 190,
@@ -45,6 +46,48 @@ const settings: SettingsSnapshot = {
 };
 
 describe("SettingsDialog operational boundaries", () => {
+  it("opens the Hitomi model section from Activity without requesting a batch and discards unsaved secrets on tab change", async () => {
+    const previous = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value() { this.setAttribute("open", ""); } });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const save = vi.fn(async () => true);
+    const preview = vi.spyOn(overlapAi, "preview");
+    const start = vi.spyOn(overlapAi, "start");
+    const key = vi.spyOn(overlapAi, "key");
+    const id = initialAiView.options.model;
+    vi.spyOn(overlapAi, "settings").mockResolvedValue({ running: false, keys: [id], models: [
+      { id, name: "Terra", tier: "정밀", provider: "OpenAI", inputRate: 1, outputRate: 1, imageTokens: 1, readingImageTokens: 1 },
+    ] });
+    try {
+      await act(async () => root.render(<SettingsDialog open desktopAi focusAi settings={settings} loading={false} error={null}
+        onClose={vi.fn()} onSave={save} onLoadStorageUsage={vi.fn<() => Promise<ApiResult<StorageUsageSnapshot>>>(() => new Promise(() => {}))}
+        onPreviewLayout={vi.fn()} onPreviewFolderName={async () => ({ ok: true, data: "preview" })}
+        onMaintenance={vi.fn()} onCheckForUpdates={vi.fn()} onTagCatalogRefresh={vi.fn()} tagCatalogRefreshing={false}
+        onLoadExplorationExclusions={vi.fn()} onRestoreExplorationExclusions={vi.fn()} />));
+      const tabs = [...container.querySelectorAll<HTMLButtonElement>(".settings-nav [role=tab]")];
+      const active = tabs.find(tab => tab.getAttribute("aria-selected") === "true")!;
+      expect(active).toHaveTextContent(/hitomi/i);
+      const model = container.querySelector('[aria-label="AI 모델"]')!;
+      expect(model.closest(".settings-group")).toHaveAttribute("aria-labelledby", "settings-download-title");
+      expect(model).toHaveValue(id);
+      await act(async () => { await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve())); });
+      expect(document.activeElement?.closest("#settings-overlap-ai")).toBe(model.closest("#settings-overlap-ai"));
+      const field = () => container.querySelector<HTMLInputElement>(".ai-key input");
+      field()!.value = "not-saved";
+      await act(async () => tabs[0]!.click());
+      expect(field()).toBeNull();
+      await act(async () => active.click());
+      expect(field()).toHaveValue("");
+      for (const fn of [preview, start, key, save]) expect(fn).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount()); container.remove();
+      vi.restoreAllMocks();
+      if (previous) Object.defineProperty(HTMLDialogElement.prototype, "showModal", previous);
+      else delete (HTMLDialogElement.prototype as { showModal?: () => void }).showModal;
+    }
+  });
   it.each([
     { destinationKind: "ssd", detectedSsds: 1, stagingAvailable: true, text: "이곳에 바로 저장", checked: true, disabled: true },
     { destinationKind: "hdd", detectedSsds: 1, stagingAvailable: true, text: "다운로드 폴더는 HDD", checked: false, disabled: false },
@@ -332,7 +375,7 @@ describe("SettingsDialog operational boundaries", () => {
       expect(maintenanceItems).toHaveLength(2);
       const [quickRepair, rebuild] = maintenanceItems;
       const orderedHitomiLabels = [...container.querySelectorAll<HTMLElement>(".setting-row")].filter(row => !row.closest("[hidden]")).map(row => row.querySelector("strong")?.textContent);
-      expect(orderedHitomiLabels).toEqual(["앨범 카드 최대 열 수", "Hitomi 카드 미리보기 크기", "Related galleries 미리보기 크기", "Hitomi 페이지당 앨범 수", "Auto Find 기록 기준", "갤러리 폴더 이름", "다운로드 판본 자동 판정", "동시 이미지 요청", "다운로드 동시 요청 자동 조절", "자동 조절 최대 요청", "요청 시작 간격", "처리 성능 모드"]);
+      expect(orderedHitomiLabels).toEqual(["앨범 카드 최대 열 수", "Hitomi 카드 미리보기 크기", "Related galleries 미리보기 크기", "Hitomi 페이지당 앨범 수", "Auto Find 기록 기준", "갤러리 폴더 이름", "다운로드 검사", "다운로드 판본 자동 판정", "동시 이미지 요청", "다운로드 동시 요청 자동 조절", "자동 조절 최대 요청", "요청 시작 간격", "처리 성능 모드"]);
       expect(container.querySelector(".search-rules-panel")!.compareDocumentPosition(container.querySelector(".search-catalog-panel")!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
       expect(container.querySelector(".exclusion-manager")!.compareDocumentPosition(container.querySelector(".maintenance-panel")!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
       expect(quickRepair).toHaveTextContent("빠른 복구");

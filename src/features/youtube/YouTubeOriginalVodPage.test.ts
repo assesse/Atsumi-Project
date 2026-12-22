@@ -2,7 +2,7 @@
 import { runInNewContext } from 'node:vm';
 import { expect, it, vi } from 'vitest';
 import script from '../../../src-tauri/src/youtube/original_vod_page.js?raw';
-function setup(origin='https://www.youtube.com',pathname='/watch'){
+function setup(origin='https://www.youtube.com',pathname='/watch',windowApis:Record<string,unknown>={}){
  const messages:Record<string,unknown>[]=[],listeners=new Map<string,Array<(e:Record<string,unknown>)=>void>>(),styles=new Map<string,unknown>();
  const response={videoDetails:{videoId:'abcdefghijk',lengthSeconds:'100'},playabilityStatus:{status:'OK'}},video={readyState:4,videoWidth:1280,ended:false,currentTime:15,duration:100,playbackRate:1,paused:false,seeking:false,currentSrc:'blob:selected',addEventListener:vi.fn(),removeEventListener:vi.fn()},resize=vi.fn();
  let cancel:ReturnType<typeof cancelButton>|null=null,mutation=()=>{};
@@ -13,10 +13,11 @@ function setup(origin='https://www.youtube.com',pathname='/watch'){
  const realDocument=globalThis.document;
  const document={hidden:false,documentElement:root,head:root,getElementById:(id:string)=>id==='movie_player'?player:styles.get(id),createElement:(tag:string)=>tag==='style'?{id:'',textContent:''}:realDocument.createElement(tag),createElementNS:(ns:string,tag:string)=>realDocument.createElementNS(ns,tag),querySelector:()=>null,addEventListener:(name:string,fn:(e:Record<string,unknown>)=>void)=>listeners.set(name,[...(listeners.get(name)??[]),fn])};
  const window:Record<string,unknown>={document,chrome:{webview:{postMessage:(value:string)=>messages.push(JSON.parse(value.replace('ATSUMI_YOUTUBE_VOD_V1:','')))}},ytcfg:{get:()=>true},getComputedStyle:(element:{style:unknown})=>element.style,dispatchEvent:resize,addEventListener:(name:string,fn:(e:Record<string,unknown>)=>void)=>listeners.set(name,[...(listeners.get(name)??[]),fn])};window.top=window;
+ Object.assign(window,windowApis);
  const location={origin,pathname,search:'?v=abcdefghijk'},disconnect=vi.fn();
  const intervals:Array<()=>void>=[];let now=1000;
  runInNewContext(script,{window,document,location,URLSearchParams,Date:{now:()=>now},MutationObserver:class{constructor(fn:()=>void){mutation=fn;}observe=vi.fn();disconnect=disconnect;},crypto:{randomUUID:()=> '11111111-1111-4111-8111-111111111111'},setInterval:(fn:()=>void)=>{intervals.push(fn);return intervals.length;},clearInterval:vi.fn(),setTimeout:vi.fn(()=>1),clearTimeout:vi.fn(),Event:class{constructor(public type:string){}}});
- type Bridge={configure(v:{epoch:number;videoId:string;fullscreen?:boolean}):boolean;layout(v:unknown):void;status():Record<string,unknown>;control(v:Record<string,unknown>):{accepted:boolean};controls(v:unknown):boolean;beginFrameSample(v:unknown):boolean;takeFrameSample(id:string,cancel?:boolean):{pending?:boolean;error?:string;frames?:Array<{pts90k:number;gray:number[]}>}|null};
+ type Bridge={configure(v:{epoch:number;videoId:string;fullscreen?:boolean}):boolean;layout(v:unknown):void;status():Record<string,unknown>;control(v:Record<string,unknown>):{accepted:boolean};controls(v:unknown):boolean;archiveRenditions(v:unknown):unknown;beginFrameSample(v:unknown):boolean;takeFrameSample(id:string,cancel?:boolean):{pending?:boolean;error?:string;frames?:Array<{pts90k:number;gray:number[]}>}|null};
  return{bridge:window.__atsumiYouTubeVod as Bridge,video,response,messages,resize,location,document,player,chrome,buttons,regions,disconnect,mutation:()=>mutation(),setCancel:(button:ReturnType<typeof cancelButton>)=>{cancel=button;},styleText:()=>[...styles.values()].map(style=>(style as {textContent:string}).textContent).join('\n'),tick:()=>{now+=250;intervals.forEach(fn=>fn());},dispatch:(name:string,patch:Record<string,unknown>)=>{const event={isTrusted:true,button:0,key:'',preventDefault:vi.fn(),stopImmediatePropagation:vi.fn(),...patch};listeners.get(name)?.forEach(fn=>fn(event));return event;}};
 }
 function cancelButton(){return{disabled:false,getAttribute:vi.fn(()=>null as string|null),closest:vi.fn(()=>null as object|null),getClientRects:vi.fn(()=>[{}]),style:{display:'block',visibility:'visible',opacity:'1'},click:vi.fn()};}
@@ -25,6 +26,20 @@ it('installs only on the exact official watch page and never adds media or accou
  const s=setup();expect(s.bridge.configure({epoch:1,videoId:'other123456'})).toBe(false);expect(s.messages).toHaveLength(0);expect(s.bridge.configure({epoch:1,videoId:'abcdefghijk'})).toBe(true);
  for(const forbidden of ['fetch(', 'XMLHttpRequest','document.cookie','localStorage','captureStream','encoded_begin','.play(','.pause(','location.href =','setAutonavState(','.setAutonav('])expect(script).not.toContain(forbidden);
  expect(s.bridge).not.toHaveProperty('start');expect(s.bridge).not.toHaveProperty('stop');
+});
+it('reads only the currently bound audio and video revision fields of a stable archive',()=>{
+ const s=setup();s.bridge.configure({epoch:2,videoId:'abcdefghijk'});s.tick();
+ const clock=s.messages.filter(m=>m.type==='clock').at(-1)!;
+ const request={video:'abcdefghijk',epoch:2,source:clock.sourceId,generation:clock.sourceGeneration};
+ const video={itag:137,mimeType:'video/mp4',lastModified:'1720000000000000',contentLength:'40000',approxDurationMs:'100000',url:'not returned'};
+ const audio={...video,itag:140,mimeType:'audio/mp4',contentLength:'20000'};
+ Object.assign(s.response,{streamingData:{adaptiveFormats:[video,audio]}});
+ expect(s.bridge.archiveRenditions(request)).toEqual([[1,137,video.lastModified,'40000','100000'],[0,140,audio.lastModified,'20000','100000']]);
+ expect(s.bridge.archiveRenditions({...request,epoch:1})).toBeNull();
+ expect(s.bridge.archiveRenditions({...request,source:'another'})).toBeNull();
+ audio.lastModified='';expect(s.bridge.archiveRenditions(request)).toBeNull();
+ audio.lastModified=video.lastModified;s.video.seeking=true;expect(s.bridge.archiveRenditions(request)).toBeNull();
+ s.video.seeking=false;s.player.classList.contains.mockReturnValue(true);expect(s.bridge.archiveRenditions(request)).toBeNull();
 });
 it('cancels only the visible original one-shot countdown once per selected natural EOF',()=>{
  const s=setup(),cancel=cancelButton();s.setCancel(cancel);s.video.ended=true;s.bridge.status();expect(cancel.click).not.toHaveBeenCalled();
@@ -108,6 +123,33 @@ it('executes only explicit identity-bound official controls and never invents th
  expect(s.bridge.control({...request,action:'pause',seconds:null}).accepted).toBe(true);expect(s.player.pauseVideo).toHaveBeenCalledOnce();
  expect(s.bridge.control({...request,action:'resume',seconds:null}).accepted).toBe(true);expect(s.player.playVideo).toHaveBeenCalledOnce();
  s.player.classList.contains.mockReturnValue(true);expect(s.bridge.control(request).accepted).toBe(false);expect(s.player.seekTo).toHaveBeenCalledOnce();
+});
+it('recovers the selected content endpoint after a post-roll releases the media element',()=>{
+ const s=setup();
+ const officialState=vi.fn(()=>1), officialId=vi.fn(()=>({video_id:'abcdefghijk'}));
+ Object.assign(s.player,{getPlayerState:officialState,getVideoData:officialId});
+ const last=()=>s.messages.filter(m=>m.type==='clock').at(-1)!;
+ s.bridge.configure({epoch:2,videoId:'abcdefghijk'});s.tick();
+ s.video.currentTime=99.988;s.tick();
+ s.player.classList.contains.mockReturnValue(true);
+ Object.assign(s.video,{duration:45,currentTime:15});s.tick();
+ expect(last()).toMatchObject({valid:false,adState:'ad',ended:false,currentTime:null});
+ s.player.classList.contains.mockReturnValue(false);
+ Object.assign(s.video,{readyState:0,duration:NaN,currentTime:0,paused:true,ended:false});
+ officialState.mockReturnValue(2);s.tick();expect(last().valid).toBe(false);
+ officialState.mockReturnValue(0);officialId.mockReturnValue({video_id:'other123456'});s.tick();expect(last().valid).toBe(false);
+ officialId.mockReturnValue({video_id:'abcdefghijk'});s.tick();
+ expect(last()).toMatchObject({valid:true,adState:'content',ended:true,paused:true,currentTime:100,duration:100});
+ expect(s.bridge.status().state).toBe('ended');
+ const c=last();
+ expect(s.bridge.control({requestId:'restart',documentEpoch:2,sourceId:c.sourceId,sourceGeneration:c.sourceGeneration,action:'seek',seconds:0,expiresAtMs:3500}).accepted).toBe(true);
+ expect(last().valid).toBe(false);
+});
+it('treats a released source before the content tail as an unknown clock',()=>{
+ const s=setup();Object.assign(s.player,{getPlayerState:()=>0,getVideoData:()=>({video_id:'abcdefghijk'})});
+ s.bridge.configure({epoch:1,videoId:'abcdefghijk'});s.tick();
+ s.video.readyState=0;s.video.duration=NaN;s.tick();
+ expect(s.messages.filter(r=>r.type==='clock').at(-1)).toMatchObject({valid:false,ended:false,currentTime:null});
 });
 it('keeps ended playback seekable and ignores obsolete media callbacks after document teardown',()=>{
  const s=setup();s.bridge.configure({epoch:2,videoId:'abcdefghijk'});s.tick();s.video.currentTime=100;s.video.ended=true;s.tick();
@@ -212,17 +254,54 @@ it('hides and refuses center activation while an official menu is open or no saf
  popup.style.display='none';s.tick();expect(s.button.hidden).toBe(false);grid.style.zIndex='1000';s.tick();expect(s.button.hidden).toBe(true);
  expect(popup.style.display).toBe('none');expect(grid.style.zIndex).toBe('1000');
 });
-function frameSampler(){
- const s=setup();let callback:((now:number,metadata:{mediaTime:number;presentedFrames:number;expectedDisplayTime:number;presentationTime:number})=>void)|null=null,shown=0;
+function frameSampler(windowApis:Record<string,unknown>={}){
+ const s=setup(undefined,undefined,windowApis);let callback:((now:number,metadata:{mediaTime:number;presentedFrames:number;expectedDisplayTime:number;presentationTime:number})=>void|Promise<void>)|null=null,shown=0;
  const cancel=vi.fn();Object.assign(s.video,{videoHeight:720,requestVideoFrameCallback:(fn:typeof callback)=>{callback=fn;return 1;},cancelVideoFrameCallback:cancel});
  const create=s.document.createElement;
- const context={imageSmoothingQuality:'low',drawImage:vi.fn(),getImageData:()=>({data:new Uint8ClampedArray(32*18*4).fill(120)})};
+ const context={imageSmoothingQuality:'low',drawImage:vi.fn(),getImageData:vi.fn((_x:number,_y:number,width:number,height:number)=>({data:new Uint8ClampedArray(width*height*4).fill(120)}))};
  s.document.createElement=(tag:string)=>tag==='canvas'?{width:0,height:0,getContext:()=>context} as unknown as HTMLCanvasElement:create(tag);
  s.bridge.configure({epoch:2,videoId:'abcdefghijk'});s.tick();
  const clock=s.messages.filter(m=>m.type==='clock').at(-1)!;
  const request={requestId:'33333333-3333-4333-8333-333333333333',documentEpoch:2,sourceId:clock.sourceId,sourceGeneration:clock.sourceGeneration,seekGeneration:clock.seekGeneration,expiresAtMs:3500};
- return{...s,request,context,cancel,frame:(time:number,advance=1)=>{s.video.currentTime=time;const fn=callback;callback=null;shown+=advance;fn?.(0,{mediaTime:time,presentedFrames:shown,expectedDisplayTime:16,presentationTime:0});}};
+ return{...s,request,context,cancel,frame:(time:number,advance=1)=>{s.video.currentTime=time;const fn=callback;callback=null;shown+=advance;return fn?.(0,{mediaTime:time,presentedFrames:shown,expectedDisplayTime:16,presentationTime:0});}};
 }
+it('averages fine lines over the reference cell using the paired visible luma plane and its actual row stride',async()=>{
+ const close=vi.fn();
+ class Decoded {
+  format='NV12';visibleRect={width:64,height:36};colorSpace={fullRange:false};timestamp:number;close=close;
+  constructor(v:{currentTime:number}) {this.timestamp=Math.round(v.currentTime*1e6);}
+  allocationSize(){return 1+66*36;}
+  async copyTo(bytes:Uint8Array){
+   bytes.fill(255);
+   for(let y=0;y<36;y++)for(let x=0;x<64;x++)bytes[1+y*66+x]=x%2?235:16;
+   return [{offset:1,stride:66}];
+  }
+ }
+ const s=frameSampler({VideoFrame:Decoded});expect(s.bridge.beginFrameSample(s.request)).toBe(true);
+ for(let i=0;i<=20;i++)await s.frame(15+i/10);
+ const result=s.bridge.takeFrameSample(s.request.requestId)!;
+ expect(result.frames?.[0]?.gray).toEqual(Array(576).fill(128));expect(s.context.drawImage).not.toHaveBeenCalled();
+ expect(close).toHaveBeenCalledTimes(21);
+});
+it('area-averages the canvas fallback and discards a cancelled asynchronous plane copy',async()=>{
+ const s=frameSampler();
+ s.context.getImageData.mockImplementation((_x,_y,width,height)=>{
+  const data=new Uint8ClampedArray(width*height*4);
+  for(let p=0;p<data.length;p+=4){const gray=(p/4)%2?255:0;data.set([gray,gray,gray,255],p);}
+  return {data};
+ });
+ s.bridge.beginFrameSample(s.request);for(let i=0;i<=20;i++)await s.frame(15+i/10);
+ expect(s.bridge.takeFrameSample(s.request.requestId)?.frames?.[0]?.gray).toEqual(Array(576).fill(128));
+ let finish!:()=>void;const close=vi.fn();
+ class DelayedFrame {
+  format='I420';timestamp=15e6;visibleRect={width:64,height:36};close=close;
+  allocationSize(){return 64*36;}
+  async copyTo(){await new Promise<void>(resolve=>{finish=resolve;});return [{offset:0,stride:64}];}
+ }
+ const pending=frameSampler({VideoFrame:DelayedFrame});pending.bridge.beginFrameSample(pending.request);
+ const capture=pending.frame(15);pending.bridge.takeFrameSample(pending.request.requestId,true);finish();await capture;
+ expect(pending.bridge.takeFrameSample(pending.request.requestId)).toBeNull();expect(close).toHaveBeenCalledOnce();
+});
 it('binds bounded RAM pixels to the same decoded media frame without seeking or playing',()=>{
  const s=frameSampler();expect(s.bridge.beginFrameSample(s.request)).toBe(true);
  expect(s.context.imageSmoothingQuality).toBe('high');
@@ -239,6 +318,24 @@ it('throws away sampled pixels if an ad, seek, replacement, or canvas failure ap
   const value=s.bridge.takeFrameSample(s.request.requestId)!;expect(value.error).toBeTruthy();expect(value.frames).toEqual([]);
  }
  const s=frameSampler();s.bridge.beginFrameSample(s.request);s.bridge.takeFrameSample(s.request.requestId,true);expect(s.cancel).toHaveBeenCalledOnce();expect(s.bridge.takeFrameSample(s.request.requestId)).toBeNull();
+});
+it('pairs immutable pixels with their decoder timestamp only when the compositor agrees',()=>{
+ for(const delta of [0,150_000]){
+  const close=vi.fn();
+  class Decoded {
+   timestamp:number;
+   constructor(v:{currentTime:number}){this.timestamp=Math.round(v.currentTime*1e6)+delta;}
+   close=close;
+  }
+  const s=frameSampler({VideoFrame:Decoded});
+  expect(s.bridge.beginFrameSample(s.request)).toBe(true);
+  for(let i=0;i<=20;i++)s.frame(15+i/10);
+  const result=s.bridge.takeFrameSample(s.request.requestId)!;
+  expect(result.error).toBeNull();
+  expect(result.frames![0]).toMatchObject({uncertaintyTicks:delta===0?450:5940});
+  expect(s.context.drawImage.mock.calls[0]?.[0] instanceof Decoded).toBe(delta===0);
+  expect(close).toHaveBeenCalledTimes(21);
+ }
 });
 it('uses only observed timestamps when presented frames advance between callbacks',()=>{
  const s=frameSampler();s.bridge.beginFrameSample(s.request);

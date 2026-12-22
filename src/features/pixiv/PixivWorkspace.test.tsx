@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { mobilePlatformFavorites } from "../../app/mobilePlatformFavorites";
 import { PixivWorkspace } from "./PixivWorkspace";
 import { savePixivSafeOnly } from "./displayPreferences";
 import type { PixivAccountSnapshot, PixivApi, PixivDiscovery, PixivSearch, PixivWork } from "./model";
@@ -27,6 +28,13 @@ async function submitSearch() { await act(async () => { host.querySelector("form
 describe("Pixiv workspace interaction", () => {
   beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); localStorage.clear(); host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
   afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); vi.restoreAllMocks(); });
+  it("updates the mounted favorite list from mobile and exposes a desktop click back to mobile", async () => {
+    await render(apiFactory(), false, "favorites");
+    await act(async () => { mobilePlatformFavorites({platform:"pixiv",operation:"set",id:work.id,enabled:true,work}); });
+    expect(host.querySelector(".pixiv-card")?.textContent).toContain(work.title);
+    await click(host.querySelector(".pixiv-bookmark")!);
+    expect(mobilePlatformFavorites({platform:"pixiv",operation:"state",id:work.id}).saved).toBe(false);
+  });
   it("opens a retained native artwork/artist destination once after privacy is disabled", async () => {
     const api = apiFactory();
     const request = { id: "97ea02a0-b626-40c2-ab6b-5cf601e81ae2", source: "pixiv" as const, kind: "artwork" as const, targetId: "123", url: "https://www.pixiv.net/artworks/123" };
@@ -250,6 +258,14 @@ describe("Pixiv workspace interaction", () => {
     await type(input, "another draft"); await type(input, ""); await submitSearch();
     expect(api.search).toHaveBeenCalledTimes(2);
     expect(host.querySelector<HTMLSelectElement>(".pixiv-search select")!.value).toBe("home");
+  });
+  it("shows the verified viewer beside the login label and hides their name in privacy mode", async () => {
+    const api = apiFactory();
+    api.account = vi.fn().mockResolvedValue({ authenticated: true, accountName: "테스트 계정", open: false, busy: false, revision: 1 });
+    await render(api);
+    expect(host.querySelector(".pixiv-account-controls")).toHaveTextContent("테스트 계정로그인됨");
+    await render(api, true);
+    expect(host).not.toHaveTextContent("테스트 계정");
   });
   it("shows official account favorite tags before recommendations using the same tag buttons", async () => {
     const api = apiFactory(); api.account = vi.fn().mockResolvedValue({ authenticated: true, open: false, busy: false, revision: 1 });

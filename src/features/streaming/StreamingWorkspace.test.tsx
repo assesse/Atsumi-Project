@@ -143,6 +143,22 @@ describe("one live entry", () => {
       expect(view.container.querySelector('[aria-label="archive"]')).not.toBeNull();
     } finally { await view.close(); }
   });
+  it("keeps the Explore destination across mounts without opening a live receiver", async () => {
+    const view = fixture();
+    try {
+      await view.render({ privacyMode: true });
+      await view.navigate("Explore");
+      expect(view.container.querySelector('[aria-label="치지직 공식 홈페이지"]')).not.toBeNull();
+      expect(view.container.querySelector('[aria-label="unified live"]')).toBeNull();
+      expect(localStorage.getItem("atsumi.chzzk.view.v1")).toBe("explore");
+    } finally { await view.close(); }
+    const next = fixture();
+    try {
+      await next.render({ privacyMode: true });
+      expect(next.container.querySelector('[aria-label="Explore"]')).toHaveAttribute("aria-current", "page");
+      expect(calls.invoke).not.toHaveBeenCalled();
+    } finally { await next.close(); }
+  });
   it("does not create streams or mutate recording sessions during tab navigation", async () => {
     vi.useFakeTimers(); const fetch = vi.fn(); vi.stubGlobal("fetch", fetch); const view = fixture();
     try {

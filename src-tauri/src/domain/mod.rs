@@ -84,7 +84,7 @@ pub use search::{
 pub use settings::{
     download_root_for_display, gallery_preview_preset_widths, is_gallery_preview_width,
     normalize_collapsed_group_keys, normalize_gallery_preview_width, windows_path_for_display,
-    AutoFindHistoryMode, DownloadOverlapAutoMode, GalleryDisplayMode, GalleryGroupingMode,
+    AutoFindHistoryMode, DownloadCheckMode, DownloadOverlapAutoMode, GalleryDisplayMode, GalleryGroupingMode,
     ProcessingMode, SettingsPatch, SettingsSnapshot,
 };
 pub use tag_catalog::{

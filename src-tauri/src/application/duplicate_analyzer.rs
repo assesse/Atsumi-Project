@@ -11,6 +11,10 @@ use crate::domain::{
 
 use super::RepositoryError;
 
+pub(crate) mod scene_candidates;
+mod color;
+pub(crate) use color::color_score;
+
 const MAX_IMAGE_DIMENSION: u32 = 16_384;
 const MAX_IMAGE_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
 const DETAIL_HASH_BITS: u32 = 1_024;
@@ -107,6 +111,7 @@ pub(crate) fn compute_page_hash(
             "managed page image has invalid dimensions".into(),
         ));
     }
+    let color_score = Some(color_score(&image));
     let gray = DynamicImage::ImageLuma8(image.to_luma8());
     let stats_image = resize_hash_plane(&gray, 64, 64);
     let stats = image_stats(stats_image.as_raw());
@@ -120,6 +125,7 @@ pub(crate) fn compute_page_hash(
         || stats.edge_density < 0.008;
 
     Ok(DuplicatePageHash {
+        color_score,
         entry_id: entry_id.to_owned(),
         gallery_id,
         source_page_number,
@@ -870,13 +876,20 @@ fn may_match_page(parent: &DuplicatePageHash, candidate: &DuplicatePageHash) -> 
     (perceptual <= 16 && coarse <= 20) || (perceptual <= 28 && coarse <= 6)
 }
 
-fn page_metric_with_distances(
+struct VisualFeatures {
+    coarse_distance: u32,
+    p_distance: u32,
+    edge_similarity: f64,
+    std_similarity: f64,
+    content_similarity: f64,
+    visual_similarity: f64,
+}
+
+fn visual_features(
     parent: &DuplicatePageHash,
     candidate: &DuplicatePageHash,
-    profile: &HashProfile,
-    (detail_distance, central_detail_distance): (u32, u32),
-) -> Option<PairMetric> {
-    let exact = parent.artifact_sha256 == candidate.artifact_sha256;
+    detail_distance: u32,
+) -> VisualFeatures {
     let coarse_distance = (parent.coarse_d_hash ^ candidate.coarse_d_hash).count_ones();
     let p_distance = (parent.p_hash ^ candidate.p_hash).count_ones();
     let edge_similarity = ratio_similarity(parent.edge_density, candidate.edge_density, 0.20);
@@ -893,6 +906,31 @@ fn page_metric_with_distances(
         + std_similarity * 0.05
         + content_similarity * 0.05)
         .clamp(0.0, 1.0);
+    VisualFeatures {
+        coarse_distance,
+        p_distance,
+        edge_similarity,
+        std_similarity,
+        content_similarity,
+        visual_similarity,
+    }
+}
+
+fn page_metric_with_distances(
+    parent: &DuplicatePageHash,
+    candidate: &DuplicatePageHash,
+    profile: &HashProfile,
+    (detail_distance, central_detail_distance): (u32, u32),
+) -> Option<PairMetric> {
+    let exact = parent.artifact_sha256 == candidate.artifact_sha256;
+    let VisualFeatures {
+        coarse_distance,
+        p_distance,
+        edge_similarity,
+        std_similarity,
+        content_similarity,
+        visual_similarity,
+    } = visual_features(parent, candidate, detail_distance);
     let low_information = parent.low_information || candidate.low_information;
     let strict_visual_match = !low_information
         && detail_distance <= 260
@@ -1115,8 +1153,9 @@ mod tests {
         }
     }
 
-    fn exact_hash(gallery_id: i64, source_page: u32, digest_seed: u64) -> DuplicatePageHash {
+    pub(super) fn exact_hash(gallery_id: i64, source_page: u32, digest_seed: u64) -> DuplicatePageHash {
         DuplicatePageHash {
+            color_score: None,
             entry_id: format!("entry-{gallery_id}"),
             gallery_id: GalleryId::new(gallery_id).unwrap(),
             source_page_number: SourcePageNumber::new(source_page).unwrap(),

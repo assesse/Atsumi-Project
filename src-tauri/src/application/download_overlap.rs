@@ -225,9 +225,11 @@ fn blocking_candidate_from_record(
     }
 
     Some(DownloadOverlapCandidate {
+        color_pending: false, color_incoming: None, color_pages: vec![],
         trusted_match: false,
         edition_choice: None,
         personal_scene: false,
+        personal_category: None,
         readability_sample: vec![],
         ai_pairs: Vec::new(),
         ai_finding: None,
@@ -314,6 +316,7 @@ mod tests {
 
     fn page(id: i64, source_page: u32, scene: u64, exact_salt: u64) -> DuplicatePageHash {
         DuplicatePageHash {
+            color_score: None,
             entry_id: format!("entry-{id}"),
             gallery_id: GalleryId::new(id).unwrap(),
             source_page_number: SourcePageNumber::new(source_page).unwrap(),

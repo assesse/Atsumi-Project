@@ -83,7 +83,7 @@ it('filters foreign screenshot entries and never sends matching IDs to the wrong
   const render = async (active: MediaProvider) => act(async () => root.render(<><PlatformScreenshotLibrary provider="youtube" active={active === 'youtube'} privacyMode={false} api={api} /><PlatformScreenshotLibrary provider="soop" active={active === 'soop'} privacyMode={false} api={api} /></>));
   await render('youtube'); const yt = host.querySelector('[data-media-provider="youtube"]')!, sp = host.querySelector('[data-media-provider="soop"]')!;
   expect(yt.querySelectorAll('article')).toHaveLength(1); expect(yt).not.toHaveTextContent('soop 채널');
-  await click(yt.querySelector('article')!); await click(button(yt, '저장 폴더 열기'));
+  await click(yt.querySelector('article')!); await click(button(yt, '선택한 파일 위치 열기'));
   expect(api.folder).toHaveBeenCalledExactlyOnceWith('youtube', 'same-shot');
   await render('soop'); expect(sp.querySelectorAll('article')).toHaveLength(1); expect(sp).not.toHaveTextContent('youtube 채널');
   expect(sp.querySelector('.is-focused')).toBeNull(); await click(sp.querySelector('article')!);

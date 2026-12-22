@@ -19,6 +19,7 @@ mod mobile_library;
 pub mod mobile_worker;
 mod screenshot_names;
 mod media_search_navigation;
+mod official_explore;
 mod native_focus;
 mod window_resize_snap;
 mod personal_library;
@@ -1310,18 +1311,7 @@ fn initialize_backend(
     app.state::<AppState>()
         .deferred_browser()
         .start(app.clone(), data_dir, media_tools);
-    // Restore only the saved cloud service. Its supervisor does no source work
-    // unless an explicit selected-channel/recording rule and account match.
-    let cloud_start_app = app.clone();
-    if let Err(error) = thread::Builder::new().name("atsumi-cloud-initialize".into()).spawn(move || {
-        let state = cloud_start_app.state::<AppState>();
-        if state.is_quitting() || !state.cloud_recording_data_dir().join("cloud-recording/state.bin").is_file() { return; }
-        if state.cloud_recording(&cloud_start_app).is_err() {
-            tracing::warn!("saved cloud recording state could not initialize; originals remain local");
-        }
-    }) {
-        tracing::warn!(error = %error, "cloud recording initializer could not start");
-    }
+    // Previous archives are opened only on a playback request. No transfer supervisor.
     // Maintenance has no role in rendering the first frame. It is cancellable
     // through normal application shutdown and never runs on the UI event loop.
     let maintenance_app = app.clone();
@@ -1384,6 +1374,7 @@ pub fn run_with_context(mut context: tauri::Context<tauri::Wry>) -> tauri::Resul
 
     let result = tauri::Builder::default()
         .plugin(context_menu_policy::init())
+        .manage(official_explore::Explore::default())
         .manage(pinterest_browser::PinterestBrowser::default())
         .manage(pinterest_session::PinterestSession::default())
         .manage(x_feed::XSession::default())
@@ -1698,15 +1689,9 @@ pub fn run_with_context(mut context: tauri::Context<tauri::Wry>) -> tauri::Resul
             Ok(())
         })
         .invoke_handler(startup::gate(tauri::generate_handler![
+            official_explore::official_explore,
             cloud_recording::commands::cloud_recording_snapshot,
             cloud_recording::commands::cloud_live_snapshot,
-            cloud_recording::commands::cloud_live_sources,
-            cloud_recording::commands::cloud_live_authorize,
-            cloud_recording::commands::cloud_live_disconnect,
-            cloud_recording::commands::cloud_live_select,
-            cloud_recording::commands::cloud_live_start,
-            cloud_recording::commands::cloud_live_stop,
-            cloud_recording::commands::cloud_live_verify_archive,
             cloud_recording::commands::live_replay::cloud_live_replay_open,
             cloud_recording::commands::live_replay::cloud_live_replay_cancel_open,
             cloud_recording::commands::live_replay::cloud_live_replay_snapshot,
@@ -1719,22 +1704,12 @@ pub fn run_with_context(mut context: tauri::Context<tauri::Wry>) -> tauri::Resul
             cloud_recording::commands::live_replay::cloud_live_replay_page,
             cloud_recording::commands::live_replay::cloud_live_replay_asset,
             cloud_recording::commands::live_replay::cloud_live_replay_close,
-            cloud_recording::commands::cloud_recording_describe,
-            cloud_recording::commands::cloud_recording_get_plan,
             cloud_recording::commands::cloud_recording_replay_describe,
             cloud_recording::commands::cloud_recording_replay_open,
             cloud_recording::commands::cloud_recording_replay_close,
             cloud_recording::commands::cloud_recording_replay_page,
             cloud_recording::commands::cloud_recording_replay_asset,
             cloud_recording::commands::cloud_recording_replay_profile,
-            cloud_recording::commands::cloud_recording_enqueue_recording,
-            cloud_recording::commands::cloud_recording_import_oauth_client,
-            cloud_recording::commands::cloud_recording_authorize,
-            cloud_recording::commands::cloud_recording_disconnect,
-            cloud_recording::commands::cloud_recording_enqueue,
-            cloud_recording::commands::cloud_recording_pause,
-            cloud_recording::commands::cloud_recording_resume,
-            cloud_recording::commands::cloud_recording_automatic_set,
             youtube::original_commands::youtube_original_vod_clock,
             youtube::original_commands::youtube_original_vod_control,
             general_browser::general_browser_open,
@@ -2033,6 +2008,8 @@ pub fn run_with_context(mut context: tauri::Context<tauri::Wry>) -> tauri::Resul
             interface::commands::download_overlap_automation_history_acknowledge,
             interface::commands::download_overlap_decision_apply,
             interface::commands::download_overlap_merge,
+            interface::commands::download_overlap_merge_history,
+            interface::commands::download_overlap_merge_undo,
             interface::commands::internal_duplicate_snapshot,
             interface::commands::internal_duplicate_active_artifact,
             interface::commands::internal_duplicate_scan_start,

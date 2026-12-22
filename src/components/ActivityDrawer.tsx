@@ -13,13 +13,17 @@ import { splitGalleryTitle } from "./galleryCardLayout";
 import type { DownloadOverlapContainmentGroup } from "../state/downloadOverlapContainment";
 import { requiresManualOverlapApproval } from "../state/manualOverlapSequence";
 import { loadAiView, type AiRow } from "../downloadOverlap/ai";
+import type { ComparisonTarget } from "../downloadOverlap/comparisonPrefetch";
 import { OverlapAiPanel } from "./OverlapAiPanel";
 import { galleryCoverThumbnailKey, type ThumbnailClient } from "../thumbnail";
+import { OverlapMergeHistory, type MergeHistoryItem } from "./OverlapMergeHistory";
+import { ActivityAlbumPreview, editionText } from "./ActivityAlbumPreview";
+import { DEFAULT_GALLERY_PREVIEW_WIDTH } from "../layout/galleryPreviewPresets";
 import "./ActivityDrawer.css";
 
 type ActivityDrawerProps = {
   coverCache?: ThumbnailClient;
-  readability?: { count: number; open: () => void };
+  previewWidth?: number;
   queueEstimate?: QueueSnapshot | null;
   queueError?: string | null;
   queuePanel?: ReactNode;
@@ -43,7 +47,9 @@ type ActivityDrawerProps = {
   danbooruActivities?: DanbooruSessionActivity[];
   duplicateExcludedGalleryIds?: ReadonlySet<GalleryId>;
   onClose: () => void;
-  onReview: (id: GalleryId, next?: { reviewId: string; incomingGalleryId: GalleryId }) => void;
+  onReview: (id: GalleryId, following?: readonly ComparisonTarget[]) => void;
+  onAiSettings?: () => void;
+  analysisVersion?: string;
   onAiRows?: (rows?: readonly AiRow[]) => void;
   onOpenLinkedGallery?: (id: number) => void;
   onReviewOverlap?: (reviewId: string, galleryId: GalleryId) => void;
@@ -52,7 +58,8 @@ type ActivityDrawerProps = {
   onRetryAutomationHistory?: () => void;
   onLoadMoreAutomationHistory?: () => void;
   onStartAutomationSequence?: (reviewIds?: readonly string[]) => void;
-  onReviewAi?: (row: AiRow) => void;
+  onMergeRestored?: (item: MergeHistoryItem) => void;
+  onReviewAi?: (row: AiRow, following: readonly ComparisonTarget[]) => void;
   onRetry: (id: GalleryId) => void;
   onCancel: (id: GalleryId) => void;
   pendingEntryIds?: ReadonlySet<string>;
@@ -68,6 +75,7 @@ export type AutomaticOverlapActivity = {
   id: string;
   reviewId: string;
   galleryId: GalleryId;
+  existingId?: GalleryId;
   title: string;
   detail: string;
   occurredAt: number;
@@ -159,7 +167,7 @@ function ActivityCover({ gallery, cache, children }: { gallery: Gallery; cache?:
 
 export function ActivityDrawer({
   coverCache,
-  readability,
+  previewWidth = DEFAULT_GALLERY_PREVIEW_WIDTH,
   queueEstimate,
   queueError,
   queuePanel,
@@ -191,20 +199,33 @@ export function ActivityDrawer({
   onLoadMoreAutomationHistory,
   onStartAutomationSequence,
   onReviewAi,
+  onMergeRestored,
   onAiRows,
+  onAiSettings,
+  analysisVersion,
   onRetry,
   onCancel,
   pendingEntryIds = new Set(),
 }: ActivityDrawerProps) {
-  const [showAi, setShowAi] = useState(false);
+  const [section, setSection] = useState<"pending" | "history" | "merges">("pending");
   const [aiView, setAiView] = useState(loadAiView);
-  const [omitted, setOmitted] = useState<Set<string>>(new Set());
+  const panel = useRef<HTMLElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const [activeSection, setActiveSection] = useState<"session" | "automation" | "queue">("session");
 
   useEffect(() => {
     if (open) window.requestAnimationFrame(() => closeButton.current?.focus());
   }, [open]);
+
+  useEffect(() => {
+    // Changing the budget, provider or key invalidates the current plan.
+    const sync = () => {
+      const { options } = loadAiView();
+      setAiView(current => ({ ...current, options }));
+    };
+    window.addEventListener("atsumi-overlap-ai-options", sync);
+    return () => window.removeEventListener("atsumi-overlap-ai-options", sync);
+  }, []);
 
   if (!open) return null;
   const galleryById = new Map(galleries.map((gallery) => [gallery.id, gallery]));
@@ -269,7 +290,7 @@ export function ActivityDrawer({
           {containmentGroups.map((group) => (
             <article className="activity-item" key={group.keeper.galleryId}>
               <span className="activity-icon"><FluentIcon glyph="\uE8B7" /></span>
-              <div><strong>{group.keeper.title}</strong><span>#{group.keeper.galleryId} · {group.keeper.pageCount}p · 포함 앨범 {group.items.length}개</span></div>
+              <div data-activity-gallery={group.keeper.galleryId} data-album-title={group.keeper.title}><strong>{group.keeper.title}</strong><span>#{group.keeper.galleryId} · {group.keeper.pageCount}p · 포함 앨범 {group.items.length}개</span></div>
               <button type="button" className="text-button" disabled={containmentLoading}
                 onClick={() => onReviewContainment?.(group.keeper.galleryId, group.items[0]!.review.reviewId)}>한 번에 검토</button>
             </article>
@@ -279,6 +300,7 @@ export function ActivityDrawer({
 
   return (
     <aside
+      ref={panel}
       id="activity-panel"
       className="activity-panel"
       aria-label="활동 기록"
@@ -289,6 +311,7 @@ export function ActivityDrawer({
         }
       }}
     >
+      {coverCache && <ActivityAlbumPreview panel={panel} galleries={galleryById} width={previewWidth} client={coverCache} />}
       <div className="sr-only" role="status" aria-live="polite">
         {feed.map((item) => {
           if (item.kind === "automatic-overlap") {
@@ -325,7 +348,7 @@ export function ActivityDrawer({
           aria-controls="activity-session-panel"
           className={`mini-command${activeSection === "session" ? " is-active" : ""}`}
           onClick={() => setActiveSection("session")}
-        >이번 실행</button>
+        >다운로드 완료</button>
         <button
           type="button"
           role="tab"
@@ -334,7 +357,7 @@ export function ActivityDrawer({
           className={`mini-command${activeSection === "automation" ? " is-active" : ""}`}
           onClick={() => setActiveSection("automation")}
         >
-          자동분류 검토
+          판본 분석
         </button>
       </nav>
       <div className="activity-panel-content">
@@ -342,7 +365,7 @@ export function ActivityDrawer({
       {activeSection === "session" && containment}
       {activeSection === "session" ? <div id="activity-session-panel" role="tabpanel" className="activity-list">
         <div className="activity-session-summary">
-          <span>이번 실행 · 최근 {feed.length}건</span>
+          <span>최근 {feed.length}건</span>
           {needsReview > 0 && <strong title="이 목록에서 직접 판단이 필요한 작업">검토 필요 {needsReview}건</strong>}
         </div>
         {allSessionActivities.length > RECENT_ACTIVITY_LIMIT ? (
@@ -375,9 +398,9 @@ export function ActivityDrawer({
                     <span className="activity-icon">
                       <FluentIcon glyph={activity.state === "completed" ? "\uE73E" : "\uE7BA"} />
                     </span>
-                    <div>
+                    <div data-activity-gallery={activity.galleryId} data-album-title={activity.title}>
                       <strong>{activity.title}</strong>
-                      <span>{activity.detail}</span>
+                      <span>{editionText(activity.detail, activity.existingId, activity.galleryId)}</span>
                       <small>자동 판본 분류 · {activity.state === "completed" ? "완료" : "실패"}</small>
                     </div>
                     <div className="activity-actions">
@@ -403,6 +426,7 @@ export function ActivityDrawer({
               return (
                 <article
                   key={download.entryId}
+                  data-activity-gallery={gallery.id}
                   className={`activity-item${warning ? " warning" : ""}${complete ? " complete" : ""}${duplicateProcessed ? " duplicate-resolved" : ""}`}
                 >
                   {duplicateProcessed ? <span className="activity-icon" role="img" title={duplicateProcessedDetail} aria-label={duplicateProcessedDetail}><FluentIcon glyph="\uE73E" /></span>
@@ -415,7 +439,7 @@ export function ActivityDrawer({
                     {!duplicateProcessed && (download.errorMessage || download.errorCode || download.attempt) ? (
                       <details className="activity-item-details">
                         <summary aria-label={`${gallery.title} 처리 상세`}>상세</summary>
-                        <p>{downloadDetail(download)}</p>
+                        <p>{editionText(downloadDetail(download))}</p>
                         <small>{download.attempt ? `시도 ${download.attempt} · ` : ""}{download.errorCode}</small>
                       </details>
                     ) : null}
@@ -423,17 +447,18 @@ export function ActivityDrawer({
                   <div className="activity-actions activity-download-actions">
                     <div className="activity-command-buttons">
                     {linkedTarget && onOpenLinkedGallery ? (
-                      <button type="button" className="mini-command" onClick={() => onOpenLinkedGallery(linkedTarget)}>새 번호 #{linkedTarget}</button>
+                      <button type="button" className="mini-command" data-activity-gallery={linkedTarget} onClick={() => onOpenLinkedGallery(linkedTarget)}>새 번호 #{linkedTarget}</button>
                     ) : null}
                     {!duplicateProcessed && download.state === "review_required" ? (
                       <button type="button" className="mini-command" disabled={pending} onClick={() => {
-                        const next = group.items.slice(position + 1).find(entry => entry.kind === "download"
-                          && entry.gallery.download?.state === "review_required" && entry.gallery.download.reviewKind === "gallery_duplicate"
-                          && entry.gallery.download.reviewId && !applyingReviews?.has(entry.gallery.download.reviewId)
-                          && !duplicateExcludedGalleryIds.has(entry.gallery.id));
-                        if (next?.kind === "download" && next.gallery.download?.reviewId)
-                          onReview(gallery.id, { reviewId: next.gallery.download.reviewId, incomingGalleryId: next.gallery.id });
-                        else onReview(gallery.id);
+                        const following = group.items.slice(position + 1).flatMap(entry => {
+                          if (entry.kind !== "download" || duplicateExcludedGalleryIds.has(entry.gallery.id)) return [];
+                          const next = entry.gallery.download;
+                          return next?.state === "review_required" && next.reviewKind === "gallery_duplicate"
+                            && next.reviewId && !applyingReviews?.has(next.reviewId)
+                            ? [{ reviewId: next.reviewId, incomingGalleryId: entry.gallery.id }] : [];
+                        });
+                        onReview(gallery.id, following);
                       }}>검토</button>
                     ) : null}
                     {retryable ? (
@@ -463,27 +488,29 @@ export function ActivityDrawer({
         <div id="activity-automation-panel" role="tabpanel" className="activity-list">
           {onStartAutomationSequence ? (
             <div className="activity-history-toolbar">
-              <button type="button" className="mini-command" disabled={automationSequenceLoading || automationHistoryPendingReviewIds.size > 0} onClick={() => onStartAutomationSequence()} title="수기 판단이 필요한 다운로드만 순서대로 검토합니다.">
+              {onReviewAi ? <>
+                <button className="mini-command" type="button" aria-pressed={section === "pending"}
+                  onClick={() => setSection("pending")}>검토 대기</button>
+                <button className="mini-command" type="button" aria-pressed={section === "history"}
+                  onClick={() => setSection("history")}>처리 기록</button>
+              </> : <button type="button" className="mini-command" disabled={automationSequenceLoading || automationHistoryPendingReviewIds.size > 0}
+                onClick={() => onStartAutomationSequence()} title="수기 판단이 필요한 다운로드만 순서대로 검토합니다.">
                 {automationSequenceLoading ? <><span className="spinner" /> 검토 목록 준비 중…</> : <><FluentIcon glyph="\uE8FD" /> 검토 필요 목록</>}
-              </button>
-              {onReviewAi && <button className="mini-command" type="button" aria-pressed={showAi}
-                onClick={() => setShowAi(value => !value)}>
-                <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"
-                  strokeWidth="1.4" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
-                  <path d="M6.5 3.5C7.3 7.4 8.1 8.2 12 9c-3.9.8-4.7 1.6-5.5 5.5C5.7 10.6 4.9 9.8 1 9c3.9-.8 4.7-1.6 5.5-5.5Z M12.5 1.5v4m-2-2h4" />
-                </svg>
-                {showAi ? "AI 분류 닫기" : "AI 분류"}
               </button>}
-              {readability && <button className="mini-command" type="button" onClick={readability.open}>
-                가독성 비교 {readability.count}쌍
-              </button>}
+              {onMergeRestored && <button className="mini-command" type="button" aria-pressed={section === "merges"}
+                onClick={() => setSection("merges")}>병합 복구</button>}
             </div>
           ) : null}
-          {showAi && onReviewAi ? <OverlapAiPanel view={aiView} setView={setAiView} onReview={onReviewAi} onRows={onAiRows}
-            applyingReviews={applyingReviews} failedReviews={failedReviews}
-            omitted={omitted} setOmitted={setOmitted} onSequence={onStartAutomationSequence}
-            sequenceBusy={automationSequenceLoading || automationHistoryPendingReviewIds.size > 0} /> : <>
-          {containment}
+          {section === "merges" && onMergeRestored ? <OverlapMergeHistory onRestored={onMergeRestored} />
+            : section === "pending" && onReviewAi ? <>
+              <OverlapAiPanel view={aiView} setView={setAiView} onReview={onReviewAi} onRows={onAiRows}
+                onSettings={onAiSettings} analysisVersion={analysisVersion}
+                applyingReviews={applyingReviews} failedReviews={failedReviews}
+                onSequence={onStartAutomationSequence}
+                sequenceBusy={automationSequenceLoading || automationHistoryPendingReviewIds.size > 0} />
+              {containment}
+            </> : <>
+          {!onReviewAi && containment}
           <p className="activity-history-note" title="탐색·목록 제외만 해제하며 격리된 실제 파일은 복원하지 않습니다.">
             목록 복원 시 격리 파일은 복원되지 않습니다.
           </p>
@@ -493,9 +520,9 @@ export function ActivityDrawer({
               return (
                 <article key={`live:${activity.reviewId}`} className={`activity-item automatic-overlap${activity.state === "completed" ? " complete" : " warning"}`}>
                   <span className="activity-icon"><FluentIcon glyph={activity.state === "completed" ? "\uE73E" : "\uE7BA"} /></span>
-                  <div>
+                  <div data-activity-gallery={activity.galleryId} data-album-title={activity.title}>
                     <strong>{activity.title}</strong>
-                    <span>{activity.detail}</span>
+                    <span>{editionText(activity.detail, activity.existingId, activity.galleryId)}</span>
                     <small>영구 기록 반영 대기</small>
                   </div>
                   <div className="activity-actions">
@@ -511,9 +538,11 @@ export function ActivityDrawer({
             return (
               <article key={item.reviewId} className={`activity-item automatic-overlap activity-history-item${item.reviewState === "pending" || item.reviewState === "stale" ? " warning" : " complete"}`}>
                 <span className="activity-icon"><FluentIcon glyph={item.reviewState === "pending" || item.reviewState === "stale" ? "\uE7BA" : "\uE73E"} /></span>
-                <div>
+                <div data-activity-gallery={item.incomingGalleryId} data-album-title={item.title}>
                   <strong>{item.title}</strong>
-                  <span>{live?.detail ?? automaticHistoryDetail(item)}</span>
+                  <span>{editionText(live?.detail ?? automaticHistoryDetail(item), live?.existingId ??
+                    (item.removeExistingCount === 1 ? item.removedGalleryIds.find(id => id !== item.incomingGalleryId) : undefined),
+                    item.incomingGalleryId)}</span>
                   <small title={`${automationReviewStateLabel[item.reviewState]} · ${formatOccurredAt(item.occurredAt)}`}>{formatOccurredAt(item.occurredAt)}</small>
                 </div>
                 <div className="activity-actions automation-history-actions">

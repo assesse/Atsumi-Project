@@ -6,16 +6,16 @@ import { thumbnailMemoryCost } from "../thumbnail/memoryCost";
 import type { AiRow } from "./ai";
 import { cachedFocus } from "./aiProposal";
 import {
-  buildGroupAlignment, buildOverlapReviewGroup, visibleGroupRelations, withScenePairs,
+  buildGroupAlignment, buildOverlapReviewGroup, comparisonColumnKind, visibleGroupRelations, withScenePairs,
   type GroupAlignmentRow, type GroupEdition, type GroupSupplement, type OverlapReviewGroup,
 } from "./groupReview";
 import { evidenceKey, readPageEvidence, type PageEvidenceLoader, type PreparedEvidence } from "./useGroupPageEvidence";
 
-export type ComparisonTarget = { reviewId: string; incomingGalleryId: number; focus?: AiRow };
+export type ComparisonTarget = { reviewId: string; incomingGalleryId: number; focus?: AiRow; candidateId?: string };
 
-export function initialEditions(group: OverlapReviewGroup, focusKey?: string, ai?: boolean) {
-  if (focusKey && ai) return [focusKey];
-  return (group.editions.length === 1 ? group.editions : group.editions.filter(e => e.status === "uncertain").slice(0, 2))
+export function initialEditions(group: OverlapReviewGroup) {
+  // One visible row per current edition. Focus determines navigation only.
+  return group.editions.filter(e => e.keeperCompatible && (e.canDecide || group.editions.length === 1))
     .map(e => e.key);
 }
 
@@ -49,11 +49,20 @@ export function comparisonKeys(group: OverlapReviewGroup, editions: GroupEdition
   if (!active) return [...keys.values()];
   const relations = visibleGroupRelations(group, editions);
   const rows = withScenePairs(buildGroupAlignment(group.keeper, editions, relations, supplements), editions, focus);
-  const index = focus && editions.length === 1 ? focusedColumn(rows, active, focus) : -1;
+  // Sparse differences can be hundreds of pages apart. Prepare what opens
+  // first, then spend any remaining window slots on the hidden matches.
+  const visible = rows.filter(row => comparisonColumnKind(row, editions) !== "matched");
+  const index = focus && editions.length === 1 ? focusedColumn(visible, active, focus) : -1;
   const count = Math.min(18, comparisonColumns(width));
-  const start = Math.min(Math.max(0, rows.length - count), Math.max(0, index - 3));
-  for (let i = start; i < Math.min(rows.length, start + count); i++) {
-    const row = rows[i]!;
+  const start = Math.min(Math.max(0, visible.length - count), Math.max(0, index - 3));
+  const windowRows = visible.slice(start, start + count);
+  if (windowRows.length < count) {
+    for (const row of rows) {
+      if (comparisonColumnKind(row, editions) === "matched") windowRows.push(row);
+      if (windowRows.length === count) break;
+    }
+  }
+  for (const [i, row] of windowRows.entries()) {
     add(active, true, row.keeperPage, i);
     for (const edition of editions) add(edition, false, row.pages[edition.key]?.page, i);
   }
@@ -99,9 +108,9 @@ export class ComparisonPrefetch {
     const containment = buildDownloadOverlapContainmentGroup(review.incoming.galleryId, related);
     const group = buildOverlapReviewGroup(review, containment ?? undefined, related);
     if (!group) return;
-    const focus = requested ?? cachedFocus(review);
-    const focused = group.editions.find(e => e.canDecide && e.candidate.candidateId === focus?.candidateId);
-    const shown = new Set(initialEditions(group, focused?.key, focus?.ai));
+    const focus = requested ?? cachedFocus(review, this.target.candidateId);
+    const focused = group.editions.find(e => e.canDecide && e.candidate.candidateId === (focus?.candidateId ?? this.target.candidateId));
+    const shown = new Set(initialEditions(group));
     if (focused) shown.add(focused.key);
     const editions = group.editions.filter(e => e.canDecide && shown.has(e.key));
     const ids = [reviewId, ...editions.map(e => e.review.reviewId)];

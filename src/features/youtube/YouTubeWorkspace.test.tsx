@@ -33,6 +33,22 @@ beforeEach(() => { playerLifecycle.open.mockClear(); playerLifecycle.close.mockC
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const button = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('button')].find(item => item.getAttribute('aria-label') === label || item.textContent === label)!;
 async function render(patch: Partial<YouTubeWorkspaceProps> = {}) { await act(async () => root.render(<YouTubeWorkspace active runtime="browser-mock" privacyMode={false} view="explore" api={api} mediaApi={media} {...patch} />)); }
+it("opens official live videos with chat and resumes without duplicating another receiver", async () => {
+  const live = { ...video, isLive: true };
+  await render({ view: "live", officialLive: live });
+  expect(container.querySelector('[data-chat-for="'+live.id+'"]')).not.toBeNull();
+  expect(playerLifecycle.open).toHaveBeenCalledTimes(1);
+  await render({ view: "live", officialLive: { ...live } });
+  expect(playerLifecycle.resumes.get(live.id)).toBe(1);
+  await render({ view: "live", officialLive: { ...second, isLive:true } });
+  expect(container.querySelectorAll('[data-chat-for]')).toHaveLength(2);
+  expect(playerLifecycle.close).not.toHaveBeenCalled();
+});
+it("ignores VOD and refuses to start a live in privacy", async () => {
+  await render({ view: "live", officialLive: { ...video, isLive:false } });
+  await render({ view: "live", officialLive: { ...video, isLive:true }, privacyMode:true });
+  expect(playerLifecycle.open).not.toHaveBeenCalled();
+});
 async function search(value = 'NASA') { await act(async () => { const input = container.querySelector('input')!; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); }); await act(async () => container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))); }
 async function click(element: Element, modifiers: MouseEventInit = {}) { await act(async () => element.dispatchEvent(new MouseEvent('click', { bubbles: true, ...modifiers }))); }
 async function draftInput(value: string, index: number) { await act(async () => { const input = container.querySelectorAll<HTMLInputElement>('.youtube-channel-input-wrap input')[index]!; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); }); }

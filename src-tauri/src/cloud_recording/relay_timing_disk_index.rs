@@ -67,6 +67,7 @@ impl DiskIndex {
         sql(&db, cancel, |db| db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA page_size=4096; PRAGMA cache_size=-2048; PRAGMA temp_store=FILE; PRAGMA mmap_size=0; PRAGMA journal_mode=DELETE; PRAGMA synchronous=OFF;"))?;
         sql(&db, cancel, |db| db.pragma_update(None, "max_page_count", max_pages))?;
         sql(&db, cancel, |db| db.execute_batch("CREATE TABLE events(hash BLOB PRIMARY KEY CHECK(length(hash)=32),ticks BLOB CHECK(ticks IS NULL OR length(ticks)=8),service INTEGER NOT NULL CHECK(service BETWEEN 0 AND 65535),sequence BLOB NOT NULL CHECK(length(sequence)=8),ambiguous INTEGER NOT NULL CHECK(ambiguous IN(0,1))) WITHOUT ROWID;
+            CREATE TABLE gift_reads(hash BLOB PRIMARY KEY,ticks BLOB NOT NULL,service INTEGER NOT NULL,receipt BLOB NOT NULL,delay_ns INTEGER NOT NULL,ambiguous INTEGER NOT NULL) WITHOUT ROWID;
             CREATE TABLE acks(transport_min BLOB PRIMARY KEY CHECK(length(transport_min)=8),ordinal BLOB NOT NULL CHECK(length(ordinal)=8),source_min BLOB NOT NULL CHECK(length(source_min)=8),source_end BLOB NOT NULL CHECK(length(source_end)=8),transport_end BLOB NOT NULL CHECK(length(transport_end)=8),sha BLOB NOT NULL CHECK(length(sha)=32)) WITHOUT ROWID;"))?;
         Ok(Self { connection: Mutex::new(db), _directory: directory })
     }
@@ -116,6 +117,13 @@ impl DiskIndex {
                         ("soop_event_clock", SoopData::Event(event)) => {
                             Self::insert_event(&db, &event, cancel)?; inserted += 1; None
                         }
+                        ("native_gift_observation", SoopData::Gift(gift)) => {
+                            let (hash,ticks,service,receipt,delay)=gift.index_parts()?;
+                            sql(&db,cancel,|db|db.execute("INSERT INTO gift_reads VALUES(?1,?2,?3,?4,?5,0) ON CONFLICT(hash) DO UPDATE SET ambiguous=1",
+                                params![&hash[..],&ticks.to_be_bytes()[..],service,&receipt.to_be_bytes()[..],delay]))?;
+                            inserted += 1;
+                            None
+                        }
                         ("segment_ack", SoopData::Segment(s)) => Some((s.ordinal, s.sha256, s.timing)),
                         _ => None,
                     }
@@ -164,7 +172,15 @@ impl DiskIndex {
             let Ok(hash) = soop_events::hash(id) else { return Ok(EventPosition::Unknown("invalid_event_identity")); };
             let row = sql(&db, cancel, |db| db.query_row("SELECT ticks,service,sequence,ambiguous FROM events WHERE hash=?1", [&hash[..]],
                 |r| Ok((r.get::<_, Option<Vec<u8>>>(0)?, r.get::<_, u16>(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, bool>(3)?))).optional())?;
-            let Some((ticks, service, sequence, ambiguous)) = row else { return Ok(EventPosition::Unknown("missing_event_source_clock")); };
+            let Some((ticks, service, sequence, ambiguous)) = row else {
+                let gift = sql(&db,cancel,|db|db.query_row("SELECT ticks,service,receipt,delay_ns,ambiguous FROM gift_reads WHERE hash=?1",[&hash[..]],
+                    |r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,u16>(1)?,r.get::<_,Vec<u8>>(2)?,r.get::<_,u64>(3)?,r.get::<_,bool>(4)?))).optional())?;
+                return match gift {
+                    Some((_,_,_,_,true))=>Ok(EventPosition::Unknown("ambiguous_event_source_clock")),
+                    Some((ticks,service,receipt,read_delay_ns,false))=>Ok(EventPosition::GiftRead{ticks90k:number(ticks)?,service,receipt_sequence:number(receipt)?,read_delay_ns}),
+                    None=>Ok(EventPosition::Unknown("missing_event_source_clock")),
+                };
+            };
             if ambiguous { return Ok(EventPosition::Unknown("ambiguous_event_source_clock")); }
             Ok(match ticks {
                 Some(ticks) => EventPosition::Source { ticks90k: number(ticks)?, service, observation_sequence: number(sequence)? },

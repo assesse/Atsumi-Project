@@ -6,12 +6,12 @@ import { auditLayouts, layoutBrowser, type LayoutScene } from "../test/offlineLa
 import appCss from "../styles.css?raw";
 import inkCss from "../atsumi-ink.css?raw";
 import scrollbarCss from "../scrollbars.css?raw";
-
+import exploreCss from "../features/platforms/OfficialExplore.css?raw";
 
 const noop = () => {};
 type Box = { x: number; y: number; width: number; height: number; scrollWidth: number; clientWidth: number };
 
-async function menuScene(collapsed: boolean, railWidth?: number): Promise<LayoutScene> {
+async function menuScene(collapsed: boolean, railWidth?: number, official = false): Promise<LayoutScene> {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -32,11 +32,13 @@ async function menuScene(collapsed: boolean, railWidth?: number): Promise<Layout
       row.querySelector(".platform-icon")!.setAttribute("data-layout-probe", `icon-${i}`);
       row.querySelector("strong")!.setAttribute("data-layout-probe", `label-${i}`);
     });
+    if (official) container.querySelector(".app-shell")!.classList.add("has-explore-rail");
     if (railWidth) {
-        container.querySelector<HTMLElement>(".app-shell")!.style.gridTemplateColumns = `${railWidth}px minmax(0, 1fr)`;
+      if (official) container.querySelector<HTMLElement>(".sidebar")!.style.width = railWidth + "px";
+      container.querySelector<HTMLElement>(".app-shell")!.style.gridTemplateColumns = `${railWidth}px minmax(0, 1fr)`;
     }
     const name = collapsed ? "collapsed" : "expanded";
-    return { name: `platform-icons-${name}-${railWidth ?? "rest"}`, html: container.innerHTML };
+    return { name: `platform-icons-${official ? "official-" : ""}${name}-${railWidth ?? "rest"}`, html: container.innerHTML };
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -86,9 +88,9 @@ describe.skipIf(!layoutBrowser)("eight-platform banner", () => {
     // menu may still have only a fraction of that width available.
     const scenes = [
       await menuScene(false), await menuScene(true), await menuScene(false, 90), await menuScene(true, 185),
-
+      await menuScene(false, undefined, true), await menuScene(true, undefined, true),
     ];
-    const results = await auditLayouts(scenes, appCss + inkCss + scrollbarCss, width, height, `platform-icons-${width}`);
+    const results = await auditLayouts(scenes, appCss + inkCss + scrollbarCss + exploreCss, width, height, `platform-icons-${width}`);
     expect(results.flatMap(result => result.issues.map(issue => `${result.name}: ${issue}`))).toEqual([]);
     const layouts = results.map(result => (result.geometry as { probes: Record<string, Box> }).probes);
     const expanded = layouts[0]!;

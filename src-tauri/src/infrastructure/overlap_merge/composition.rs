@@ -297,7 +297,7 @@ pub(crate) fn automatic_source(
             c.existing_coverage,
         )
     };
-    if small.page_count >= big.page_count
+    if c.color_incoming.is_some() || small.page_count >= big.page_count
         || !uncensored(&small.title)
         || uncensored(&big.title)
         || small.page_count < 1
@@ -335,7 +335,8 @@ pub(super) fn validate_automatic(
     incoming: &ArtifactBundle,
     existing: &ArtifactBundle,
 ) -> Result<(), ApplicationError> {
-    if automatic_source(&review.incoming, c) != Some(r.source_side)
+    if review.candidates.iter().any(|e| e.decision.is_none() && (e.color_pending || e.color_incoming.is_some()))
+        || automatic_source(&review.incoming, c) != Some(r.source_side)
         || !r.exclude_source
         || r.selected_pages.is_some()
         || incoming.gallery.metadata.language.is_none()

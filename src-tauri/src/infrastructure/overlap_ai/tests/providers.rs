@@ -293,12 +293,7 @@ fn selection_is_bound_to_preview_and_cached_across_providers_without_rebilling()
     };
     assert!(choose("no-such-model").is_err());
     assert!(choose(LEGACY_MODEL).is_err());
-    assert!(service
-        .readability_preview(Options {
-            model: LEGACY_MODEL.into(),
-            ..options()
-        })
-        .is_err());
+    assert!(serde_json::from_value::<Request>(json!({"kind":"readability"})).is_err());
     let first = choose(DEFAULT_MODEL).unwrap();
     let google = choose("gemini-3.5-flash-lite").unwrap();
     let ids = vec!["candidate-1".into()];

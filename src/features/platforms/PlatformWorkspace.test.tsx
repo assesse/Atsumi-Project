@@ -24,6 +24,25 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); })
 const render = async (active = true, source: PlatformSource = "soop") => act(async () => root.render(<PlatformWorkspace source={source} active={active} runtime="browser-mock" onSourceChange={vi.fn()} />));
 const clickText = async (text: string) => act(async () => [...host.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === text)!.click());
 
+
+it.each(["youtube", "soop"] as const)("uses the %s official home for sidebar Explore without remounting local media", async source => {
+  await act(async () => root.render(<PlatformWorkspace source={source} active runtime="tauri" onSourceChange={vi.fn()} />));
+  const player = host.querySelector("video");
+  await clickText("explore");
+  expect(host.querySelector(".official-explore-host")).not.toBeNull();
+  expect(host.textContent).not.toMatch(/아츠미 탐색|공식 홈|아츠미에서 열기/);
+  expect(host.querySelector('[aria-label="새 탭"]')).not.toBeNull();
+  expect(host.querySelector(".official-explore-host")).not.toBeNull();
+  await clickText("live");
+  expect(host.querySelector(".official-explore")).toBeNull();
+  await clickText("open creator");
+  expect(host.querySelector(".official-explore-host")).not.toBeNull();
+  await clickText("explore");
+  expect(host.querySelector(".official-explore-host")).not.toBeNull();
+  expect(host.querySelector("video")).toBe(player);
+  expect(fixture.unmount).not.toHaveBeenCalled();
+});
+
 it("owns all X sidebar views without remounting the provider and supplies the footer portal",async()=>{
   await render(true,"x");const provider=host.querySelector('[data-testid="provider"]');
   expect(provider).toHaveAttribute("data-view","explore");

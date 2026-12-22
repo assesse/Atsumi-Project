@@ -56,9 +56,9 @@ struct Proof {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DerivativeProof {
-    file: String,
-    bytes: u64,
-    sha256: String,
+    pub(super) file: String,
+    pub(super) bytes: u64,
+    pub(super) sha256: String,
 }
 
 #[derive(Serialize, Deserialize)]

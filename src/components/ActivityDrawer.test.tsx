@@ -32,6 +32,29 @@ const failedGallery: Gallery = {
 };
 
 describe("ActivityDrawer download controls", () => {
+  it("uses page one for the hovered completed album, ignores representative pages and respects privacy", async () => {
+    const host = document.createElement("div"), root = createRoot(host);
+    document.body.append(host);
+    const cache = new ThumbnailClient({ resolve: () => new Promise(() => {}) });
+    const snapshot = vi.spyOn(cache, "getSnapshot");
+    const gallery = { ...failedGallery, download: { entryId: "local", revision: 1, state: "completed" as const },
+      representativePreview: { entryId: "local", sourcePage: 7 } } as Gallery;
+    const render = (coverCache?: ThumbnailClient) => act(async () => root.render(<ActivityDrawer open coverCache={coverCache}
+      galleries={[gallery]} sessionDownloads={[{ galleryId: gallery.id, occurredAt: 1 }]} {...actions} />));
+    const hover = () => act(async () => { host.querySelector(".activity-item strong")!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
+    try {
+      await render(cache);
+      expect(document.querySelector(".queue-album-preview")).toBeNull();
+      await hover();
+      expect(document.querySelector(".queue-album-preview")).toHaveTextContent("#42");
+      expect(snapshot).toHaveBeenCalledWith(expect.objectContaining({ kind: "artifact-page", entryId: "local", page: 1 }));
+      await act(async () => { host.querySelector(".activity-list")!.dispatchEvent(new Event("scroll")); });
+      expect(document.querySelector(".queue-album-preview")).toBeNull();
+      await render();
+      await hover();
+      expect(document.querySelector(".queue-album-preview")).toBeNull();
+    } finally { await act(async () => root.unmount()); cache.dispose(); host.remove(); }
+  });
   it("only uses cached blobs, with an icon fallback when private or evicted", async () => {
     const host = document.createElement("div"), root = createRoot(host);
     const resolve = vi.fn(), cache = new ThumbnailClient({ resolve });
@@ -89,7 +112,7 @@ describe("ActivityDrawer download controls", () => {
       expect(summary.previousElementSibling?.tagName).toBe("HEADER");
       expect(nav.nextElementSibling).toHaveClass("activity-panel-content");
       const buttons = [...nav.querySelectorAll<HTMLButtonElement>("button")];
-      expect(buttons.map(b => b.textContent)).toEqual(["대기 큐", "이번 실행", "자동분류 검토"]);
+      expect(buttons.map(b => b.textContent)).toEqual(["대기 큐", "다운로드 완료", "판본 분석"]);
       const details = container.querySelector(".activity-item-details")!;
       expect(details).not.toHaveAttribute("open");
       expect(details).toHaveTextContent("SOURCE_TIMEOUT");
@@ -114,6 +137,25 @@ describe("ActivityDrawer download controls", () => {
     download: { entryId: `entry-${id}`, state },
   });
   const actions = { onClose: vi.fn(), onReview: vi.fn(), onRetry: vi.fn(), onCancel: vi.fn() };
+
+  it("continues from the selected activity in display order and omits busy or excluded reviews", async () => {
+    const host = document.createElement("div"), root = createRoot(host), onReview = vi.fn();
+    const galleries: Gallery[] = [1,2,3,4,5].map(id => ({
+      ...activityGallery("review_required", id),
+      download: { entryId: "entry-" + id, state: "review_required", reviewKind: "gallery_duplicate", reviewId: "r" + id },
+    }));
+    const sessionDownloads = galleries.map(item => ({galleryId: item.id, occurredAt: Number(item.id)}));
+    try {
+      await act(async () => root.render(<ActivityDrawer open {...actions} onReview={onReview}
+        galleries={galleries} sessionDownloads={sessionDownloads}
+        applyingReviews={new Set(["r4"])} duplicateExcludedGalleryIds={new Set([galleryId(2)])} />));
+      const first = host.querySelector<HTMLButtonElement>(".activity-download-actions button")!;
+      await act(async () => first.click());
+      expect(onReview).toHaveBeenCalledExactlyOnceWith(5, [
+        { reviewId: "r3", incomingGalleryId: 3 }, { reviewId: "r1", incomingGalleryId: 1 },
+      ]);
+    } finally { await act(async () => root.unmount()); }
+  });
 
   it("keeps cancel above the status in the same fixed action column across processing stages", async () => {
     const host = document.createElement("div"), root = createRoot(host);
@@ -163,7 +205,7 @@ describe("ActivityDrawer download controls", () => {
       await act(async () => root.render(
         <ActivityDrawer open galleries={galleries} sessionDownloads={sessionDownloads} {...actions} />,
       ));
-      expect(container.querySelector('[role="tab"][aria-controls="activity-session-panel"]')).toHaveTextContent("이번 실행");
+      expect(container.querySelector('[role="tab"][aria-controls="activity-session-panel"]')).toHaveTextContent("다운로드 완료");
       expect(container.querySelector(".activity-session-summary")).toHaveTextContent("최근 13건검토 필요 2건");
       expect(sessionGroups(container)).toEqual(["검토", "해시 · 검증", "다운로드", "실패 · 중단", "완료"]);
       expect(sessionTitles(container)).toEqual([
@@ -386,6 +428,35 @@ describe("ActivityDrawer download controls", () => {
     container.remove();
   });
 
+  it("previews each reference separately in a live merge entry and its persistent history", async () => {
+    const host = document.createElement("div"), root = createRoot(host);
+    document.body.append(host);
+    const client = new ThumbnailClient({ resolve: () => new Promise(() => {}) });
+    const snapshot = vi.spyOn(client, "getSnapshot");
+    const a = galleryId(101), b = galleryId(202);
+    const hover = async (id: Gallery["id"]) => {
+      const ref = [...host.querySelectorAll<HTMLElement>(".automatic-overlap [data-activity-gallery]")]
+        .find(node => node.textContent === "#" + id)!;
+      await act(async () => { ref.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
+      expect(snapshot).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "source-page", galleryId: id, page: 1 }));
+      expect(document.querySelector(".queue-album-preview")).toHaveTextContent("#" + id);
+    };
+    try {
+      await act(async () => root.render(<ActivityDrawer open coverCache={client} galleries={[]} sessionDownloads={[]} {...actions}
+        automaticOverlapActivities={[{ id: "m", reviewId: "r", galleryId: a, title: "병합",
+          detail: "자동 병합 · #101 보존 · #202 제외", state: "completed", occurredAt: 2 }]}
+        automationHistory={[{ reviewId: "r", incomingGalleryId: b, title: "기록",
+          occurredAt: "2026-12-18T00:00:00Z", reviewState: "resolved", removeIncomingCount: 1,
+          removeExistingCount: 0, removedGalleryIds: [b] }]} />));
+      await hover(a);
+      await hover(b);
+      await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(btn => btn.textContent?.includes("판본 분석"))!.click());
+      expect(document.querySelector(".queue-album-preview")).toBeNull();
+      await hover(b);
+      await hover(a);
+    } finally { await act(async () => root.unmount()); client.dispose(); host.remove(); }
+  });
+
   it("shows only this-run downloads and opens an automatic decision by its persisted review id", async () => {
     const container = document.createElement("div");
     document.body.append(container);
@@ -474,7 +545,7 @@ describe("ActivityDrawer download controls", () => {
     ));
 
     const historyTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-      .find((button) => button.textContent?.includes("자동분류 검토"));
+      .find((button) => button.textContent?.includes("판본 분석"));
     expect(historyTab?.querySelector('.activity-tab-count')).toBeNull();
     await act(async () => historyTab?.click());
 
@@ -521,7 +592,7 @@ describe("ActivityDrawer download controls", () => {
     try {
       await render();
       await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-        .find(button => button.textContent?.includes("자동분류 검토"))!.click());
+        .find(button => button.textContent?.includes("판본 분석"))!.click());
       const approval = [...container.querySelectorAll<HTMLButtonElement>("button")]
         .find(button => button.textContent === "승인");
       expect(approval).toBeEnabled();
@@ -552,7 +623,7 @@ describe("ActivityDrawer download controls", () => {
     await render(250);
     expect(container.querySelector(".activity-history-toolbar")).toBeNull();
     await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-      .find((button) => button.textContent?.includes("자동분류 검토"))!.click());
+      .find((button) => button.textContent?.includes("판본 분석"))!.click());
     const button = container.querySelector<HTMLButtonElement>(".activity-history-toolbar button")!;
     expect(button).toBeEnabled();
     expect(button).toHaveTextContent("검토 필요 목록");

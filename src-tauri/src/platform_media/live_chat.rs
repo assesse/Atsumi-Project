@@ -443,7 +443,7 @@ impl SharedChat {
         self.stop.store(true, Ordering::Release);
         if let Ok(mut state) = self.state.lock() {
             self.flush_display_locked(&mut state);
-            if let Some(relay) = &state.relay { relay.finish(true); }
+            if let Some(relay) = &state.relay { if !relay.source_closed() { relay.finish(true); } }
         }
         self.assets.stop();
     }
@@ -467,6 +467,11 @@ impl SharedChat {
         state.relay = Some(sink);
         self.relay_pending.store(true,Ordering::Release);
         Ok(())
+    }
+    pub(super) fn close_relay_events(&self, id: &str) {
+        let mut state = self.state.lock().unwrap_or_else(|p|p.into_inner());
+        self.flush_display_locked(&mut state);
+        if let Some(sink) = state.relay.as_ref().filter(|r|r.id()==id) { sink.close_source(); }
     }
     pub(super) fn finish_relay_sink(&self, id: &str, interrupted: bool) {
         let mut state = self.state.lock().unwrap_or_else(|p|p.into_inner());
@@ -761,7 +766,7 @@ impl SharedChat {
             gap,
         })
     }
-    fn ingest(&self, provider: &str, line: &[u8]) -> Result<(), String> {
+    pub(super) fn ingest(&self, provider: &str, line: &[u8]) -> Result<(), String> {
         self.ingest_with_gift(provider,line,None)
     }
     fn ingest_with_gift(&self, provider: &str, line: &[u8], request: Option<crate::soop::chat::gifts::assets::Request>) -> Result<(), String> {
@@ -913,7 +918,10 @@ impl SharedChat {
         }
         self.observe_event_assets(&event,state.archive.as_ref().and_then(|a|a.assets.as_ref()));
         if let (Some(relay),Some(receipt)) = (&state.relay,relay_receipt) {
-            if relay.event(&bytes,receipt) { self.observe_event_assets(&event,Some(relay.assets())); }
+            if relay.event(&bytes,receipt) {
+                relay.request_gift_clock(&event, receipt);
+                self.observe_event_assets(&event,Some(relay.assets()));
+            }
         }
         if state.verify_from_first_event { remember(state, bytes.clone(), false, RecentLoss::event(&event)); }
         if let Some(archive) = state.archive.as_mut() {

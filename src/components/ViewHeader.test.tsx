@@ -59,7 +59,7 @@ describe("ViewHeader language filter", () => {
       expect(container.querySelector(".activity-count")).toBeNull();
       expect(container.querySelector('[aria-label="활동 기록"]')).not.toHaveAttribute("title");
       const randomOpen = container.querySelector<HTMLButtonElement>('button[aria-label="랜덤 열기"]');
-      expect(randomOpen).toHaveAttribute("title", "Hitomi 전체 범위에서 랜덤 갤러리 열기");
+      expect(randomOpen).toHaveAttribute("title", "선택한 언어에서 랜덤 갤러리 열기");
       expect(randomOpen?.querySelector(".random-open-label")).toBeNull();
       expect(randomOpen).toHaveAccessibleName("랜덤 열기");
       await act(async () => randomOpen?.click());

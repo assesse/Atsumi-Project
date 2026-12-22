@@ -22,7 +22,7 @@ impl Projection {
         let end=(duration*90_000.).floor();
         if !end.is_finite()||end<0.||end>u64::MAX as f64||m.offset.lower>m.offset.upper{return Err(unavailable());}
         Ok(Some(Self{lower:m.offset.lower,upper:m.offset.upper,end:end as u64,
-            binding:format!("{:?}/{:?}/{}",m.binding,m.offset,m.two_window_estimate)}))
+            binding:format!("{:?}/{:?}/{}/{}",m.binding,m.offset,m.two_window_estimate,m.reconfirmed)}))
     }
     fn low(&self)->[u8;16]{key(i128::from(self.upper))}
     fn high(&self)->[u8;16]{key(i128::from(self.end)+i128::from(self.lower))}
@@ -52,6 +52,8 @@ impl DiskIndex {
     fn check(&self)->Result<(),CloudError>{if self.cancel.load(Ordering::Acquire){Err(CloudError::cancelled())}else{Ok(())}}
     fn sql_error(&self)->CloudError{if self.cancel.load(Ordering::Acquire){CloudError::cancelled()}else{storage()}}
     pub(super) fn count(&self)->usize{self.count}
+    #[cfg(test)]
+    pub(super) fn projected_end_ticks(&self)->Option<u64>{self.projection.as_ref().map(|p|p.end)}
     pub(super) fn counts(&mut self,m:Option<&MeasuredAlignment>,duration:f64)->Result<(usize,usize),CloudError>{
         self.check()?;let projection=Projection::from(m,duration)?;
         if projection!=self.projection{
@@ -154,9 +156,16 @@ impl DiskIndex {
         let next=if mode!="current"&&last.is_some_and(|last|last<i64::MAX)&&exists(last.unwrap_or(-1),false)?{Some(self.token(mode,last.map_or(c.at,|n|n+1),false))}else{None};
         let previous=if mode!="current"&&first.is_some_and(|first|first>0)&&exists(first.unwrap_or(0),true)?{Some(self.token(mode,first.unwrap()-1,true))}else{None};
         let next_at=if let (Some(p),Some(now))=(projected,now){
-            let after=key(i128::from(now)+i128::from(p.upper));
-            let lo:Option<Vec<u8>>=self.db.query_row("SELECT lo FROM rows WHERE lo>?1 AND lo>=?2 AND hi<=?3 ORDER BY lo,ord LIMIT 1",params![after.as_slice(),low.as_slice(),high.as_slice()],|r|r.get(0)).optional().map_err(|_|self.sql_error())?;
-            lo.map(|b|{let raw=u128::from_be_bytes(b.try_into().map_err(|_|unavailable())?)^(1u128<<127);u64::try_from((raw as i128)-i128::from(p.upper)).map_err(|_|unavailable())}).transpose()?
+            // A current row becomes visible at its upper bound. A search by its
+            // lower bound would skip the pending row while the clock is between them.
+            let (sql,offset)=if mode=="current" {
+                ("SELECT hi FROM rows WHERE hi>?1 AND lo>=?2 AND hi<=?3 ORDER BY hi LIMIT 1",p.lower)
+            }else{
+                ("SELECT lo FROM rows WHERE lo>?1 AND lo>=?2 AND hi<=?3 ORDER BY lo,ord LIMIT 1",p.upper)
+            };
+            let after=key(i128::from(now)+i128::from(offset));
+            let ticks:Option<Vec<u8>>=self.db.query_row(sql,params![after.as_slice(),low.as_slice(),high.as_slice()],|r|r.get(0)).optional().map_err(|_|self.sql_error())?;
+            ticks.map(|b|{let raw=u128::from_be_bytes(b.try_into().map_err(|_|unavailable())?)^(1u128<<127);u64::try_from((raw as i128)-i128::from(offset)).map_err(|_|unavailable())}).transpose()?
         }else{None};
         let meta_id=selected.last().and_then(|r|r.meta).or(self.last_meta);
         let meta=meta_id.map(|id|{let text:String=self.db.query_row("SELECT body FROM metas WHERE id=?1",[id],|r|r.get(0)).map_err(|_|self.sql_error())?;serde_json::from_str(&text).map_err(|_|unavailable())}).transpose()?;

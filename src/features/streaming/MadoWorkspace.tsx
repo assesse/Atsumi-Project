@@ -1,3 +1,4 @@
+import { RoseSwitch } from "../../components/RoseSwitch";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createMultiviewApi, emptyMultiview, multiviewEntries, type MultiviewApi, type MultiviewPane, type MultiviewSnapshot } from "../../api/multiview";
 import { createOfficialBrowserApi, emptyOfficialBrowserSnapshot, hiddenOfficialBrowserViewport, type OfficialBrowserApi, type OfficialBrowserViewport } from "../../api/officialBrowser";
@@ -183,13 +184,15 @@ export function NativeStreamingPane({ pane, epoch, api, privacy, suspended = fal
   </div>;
 }
 
-export function MadoWorkspace({ runtime, privacy, onLeave, unifiedLive = false, tutorialActive = false, onWatchingChange, connectionRequest = 0, onConnectionRequestHandled, onConnectionOpenChange, api: suppliedApi, officialApi: suppliedOfficialApi, supportedLinkRequest, onSupportedLinkHandled }: { runtime: MultiviewApi["runtime"]; privacy: boolean; onLeave(): void; unifiedLive?: boolean; tutorialActive?: boolean; onWatchingChange?(watching: boolean): void; connectionRequest?: number; onConnectionRequestHandled?(): void; onConnectionOpenChange?(open: boolean): void; api?: MultiviewApi; officialApi?: OfficialBrowserApi; supportedLinkRequest?: SupportedLinkRequest | null; onSupportedLinkHandled?(): void }) {
+export function MadoWorkspace({ runtime, privacy, onLeave, unifiedLive = false, tutorialActive = false, onWatchingChange, connectionRequest = 0, onConnectionRequestHandled, onConnectionOpenChange, api: suppliedApi, officialApi: suppliedOfficialApi, supportedLinkRequest, onSupportedLinkHandled, officialLive, onOfficialLiveHandled }: { runtime: MultiviewApi["runtime"]; privacy: boolean; onLeave(): void; unifiedLive?: boolean; tutorialActive?: boolean; onWatchingChange?(watching: boolean): void; connectionRequest?: number; onConnectionRequestHandled?(): void; onConnectionOpenChange?(open: boolean): void; api?: MultiviewApi; officialApi?: OfficialBrowserApi; supportedLinkRequest?: SupportedLinkRequest | null; onSupportedLinkHandled?(): void; officialLive?: SupportedLinkRequest | null; onOfficialLiveHandled?(): void }) {
   const api = useMemo(() => suppliedApi ?? createMultiviewApi(runtime), [runtime, suppliedApi]);
   const officialApi = useMemo(() => suppliedOfficialApi ?? createOfficialBrowserApi(runtime), [runtime, suppliedOfficialApi]);
   const [account, setAccount] = useState(() => emptyOfficialBrowserSnapshot(runtime));
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>("mado");
   const [inputs, setInputs] = useState(unifiedLive ? [""] : ["", "", "", ""]);
   const handledSupportedLink = useRef<string | null>(null);
+  const handledLive = useRef<string | null>(null);
+  const [restored, setRestored] = useState(false);
   const [mode, setMode] = useState<"paired" | "chats">("paired");
   const [appliedMode, setAppliedMode] = useState<"paired" | "chats">("paired");
   const [lead, setLead] = useState(0);
@@ -307,6 +310,13 @@ export function MadoWorkspace({ runtime, privacy, onLeave, unifiedLive = false, 
   // The guide may explain connection controls without revealing or starting video/chat.
   const showingConnection = (!privacy || (tutorialActive && settings)) && !control && (settings || inlineDraft || !unifiedLive && !snapshot.active && !connectionDismissed);
   const editDraft = () => { edited.current = true; if (!settings) setInlineDraft(true); };
+  const changeViewingMode = (next: typeof mode) => {
+    editDraft();
+    setMode(next);
+    if (next === "chats" && !inputs[lead]?.trim()) {
+      setLead(Math.max(0, inputs.findIndex(input => !!input.trim())));
+    }
+  };
   const openSettings = () => {
     if (!unifiedLive) setConnectionMode("mado");
     if (settings) return;
@@ -420,7 +430,7 @@ export function MadoWorkspace({ runtime, privacy, onLeave, unifiedLive = false, 
               setLead(Math.max(0, channels.indexOf(videos[0]?.channelId ?? "")));
             }
           }
-          first = false;
+          first = false; setRestored(true);
         }
       } catch { if (!cancelled && generation === lifetime.current && revision === requestRevision.current) setPollError("마도 상태를 확인하지 못했습니다. 다시 확인하고 있습니다."); }
       finally { if (!cancelled) timer = setTimeout(() => void poll(), 2000); }
@@ -454,7 +464,8 @@ export function MadoWorkspace({ runtime, privacy, onLeave, unifiedLive = false, 
     try { await action(isCurrent); } catch { if (isCurrent()) setError("요청을 처리하지 못했습니다. 다시 시도해 주세요."); }
     finally { if (isCurrent()) { inFlight.current = false; setPending(false); } }
   };
-  const apply = () => void run(async () => {
+  const apply = () => configure();
+  const configure = (fromExplore?: string[]) => void run(async () => {
     if (layoutLocked) { setError("기존 시청 방식의 녹화를 먼저 중지해 주세요."); return; }
     if (connectionMode === "general" && !unifiedLive) {
       const entries = multiviewEntries([inputs[0] ?? ""], "paired", 0);
@@ -472,7 +483,9 @@ export function MadoWorkspace({ runtime, privacy, onLeave, unifiedLive = false, 
       onLeave();
       return;
     }
-    const entries = multiviewEntries(connectionMode === "general" ? [inputs[0] ?? ""] : inputs, connectionMode === "general" ? "paired" : mode, connectionMode === "general" ? 0 : lead);
+    const chosenMode = fromExplore || connectionMode === "general" ? "paired" : mode;
+    const entries = multiviewEntries(fromExplore ?? (connectionMode === "general" ? [inputs[0] ?? ""] : inputs),
+      chosenMode, connectionMode === "general" ? 0 : lead);
     if (typeof entries === "string") { setError(entries); return; }
     const generation = lifetime.current;
     let result = await api.configure(entries);
@@ -484,10 +497,38 @@ export function MadoWorkspace({ runtime, privacy, onLeave, unifiedLive = false, 
       if (generation !== lifetime.current) return;
       result = await api.configure(entries);
     }
-    if (generation !== lifetime.current) { if (result.ok) void api.close(result.data.epoch).catch(() => {}); return; }
-    if (!result.ok) { setError(result.error.message); return; }
-    setSnapshot(result.data); snapshotRef.current = result.data; setAppliedMode(connectionMode === "general" ? "paired" : mode); closeSettings();
+    if (generation !== lifetime.current) {
+      if (result.ok && !fromExplore) void api.close(result.data.epoch).catch(() => {});
+      return;
+    }
+    if (!result.ok) { setError(result.error.message); if (fromExplore) openSettings(); return; }
+    setSnapshot(result.data); snapshotRef.current = result.data; setAppliedMode(chosenMode); closeSettings();
   });
+  // Restore the existing receiver list before adding a selected broadcast.
+  // Ordinary channel links still open an editable draft. Never start a recording.
+  useEffect(() => {
+    if (!restored || pending || privacy || tutorialActive || !unifiedLive || officialLive?.source !== "chzzk" ||
+        officialLive.kind !== "channel" || handledLive.current === officialLive.id) return;
+    const id = officialLive.targetId;
+    if (!/^[a-f0-9]{32}$/.test(id)) return;
+    handledLive.current = officialLive.id;
+    onOfficialLiveHandled?.();
+    const channels = [...new Set(snapshot.panes.map(pane => pane.channelId))];
+    if (snapshot.panes.some(p => p.channelId === id && p.kind === "video")) {
+      setSelectedChat(id);
+      closeSettings();
+      return;
+    }
+    if (layoutLocked || (channels.length >= 4 && !channels.includes(id))) {
+      setError(layoutLocked ? "기존 시청 방식의 녹화를 먼저 중지해 주세요." : "방송은 최대 4개까지 시청할 수 있습니다. 방송 하나를 닫아 주세요.");
+      openSettings();
+      return;
+    }
+    if (!channels.includes(id)) channels.push(id);
+    edited.current = true;
+    setConnectionMode("mado"); setInputs(channels); setMode("paired"); setSelectedChat(id);
+    configure(channels);
+  }, [restored, pending, privacy, tutorialActive, unifiedLive, officialLive, snapshot, layoutLocked]);
   const leave = () => void run(async (isCurrent) => {
     if (layoutLocked) { setError("기존 시청 방식의 녹화를 먼저 중지해 주세요."); return; }
     if (snapshot.active) { const result = await api.close(snapshot.epoch); if (!isCurrent()) return; if (!result.ok) { setError(result.error.message); return; } snapshotRef.current = result.data; setSnapshot(result.data); }
@@ -662,7 +703,11 @@ export function MadoWorkspace({ runtime, privacy, onLeave, unifiedLive = false, 
       onGrid={() => void run(async () => { const result = await officialApi.connectExtension(); if (result.ok) setAccount(result.data); else setError(result.error.message); })}
       gridDisabled={pending || activeRecording || runtime !== "tauri" || (!account.windowOpen && !snapshot.active)} gridStatus={account.extensionStatus === "not_connected" ? "미연결" : account.extensionStatus ?? "상태 확인 전"}
       onInstaller={(browser) => void run(async () => { const result = await officialApi.openInstaller(browser); if (!result.ok) setError(result.error.message); })} installerDisabled={pending || activeRecording || runtime !== "tauri"}
-      options={names => <><div className="mado-layout-options" role="group" aria-label="영상 표시" data-mode={mode}><button type="button" aria-pressed={mode === "paired"} disabled={pending} onClick={() => { editDraft(); setMode("paired"); }}>모두 보기</button><button type="button" aria-pressed={mode === "chats"} disabled={pending} onClick={() => { editDraft(); setMode("chats"); if (!inputs[lead]?.trim()) setLead(Math.max(0, inputs.findIndex(input => !!input.trim()))); }}>선택 보기</button></div>{mode === "chats" ? <label className="mado-broadcast-select">
+      options={names => <>
+        <RoseSwitch<typeof mode> className="mado-layout-options" label="영상 표시" value={mode}
+          onChange={changeViewingMode} onReselect={changeViewingMode}
+          options={[{ value: "paired", label: "모두 보기", disabled: pending }, { value: "chats", label: "선택 보기", disabled: pending }]} />
+        {mode === "chats" ? <label className="mado-broadcast-select">
         <span>영상 방송</span>
         <span className="mado-broadcast-select-control">
           <select value={lead} disabled={pending} onChange={(event) => { editDraft(); setLead(Number(event.target.value)); }}>{names.map((name, index) => <option key={index} value={index} disabled={!inputs[index]?.trim()}>{name}</option>)}</select>

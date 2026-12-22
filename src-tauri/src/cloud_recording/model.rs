@@ -214,6 +214,8 @@ pub struct CloudLiveOperation {
     pub stop_requested: bool,
     pub interrupted: bool,
     pub segment_acks: u64,
+    #[serde(default)]
+    pub closing_segment_acks: u64,
     pub playlist_acks: u64,
     pub end_list_acked: bool,
     pub manager_joined: bool,

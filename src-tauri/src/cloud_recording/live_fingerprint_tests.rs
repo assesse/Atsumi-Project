@@ -9,8 +9,11 @@ fn window(ordinal:u64,base:u64,dynamic:bool)->ReferenceWindow {
 }
 #[test] fn long_run_retains_beginning_middle_tail_with_fixed_memory() {
     let mut out=Vec::new();for ordinal in 0..1000 {retain(&mut out,window(ordinal,ordinal*10*90000,true));assert!(out.len()<=MAX_WINDOWS);}
-    let selected=choose(&out);assert_eq!(selected.len(),3);assert_eq!(selected[0].ordinal,0);assert_eq!(selected[2].ordinal,999);
-    assert!(selected[1].ordinal>200&&selected[1].ordinal<800);
+    let selected = choose(&out);
+    assert_eq!(selected.len(), MAX_RETAINED_WINDOWS);
+    assert_eq!(selected[..3].iter().map(|w| w.ordinal).collect::<Vec<_>>(), [0, 1, 2]);
+    assert!(selected[3].ordinal > 200 && selected[3].ordinal < 800);
+    assert_eq!(selected[4].ordinal, 999);
     let encoded=serde_json::to_string(&selected).unwrap();assert!(!encoded.contains("pixels"));assert!(encoded.len()<MAX_FILE);
 }
 #[test] fn same_image_has_stable_compact_numbers_and_bad_size_is_rejected() {

@@ -150,7 +150,7 @@ mod tests {
         let mut random = scene.wrapping_add(1).wrapping_mul(0x9e3779b97f4a7c15);
         let mut bytes = [0u8;128];
         for byte in &mut bytes { random ^= random << 13; random ^= random >> 7; random ^= random << 17; *byte = random as u8; }
-        DuplicatePageHash { entry_id:format!("entry-{gallery}"), gallery_id:GalleryId::new(gallery).unwrap(),
+        DuplicatePageHash { color_score: None,  entry_id:format!("entry-{gallery}"), gallery_id:GalleryId::new(gallery).unwrap(),
             source_page_number:SourcePageNumber::new(number).unwrap(),profile_version:1,
             artifact_sha256:ArtifactSha256::new(format!("{scene:064x}")).unwrap(),
             coarse_d_hash:u64::from_le_bytes(bytes[0..8].try_into().unwrap()),p_hash:u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
@@ -210,7 +210,7 @@ mod tests {
         db.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000;").unwrap();
         let read=|id:i64|->Vec<DuplicatePageHash>{
             db.prepare("SELECT entry_id,gallery_id,source_page_number,profile_version,artifact_sha256,coarse_d_hash_hex,detail_d_hash_hex,p_hash_hex,mean_luma,std_dev,non_uniform_ratio,edge_density,width,height,low_information FROM duplicate_page_hashes WHERE gallery_id=?1 AND profile_version=1 ORDER BY source_page_number").unwrap()
-              .query_map([id],|r|Ok(DuplicatePageHash {entry_id:r.get(0)?,gallery_id:GalleryId::new(r.get(1)?).unwrap(),
+              .query_map([id],|r|Ok(DuplicatePageHash { color_score: None, entry_id:r.get(0)?,gallery_id:GalleryId::new(r.get(1)?).unwrap(),
                 source_page_number:SourcePageNumber::new(r.get(2)?).unwrap(),profile_version:r.get(3)?,
                 artifact_sha256:ArtifactSha256::new(r.get::<_,String>(4)?).unwrap(),
                 coarse_d_hash:u64::from_str_radix(&r.get::<_,String>(5)?,16).unwrap(),detail_d_hash_hex:r.get(6)?,

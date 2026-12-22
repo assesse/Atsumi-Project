@@ -3,7 +3,7 @@ use super::super::live_alignment::{AlignmentBinding,OffsetInterval90k};
 use serde_json::json;
 fn index()->DiskIndex{DiskIndex::new(Arc::new(AtomicBool::new(false)),uuid::Uuid::new_v4().to_string()).unwrap()}
 fn row(i:u64,size:usize,t:Option<(u64,u32)>)->Row{Row{id:i.to_string(),value:json!({"id":i.to_string(),"text":format!("row-{i}:{}","가".repeat(size)),"appearance":{"color":"#18395a","assetId":"saved-original-asset"}}),source:t.map(|(transport90k,numeric_uncertainty)|SourcePoint{transport90k,numeric_uncertainty}),reason:t.is_none().then(||"missing_event_source_clock".into())}}
-fn measured(lower:i64,upper:i64)->MeasuredAlignment{MeasuredAlignment{binding:AlignmentBinding{run_id:uuid::Uuid::new_v4(),source_id:uuid::Uuid::new_v4(),stream_id:uuid::Uuid::new_v4(),video_id:"testvideo01".into(),remote_source_id:uuid::Uuid::new_v4(),document_epoch:1,source_generation:1},offset:OffsetInterval90k{lower,upper},windows:Vec::new(),two_window_estimate:true,history_incomplete:false}}
+fn measured(lower:i64,upper:i64)->MeasuredAlignment{MeasuredAlignment{binding:AlignmentBinding{run_id:uuid::Uuid::new_v4(),source_id:uuid::Uuid::new_v4(),stream_id:uuid::Uuid::new_v4(),video_id:"testvideo01".into(),remote_source_id:uuid::Uuid::new_v4(),document_epoch:1,source_generation:1},offset:OffsetInterval90k{lower,upper},windows:Vec::new(),two_window_estimate:true,reconfirmed:false,history_incomplete:false}}
 
 #[test]
 fn long_history_keeps_more_than_65536_rows_and_32mib_with_bounded_cache(){
@@ -49,6 +49,35 @@ fn indexed_intervals_match_rust_for_unsigned_extremes_and_signed_offsets(){
 }
 
 #[test]
+fn fractional_player_end_classifies_the_same_rows_in_counts_current_untimed_and_history(){
+    use super::super::live_replay_session::validated_player_duration;
+    let mut db=index();
+    let alignment=measured(0,0);
+    let end_ticks=4_365_090; // 48.501 seconds at 90 kHz
+    db.append(vec![
+        row(0,1,Some((4_356_000,0))), // 48.4 s
+        row(1,1,Some((end_ticks,0))),
+        row(2,1,Some((end_ticks,1))), // uncertainty extends beyond the final frame
+        row(3,1,Some((4_383_000,0))), // 48.7 s
+    ],None,None).unwrap();
+    for metadata in [48.,49.] {
+        db.counts(Some(&alignment),metadata).unwrap();
+        let previous_cursor=db.token("untimed",0,false);
+        let duration=validated_player_duration(metadata,Some(48.501)).unwrap();
+        assert_eq!(db.counts(Some(&alignment),duration).unwrap(),(4,2));
+        assert!(db.cursor("untimed",Some(&previous_cursor)).is_err());
+        let page=|db:&mut DiskIndex,mode|db.select(mode,None,120,Some(end_ticks),Some(&alignment),duration).unwrap();
+        let current=page(&mut db,"current");
+        assert_eq!(current.rows.iter().map(|r|r.ordinal).collect::<Vec<_>>(),[0,1]);
+        assert!(current.next_at.is_none());
+        let untimed=page(&mut db,"untimed");
+        assert_eq!(untimed.rows.iter().map(|r|r.ordinal).collect::<Vec<_>>(),[2,3]);
+        let history=page(&mut db,"history");
+        assert_eq!(history.rows.iter().map(|r|r.interval.is_some()).collect::<Vec<_>>(),[true,true,false,false]);
+    }
+}
+
+#[test]
 fn token_cursor_is_session_and_projection_bound_and_has_no_six_digit_cap(){
     let mut db=index();db.count=1_500_001;
     let token=db.token("history",1_200_000,false);assert_eq!(db.cursor("history",Some(&token)).unwrap().at,1_200_000);
@@ -90,7 +119,10 @@ fn counts_cache_and_current_query_do_not_read_all_payloads(){
     let generation=db.generation;let cached=db.mapped;
     for _ in 0..20{assert_eq!(db.counts(Some(&m),11.).unwrap(),(10_000,1));assert_eq!(db.generation,generation);assert_eq!(db.mapped,cached);}
     let page=db.select("current",None,5,Some(450_000),Some(&m),11.).unwrap();
-    assert_eq!(page.rows.iter().map(|r|r.ordinal).collect::<Vec<_>>(),vec![4995,4996,4997,4998,4999]);assert_eq!(page.next_at,Some(450_089));
+    assert_eq!(page.rows.iter().map(|r|r.ordinal).collect::<Vec<_>>(),vec![4995,4996,4997,4998,4999]);
+    assert_eq!(page.next_at,Some(450_001));
+    let due=db.select("current",None,5,page.next_at,Some(&m),11.).unwrap();
+    assert_eq!(due.rows.last().unwrap().ordinal,5000);assert_eq!(due.next_at,Some(450_091));
     db.append(vec![row(10_000,1,None)],None,None).unwrap();assert_eq!(db.counts(Some(&m),11.).unwrap(),(10_001,2));
     let plan:String=db.db.query_row("EXPLAIN QUERY PLAN SELECT ord FROM rows WHERE hi<=?1 ORDER BY hi DESC,ord DESC LIMIT 120",[key(400_000).as_slice()],|r|r.get(3)).unwrap();assert!(plan.contains("by_hi"));
 }

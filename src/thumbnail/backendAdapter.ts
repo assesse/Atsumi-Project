@@ -1,3 +1,4 @@
+import type { ReviewImage } from "./reviewPageCache";
 import type { BackendClient } from "../api/backend";
 import { imageCreated, imageReleased, uiCounters } from "../diagnostics/uiDiagnostics";
 import type {
@@ -167,6 +168,18 @@ export class BackendThumbnailAdapter implements ThumbnailCoordinatorAdapter {
     }
   }
 
+  restoreReviewImage(key: ThumbnailKey, image: ReviewImage): ThumbnailImageAsset {
+    if (this.disposed) throw errorFrom("Thumbnail adapter is disposed");
+    return this.displayImage(thumbnailKeyIdentity(key), image, true);
+  }
+
+  private displayImage(identity: string, { blob, width, height }: ReviewImage, review: boolean): ThumbnailImageAsset {
+    const url = URL.createObjectURL(blob);
+    imageCreated(url, blob.size);
+    this.displayUrls.set(identity, url);
+    return { kind: "image", url, width, height, byteLength: blob.size, ...(review ? { blob } : {}) };
+  }
+
   release(request: ThumbnailRequest, asset: ThumbnailAsset): void {
     if (asset.kind !== "image") return;
     const identity = thumbnailKeyIdentity(request.key);
@@ -289,16 +302,9 @@ export class BackendThumbnailAdapter implements ThumbnailCoordinatorAdapter {
         throw errorFrom("Thumbnail binary length did not match", "THUMBNAIL_INVALID_BODY", true);
       }
       const blob = new Blob([buffer], { type: thumbnail.contentType });
-      const url = URL.createObjectURL(blob);
-      imageCreated(url, buffer.byteLength);
-      const asset: ThumbnailImageAsset = {
-        kind: "image",
-        url,
-        width: thumbnail.width,
-        height: thumbnail.height,
-        byteLength: buffer.byteLength,
-      };
-      this.displayUrls.set(identity, url);
+      const key = pending.request.key;
+      const review = pending.request.consumer === "review" && (key.kind === "overlap-review-page" || key.kind === "artifact-page");
+      const asset = this.displayImage(identity, { blob, width: thumbnail.width, height: thumbnail.height }, review);
       pending.settled = true;
       pending.resolve(asset);
     } catch (error) {

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ApiResult } from "./contracts";
-export type ScreenshotItem = { id: string; channelId: string; fileName: string; createdAt: number; bytes: number; width: number; height: number };
+export type ScreenshotItem = { id: string; channelId: string; channelName?: string; broadcastKey?: string; fileName: string; createdAt: number; bytes: number; width: number; height: number };
 export type ScreenshotDeleteReport = { deleted: string[]; failures: { id: string; message: string }[] };
 export function createScreenshotsApi(runtime: "tauri" | "browser-mock") {
   async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {

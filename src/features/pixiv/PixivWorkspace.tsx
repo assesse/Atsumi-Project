@@ -1,7 +1,7 @@
-import { watchSiteFavorites } from "../../app/mobilePlatformFavorites";
 import { ListPager, LoadMoreButton } from "../../components/ListNavigation";
 import { FavoritesHeading, FavoriteKinds } from "../../components/FavoritesHeader";
 import { NoSearchMatches, WorkspaceSearchField, WorkspaceSearchAction } from "../../components/WorkspaceSearch";
+import { watchSiteFavorites } from "../../app/mobilePlatformFavorites";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import type { SupportedLinkRequest } from "../../app/supportedLinkNavigation";
@@ -98,7 +98,6 @@ export function PixivWorkspace({ active, runtime, privacyMode, view: outerView, 
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [appendBusy, setAppendBusy] = useState(false), [appendError, setAppendError] = useState("");
   const [bookmarks, setBookmarks] = useState(loadBookmarks), [category, setCategory] = useState<"albums" | "pages">("albums");
-  useEffect(() => watchSiteFavorites("pixiv", () => setBookmarks(loadBookmarks())), []);
   const [downloads, setDownloads] = useState<PixivDownload[]>([]), [progress, setProgress] = useState<PixivProgress[]>([]);
   const [removeEntries, setRemoveEntries] = useState<Entry[]>([]), [libraryBusy, setLibraryBusy] = useState(false);
   const [removed, setRemoved] = useState<{ id: string; token: string }[]>([]);
@@ -116,6 +115,7 @@ export function PixivWorkspace({ active, runtime, privacyMode, view: outerView, 
   const [detailTabs, setDetailTabs] = useState<{ id: string; title: string; page: number }[]>([]), [confirmCloseDetails, setConfirmCloseDetails] = useState(false);
   const [detailClosing, setDetailClosing] = useState(false), closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const generation = useRef(0), detailGeneration = useRef(0), initialized = useRef(false), mounted = useRef(true);
+  useEffect(() => watchSiteFavorites("pixiv", () => setBookmarks(loadBookmarks())), []);
   const downloaded = useMemo(() => new Set(downloads.map(row => row.work.id)), [downloads]);
   const incomplete = useMemo(() => new Set(downloads.filter(row => row.issue).map(row => row.work.id)), [downloads]);
   const replaceDownloads = useCallback((rows: PixivDownload[]) => {
@@ -546,7 +546,7 @@ export function PixivWorkspace({ active, runtime, privacyMode, view: outerView, 
           onChange={next => setCategory(next === "album" ? "albums" : "pages")} />
       )}
       {api.account && <div className="pixiv-account-controls" aria-label="Pixiv 계정">
-        <span role="status">{accountPending || account?.busy ? "확인 중" : account?.authenticated === true ? "로그인됨" : account?.authenticated === false ? "로그아웃됨" : "로그인 상태 확인 필요"}</span>
+        <span role="status">{!privacyMode && !accountPending && !account?.busy && !account?.error && account?.authenticated && account.accountName ? <bdi className="explore-account-label">{account.accountName}</bdi> : null}{accountPending || account?.busy ? "확인 중" : account?.authenticated === true ? "로그인됨" : account?.authenticated === false ? "로그아웃됨" : "로그인 상태 확인 필요"}</span>
         <button type="button" disabled={privacyMode || accountPending || account?.busy || account?.open || account?.authenticated === true} onClick={() => void accountAction("login")}>로그인</button>
         <button type="button" disabled={privacyMode || accountPending || account?.busy || account?.open || account?.authenticated !== true} onClick={() => void accountAction("logout")}>로그아웃</button>
       </div>}

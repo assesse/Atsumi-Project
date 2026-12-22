@@ -196,6 +196,7 @@ impl DownloadSupervisor {
         *unpoison(self.inner.completion_handler.lock()) = Some(handler);
     }
 
+
     pub fn set_exclusion_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
         *unpoison(self.inner.exclusion_handler.lock()) = Some(handler);
     }
@@ -1738,7 +1739,12 @@ fn finalize_download(
                 .map_err(|error| RepositoryError::Other(error.to_string()))?,
         )?
         .ok_or_else(|| RepositoryError::Corrupt("prepared artifact is missing".into()))?;
-    let artist_keys = normalized_artist_keys(&bundle.gallery.metadata.artists);
+    let check_mode = inner.settings.settings_get()?.download_check_mode;
+    let artist_keys = if check_mode == crate::domain::DownloadCheckMode::DownloadOnly {
+        Vec::new()
+    } else {
+        normalized_artist_keys(&bundle.gallery.metadata.artists)
+    };
     let finalization_locks = {
         let mut locks = unpoison(inner.finalization_locks.lock());
         artist_keys
@@ -1785,11 +1791,14 @@ fn finalize_download(
     tracing::info!(diag_stage = "verify_files");
     verify_bundle_files(inner, layout, &bundle, Some(cancellation))?;
     check_cancelled(cancellation)?;
-    tracing::info!(diag_stage = "overlap_review");
-    if let Some(projection) = run_overlap_review_gate(inner, descriptor, &bundle, cancellation)? {
-        emit(inner, projection);
-        tracing::info!(diag_stage = "overlap_handled", success = true);
-        return Ok(());
+    if check_mode != crate::domain::DownloadCheckMode::DownloadOnly {
+        tracing::info!(diag_stage = "overlap_review");
+        let auto_ai = check_mode == crate::domain::DownloadCheckMode::LocalAi;
+        if let Some(projection) = run_overlap_review_gate(inner, descriptor, &bundle, cancellation, auto_ai)? {
+            emit(inner, projection);
+            tracing::info!(diag_stage = "overlap_handled", success = true);
+            return Ok(());
+        }
     }
 
     emit(
@@ -1860,6 +1869,7 @@ fn run_overlap_review_gate(
     descriptor: &DownloadJobDescriptor,
     incoming_bundle: &crate::domain::ArtifactBundle,
     cancellation: &CancellationToken,
+    auto_ai: bool,
 ) -> Result<Option<DownloadJobProjection>, DownloadPipelineError> {
     let incoming_artists = &incoming_bundle.gallery.metadata.artists;
     if normalized_artist_keys(incoming_artists).is_empty() {
@@ -2125,7 +2135,7 @@ fn run_overlap_review_gate(
     };
     let projection = inner
         .repository
-        .overlap_review_pause(descriptor, &draft)
+        .overlap_review_pause(descriptor, &draft, auto_ai)
         .map_err(|error| {
             let candidate_entry_ids = draft
                 .candidates
@@ -2156,6 +2166,7 @@ fn run_overlap_review_gate(
         candidate_count = draft.candidates.len(),
         "download paused before manifest creation for edition overlap review"
     );
+
     Ok(Some(projection))
 }
 
@@ -2444,6 +2455,9 @@ fn strict_overlap_winner(
     incoming: &crate::domain::DownloadOverlapGalleryRef,
     candidate: &crate::domain::DownloadOverlapCandidate,
 ) -> Option<StrictOverlapWinner> {
+    if candidate.color_incoming.is_some() {
+        return None;
+    }
     // Both the UI and this guard use the same native proof. Preserve a
     // pending merge donor even when every scene has a counterpart.
     if crate::infrastructure::automatic_uncensored_merge_source(incoming, candidate).is_some() {
@@ -2614,24 +2628,58 @@ fn strict_overlap_winner(
         .then_some(winner)
 }
 
-/// Paid review must not race the local sweep. An existing winner removes
-/// the incoming album and settles all its edges. If the incoming album wins,
-/// only the directly proven edges are removed. A merge changes the evidence.
-pub(crate) fn manual_overlap_candidate_ids(review: &DownloadOverlapReview) -> Vec<&str> {
-    let mut manual = Vec::new();
-    for candidate in review.candidates.iter().filter(|c| c.decision.is_none()) {
-        if crate::infrastructure::automatic_uncensored_merge_source(&review.incoming, candidate)
-            .is_some()
-        {
-            return Vec::new();
+pub(crate) fn needs_color_check(review: &DownloadOverlapReview) -> bool {
+    review.candidates.iter().filter(|c| c.decision.is_none()).any(|c| {
+        strict_overlap_winner(&review.incoming, c).is_some()
+            || crate::infrastructure::automatic_uncensored_merge_source(&review.incoming, c).is_some()
+            || !c.readability_sample.is_empty()
+    })
+}
+
+/// Keep a single eligibility decision for the review list and the paid runner.
+/// A merge changes the evidence. Removing the incoming album settles all its
+/// edges. Keeping it resolves only the directly proven edges.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AppDecision {
+    KeepExisting,
+    KeepIncoming,
+    Merge,
+    Related,
+}
+
+pub(crate) fn overlap_app_decisions(review: &DownloadOverlapReview) -> HashMap<&str, AppDecision> {
+    let pending = || review.candidates.iter().filter(|c| c.decision.is_none());
+    let mut decisions = HashMap::new();
+    for candidate in pending() {
+        let decision = if crate::infrastructure::automatic_uncensored_merge_source(
+            &review.incoming, candidate,
+        ).is_some() {
+            AppDecision::Merge
+        } else {
+            match strict_overlap_winner(&review.incoming, candidate) {
+                Some(StrictOverlapWinner::Existing) => AppDecision::KeepExisting,
+                Some(StrictOverlapWinner::Incoming) => AppDecision::KeepIncoming,
+                None => continue,
+            }
+        };
+        let id = candidate.candidate_id.as_str();
+        if !matches!(decision, AppDecision::KeepIncoming) {
+            decisions = pending().map(|c| (c.candidate_id.as_str(), AppDecision::Related)).collect();
+            decisions.insert(id, decision);
+            break;
         }
-        match strict_overlap_winner(&review.incoming, candidate) {
-            Some(StrictOverlapWinner::Existing) => return Vec::new(),
-            Some(StrictOverlapWinner::Incoming) => {}
-            None => manual.push(candidate.candidate_id.as_str()),
-        }
+        decisions.insert(id, decision);
     }
-    manual
+    decisions
+}
+
+#[cfg(test)]
+pub(crate) fn manual_overlap_candidate_ids(review: &DownloadOverlapReview) -> Vec<&str> {
+    let decisions = overlap_app_decisions(review);
+    review.candidates.iter()
+        .filter(|c| c.decision.is_none() && !decisions.contains_key(c.candidate_id.as_str()))
+        .map(|c| c.candidate_id.as_str()).collect()
 }
 
 fn validate_strict_overlap_automatic_decision(
@@ -2653,6 +2701,9 @@ fn validate_strict_overlap_automatic_decision(
                 "The automatic overlap candidate is no longer pending".into(),
             )
         })?;
+    if pending.iter().any(|c| c.color_incoming.is_some() || c.color_pending) {
+        return Err(ApplicationError::DownloadOverlapDecisionInvalid("채색 차이를 먼저 확인해 주세요.".into()));
+    }
     let selected_winner = strict_overlap_winner(&review.incoming, selected);
     let safe = match request.action {
         DownloadOverlapDecisionAction::RemoveExistingContinue => {
@@ -2733,7 +2784,8 @@ fn validate_manual_containment_batch(
     let snapshot: serde_json::Value =
         serde_json::from_str(request.feature_snapshot_json.as_deref().unwrap_or("{}"))
             .map_err(|_| invalid())?;
-    if strict_overlap_winner(&review.incoming, selected) != Some(winner)
+    if review.candidates.iter().any(|c| c.decision.is_none() && (c.color_incoming.is_some() || c.color_pending))
+        || strict_overlap_winner(&review.incoming, selected) != Some(winner)
         || coverage < 1.0
         || unique != 0
         || selected.matched_pages != excluded.page_count
@@ -3218,9 +3270,11 @@ mod tests {
             policy_version: 1,
             incoming_fingerprint: "b".repeat(64),
             candidates: vec![crate::domain::DownloadOverlapCandidate {
+                color_pending: false, color_incoming: None, color_pages: vec![],
                 trusted_match: false,
                 edition_choice: None,
                 personal_scene: false,
+                personal_category: None,
                 readability_sample: vec![],
                 ai_pairs: Vec::new(),
                 ai_finding: None,
@@ -4429,6 +4483,57 @@ mod tests {
         .filter(|entry| entry.file_name().to_string_lossy().ends_with(".part"))
         .count();
         assert_eq!(part_files, 0);
+    }
+
+    #[test]
+    fn overlap_download_check_modes_skip_hashes_and_only_signal_new_ai_reviews() {
+        use crate::domain::DownloadCheckMode;
+        let temp = tempdir().unwrap();
+        let (repository, service) = configured_repository(temp.path());
+        let (supervisor, _events) = launch(&repository, Arc::new(FakeDownloadSource::new(8, None)));
+
+        let set_mode = |mode| {
+            service.settings_update(SettingsPatch {
+                download_check_mode: Some(mode),
+                ..SettingsPatch::default()
+            }, service.settings_get().unwrap().revision).unwrap();
+            assert_eq!(service.settings_get().unwrap().download_check_mode, mode);
+        };
+        let download = |gallery, state| {
+            let batch = service.download_queue_add(vec![gallery], format!("mode-{gallery}")).unwrap();
+            supervisor.enqueue_all(batch.jobs).unwrap();
+            wait_for_state(&service, batch.entries[0].entry_id.as_str(), state, 100.0)
+        };
+        assert_eq!(service.settings_get().unwrap().download_check_mode, DownloadCheckMode::Local);
+        set_mode(DownloadCheckMode::DownloadOnly);
+        let (updates, covers) = mpsc::channel();
+        let previews = crate::application::GalleryPreviewService::new(
+            repository.clone(), repository.clone(), repository.clone(),
+            Arc::new(FilesystemArtifactStore::new()), updates,
+        ).unwrap();
+        supervisor.set_completion_handler(Arc::new(move |id| previews.enqueue(id)));
+        for id in [581, 582] {
+            download(id, JobState::Completed);
+            let cover = covers.recv_timeout(std::time::Duration::from_secs(5)).unwrap().preview.unwrap();
+            assert_eq!(cover.gallery_id.get(), id);
+            assert_eq!(cover.source_page, Some(1));
+            assert_eq!(cover.algorithm_version, 0);
+        }
+        let db = rusqlite::Connection::open(temp.path().join("state.sqlite3")).unwrap();
+        for table in ["duplicate_page_hashes", "download_overlap_reviews"] {
+            assert_eq!(db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        }
+        set_mode(DownloadCheckMode::Local);
+        download(583, JobState::ReviewRequired);
+        set_mode(DownloadCheckMode::LocalAi);
+        let paused = download(584, JobState::ReviewRequired);
+        let pending = || db.query_row("SELECT COUNT(*), MIN(review_id) FROM hitomi_ai_pending", [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))).unwrap();
+        assert_eq!(pending(), (1, paused.review_id));
+        set_mode(DownloadCheckMode::Local);
+        set_mode(DownloadCheckMode::LocalAi);
+        assert_eq!(pending(), (0, None));
+        supervisor.shutdown_and_wait();
     }
 
     #[test]

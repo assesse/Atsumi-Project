@@ -171,7 +171,7 @@ fn current_status<T>(
         && !refreshing.load(Ordering::Acquire)
         && current_epoch.load(Ordering::Acquire) == message_epoch
 }
-pub(super) fn profile(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn profile(app: &AppHandle) -> Result<PathBuf, String> {
     let path = app
         .path()
         .app_data_dir()
@@ -707,6 +707,13 @@ impl SoopOriginalHost {
             .requests
             .retain(|_, token| remaining.contains(token));
     }
+    pub(crate) fn explore_revision(&self) -> Option<u64> {
+        let flow = lock(&self.account_flow);
+        flow.nonce().is_none().then(|| flow.observation_revision())
+    }
+    pub(crate) fn observe_explore(&self, revision: u64, authenticated: bool) -> Option<u64> {
+        lock(&self.account_flow).observe_explore(revision, authenticated, &mut lock(&self.account_state))
+    }
     pub fn account(&self, app: &AppHandle) -> AccountSnapshot {
         let authenticated = *lock(&self.account_state);
         AccountSnapshot {
@@ -1027,6 +1034,7 @@ impl SoopOriginalHost {
         let focus_nonce = uuid::Uuid::new_v4().to_string();
         let builder=WebviewBuilder::new(&session.label,WebviewUrl::External("about:blank".parse().unwrap())).data_directory(profile(app)?).focused(false).browser_extensions_enabled(false)
             .initialization_script(platform_native_geometry::pointer_script(url.as_str(),&focus_nonce))
+            .initialization_script(include_str!("../explore_ads.js"))
             .initialization_script(include_str!("original_capture.js")).initialization_script(include_str!("original_appearance.js")).initialization_script(include_str!("original_chat_clock.js")).initialization_script(include_str!("original_page.js"))
             .additional_browser_args("--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows")
             .on_navigation(move|next|next.as_str()=="about:blank"&&navigation.epoch.load(Ordering::Acquire)==0||policy::matches_player(next,&navigation.channel,&navigation.broadcast))

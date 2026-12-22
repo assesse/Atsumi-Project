@@ -230,11 +230,11 @@ impl RelayTimingLease {
     }
     pub(crate) fn summary(&self) -> &RelayTimingSummary { &self.summary }
     /// Cross-file admission, not a new authority factory. These files were
-    /// already hash-verified and stay pinned for this lease. Only the at-most
-    /// three retained windows are requested; no growing per-segment index.
+    /// already hash-verified and stay pinned for this lease. A single scan
+    /// checks the bounded set of retained windows in segment order.
     pub(super) fn verify_reference_windows(&self, windows: &[super::live_fingerprint::ReferenceWindow], cancel: &AtomicBool) -> Result<()> {
         cancelled(cancel)?;
-        require(windows.len() <= 3, TimingReadError::Limit)?;
+        require(windows.len() <= super::live_fingerprint::MAX_RETAINED_WINDOWS, TimingReadError::Limit)?;
         for (index, window) in windows.iter().enumerate() {
             require(window.ordinal < self.summary.prefix_segments && hex(&window.segment_sha256)
                 && (8..=72).contains(&window.frames.len())
@@ -429,7 +429,7 @@ struct SoopObservation { nonce: String, native_before_ns: Option<u64>, native_af
 struct Missing { nonce: String, native_before_ns: Option<u64>, native_after_ns: Option<u64>, reason: String }
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum SoopData { Event(soop_events::EventRow), Segment(SoopSegment), End(SoopEnd), Observation(SoopObservation), Missing(Missing) }
+enum SoopData { Event(soop_events::EventRow), Gift(soop_events::GiftRead), Segment(SoopSegment), End(SoopEnd), Observation(SoopObservation), Missing(Missing) }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SoopRow { version: u8, sequence: u64, kind: String, binding: SoopBinding, data: SoopData }
@@ -498,6 +498,10 @@ impl State {
                         require(!self.report.end_seen,TimingReadError::Order)?;
                         let gap=self.events.observe(&v)?;
                         if gap||!v.usable {self.report.timing_incomplete=true;}
+                    }
+                    ("native_gift_observation", SoopData::Gift(v)) => {
+                        require(!self.report.end_seen,TimingReadError::Order)?;
+                        self.events.observe_gift(&v)?;
                     }
                     ("source_observation", SoopData::Observation(v)) => {
                         require(v.quality == "presentation-observation-bracket", TimingReadError::Schema)?;

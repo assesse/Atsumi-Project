@@ -94,6 +94,7 @@ impl LiveReceipt {
                 stop_requested: false,
                 interrupted: false,
                 segment_acks: 0,
+                closing_segment_acks: 0,
                 playlist_acks: 0,
                 end_list_acked: false,
                 manager_joined: false,
@@ -198,6 +199,7 @@ impl LiveReceipt {
             && v.destination_channel_id.as_deref().is_none_or(channel_id)
             && v.stream_id.as_ref().is_none_or(|s| identifier(s, 128))
             && v.broadcast_id.as_deref().is_none_or(video_id)
+            && v.closing_segment_acks <= 4 && (v.closing_segment_acks == 0 || v.segment_acks > 0)
             && v.run_id.as_deref().is_none_or(uuid)
             && self.sidecar_id.as_deref().is_none_or(uuid)
             && self.plan.as_ref().is_none_or(CloudLivePlan::valid)

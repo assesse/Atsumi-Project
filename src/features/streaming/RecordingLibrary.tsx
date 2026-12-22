@@ -1,3 +1,5 @@
+import { CloudRecordingDialog } from '../cloudRecording/ArchivePlayback';
+import { RoseSwitch } from '../../components/RoseSwitch';
 import { LibraryButton, WorkPanel, GroupCheck } from "../platforms/MediaLibraryControls";
 import { LibraryCover, LibrarySummary, SelectionPanel, SelectionReview } from "../platforms/LibraryRow";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -7,7 +9,7 @@ import { groupPanelPosition } from "../platforms/mediaGroupPaging";
 import { useRecordingRows } from "../platforms/RecordingRows";
 import { LoadMoreButton } from "../../components/ListNavigation";
 import { WorkspaceSearchField } from "../../components/WorkspaceSearch";
-import { lazy, Suspense, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { BrowserDeleteReport, BrowserRecording } from "../../api/officialBrowser";
 import { hasCompletedMerge, hasReplayableRanges, RecordingPlayback } from "./RecordingPlayback";
 import "./RecordingLibrary.css";
@@ -21,7 +23,7 @@ import { emptyRecordingSelection, retainRecordingSelection, selectRecording, tog
 import { canRetryStoppedRecording, readRetryBatch, recoveryRevision, retryBatchSubmitting, subscribeRetryBatch, submitRetryBatch, summarizeRecovery, type RecordingRetryBatch, type RetryEntry } from "./recordingRecovery";
 
 const expansionStorageKey = "atsumi.recording-library.expanded.v1";
-const CloudRecordingDialog = lazy(() => import('../cloudRecording/CloudRecordingDialog').then(module => ({ default: module.CloudRecordingDialog })));
+
 function readExpandedGroups(): Record<string, boolean> {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(expansionStorageKey) ?? "null");
@@ -358,7 +360,7 @@ export function RecordingLibrary({ recordings, selectedId, onSelect, disabled, p
       <p className="official-browser-muted" title={recordingChatNote(selected).text}>{displayDuration(selected)} · {selected.mediaRemovedAt != null ? "영상 없음" : bytes(hasCompletedMerge(selected) ? selected.merge!.bytes! : selected.bytesWritten)} <span className={`recording-library-state is-${cardState(selected).tone}`} title={recordingEndDetail(selected) || undefined}>{cardState(selected).label}</span> <ChatWarning recording={selected} /></p>
       {selected.partial && selected.mediaRemovedAt == null ? <p className="official-browser-note">영상 일부가 저장되지 않았을 수 있습니다.</p> : null}
       {selected.deletionPending ? <p className="official-browser-note">삭제 미완료 · 선택 삭제로 다시 시도해 주세요.</p> : <RecordingPlayback key={selected.id} recording={selected} disabled={busy} privacyMode={privacy} retrying={retrying || resuming} onReplay={onReplay} onRetryMerge={onRetryMerge} />}
-      <button type="button" className="recording-library-cloud" disabled={busy || privacy || selected.deletionPending} onClick={() => setCloudSource(selected)}>YouTube 보관</button>
+      <button type="button" className="recording-library-cloud" disabled={busy || privacy || selected.deletionPending} onClick={() => setCloudSource(selected)}>YouTube 보관본 재생</button>
       {checked.length === 1 && checked[0] === selected.id ? <div className="recording-library-single-actions"><span role="status">1개 선택</span><button ref={deleteTrigger} type="button" className="recording-library-delete" disabled={busy || !canDelete(selected)} onClick={() => requestDelete([selected.id])}>녹화 삭제</button></div> : null}
     </section> : null;
   return <section ref={library} tabIndex={-1} className="recording-library" aria-label="녹화 목록" onKeyDown={event => {
@@ -372,7 +374,15 @@ export function RecordingLibrary({ recordings, selectedId, onSelect, disabled, p
     <header className="recording-library-heading library-toolbar vault-toolbar"><div><h2>녹화 목록</h2><p>저장 영상 {saved.length.toLocaleString("ko-KR")}개{active.length ? ` · 녹화 중 ${active.length}개` : ""}</p></div>
       <div className="recording-library-heading-actions library-tools">
         <WorkPanel icon="search" title="녹화 검색·필터" count={Number(!!query.trim()) + Number(filter !== "all")}>
-          <div className="recording-library-toolbar"><div className="recording-library-filters ink-switch ink-switch-three" role="group" aria-label="녹화 필터">{([ ["all", "전체"], ["ready", "재생 가능"], ["attention", "확인 필요"] ] as const).map(([value, label]) => <button type="button" key={value} disabled={busy} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>)}</div><WorkspaceSearchField><input type="search" aria-label="녹화 검색" placeholder="제목·채널 검색" value={query} disabled={privacy || busy} onChange={event => setQuery(event.target.value)} /></WorkspaceSearchField></div>
+          <div className="recording-library-toolbar">
+            <RoseSwitch<typeof filter> className="recording-library-filters" label="녹화 필터" value={filter} onChange={setFilter}
+              options={[
+                { value: "all", label: "전체", disabled: busy },
+                { value: "ready", label: "재생 가능", disabled: busy },
+                { value: "attention", label: "확인 필요", disabled: busy },
+              ]} />
+            <WorkspaceSearchField><input type="search" aria-label="녹화 검색" placeholder="제목·채널 검색" value={query} disabled={privacy || busy} onChange={event => setQuery(event.target.value)} /></WorkspaceSearchField>
+          </div>
           {(query || filter !== "all") && <button type="button" disabled={busy} onClick={() => { setQuery(""); setFilter("all"); }}>초기화</button>}
         </WorkPanel>
         {compactSingle && <SelectionPanel count={1}>{singleDetail}</SelectionPanel>}
@@ -421,7 +431,7 @@ export function RecordingLibrary({ recordings, selectedId, onSelect, disabled, p
       const prefix = menuIds.length > 1 ? `파일 ${index + 1} · ` : "";
       return [
         { id: `play-${id}`, label: prefix + "재생", icon: "play", disabled: busy || privacy || !(hasCompletedMerge(item) || hasReplayableRanges(item)), action: () => onReplay(id) },
-        { id: `cloud-${id}`, label: prefix + "YouTube 보관", icon: "folder", disabled: busy || privacy || !!item.deletionPending, action: () => setCloudSource(item) },
+        { id: `cloud-${id}`, label: prefix + "YouTube 보관본 재생", icon: "folder", disabled: busy || privacy || !!item.deletionPending, action: () => setCloudSource(item) },
         { id: `folder-${id}`, label: prefix + "폴더 열기", icon: "folder", disabled: busy || openingFolder, action: () => onFolder(id) },
         { id: `delete-${id}`, label: prefix + "삭제", icon: "remove", danger: true, disabled: busy || !canDelete(item), action: () => requestDelete([id]) },
       ];
@@ -433,7 +443,7 @@ export function RecordingLibrary({ recordings, selectedId, onSelect, disabled, p
       {deleteError ? <p role="alert" className="official-browser-error">{deleteError}</p> : null}
       <footer><button ref={cancel} type="button" disabled={deleting} onClick={() => setConfirmIds(null)}>취소</button><button type="button" className="recording-library-delete" disabled={disabled || deleting || !confirmIds?.length} onClick={() => void confirmDelete()}>{deleting ? "삭제 중…" : "삭제"}</button></footer>
     </dialog>
-    {cloudSource ? <Suspense fallback={null}><CloudRecordingDialog source={{ provider: 'chzzk', recordingId: cloudSource.id }} title={cloudSource.title || cloudSource.channelId} pendingRecording={(recordings.find(item => item.id === cloudSource.id) ?? cloudSource).status === 'recording' || ['queued', 'merging'].includes((recordings.find(item => item.id === cloudSource.id) ?? cloudSource).merge?.status ?? '')} privacyMode={privacy} onClose={() => setCloudSource(null)} /></Suspense> : null}
+    {cloudSource ? <CloudRecordingDialog source={{ provider: 'chzzk', recordingId: cloudSource.id }} title={cloudSource.title || cloudSource.channelId} privacyMode={privacy} onClose={() => setCloudSource(null)} /> : null}
   </section>;
 }
 

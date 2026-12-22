@@ -155,6 +155,15 @@ impl AccountFlow {
         self.observation_revision = self.observation_revision.saturating_add(1);
         true
     }
+    pub fn observe_explore(&mut self, revision: u64, value: bool, retained: &mut Option<bool>) -> Option<u64> {
+        if self.nonce.is_some() || revision != self.observation_revision { return None; }
+        if *retained != Some(value) {
+            self.observation_revision = self.observation_revision.saturating_add(1);
+            self.observation_nonce = None;
+            *retained = Some(value);
+        }
+        Some(self.observation_revision)
+    }
     pub fn observation_revision(&self) -> u64 {
         self.observation_revision
     }
@@ -258,6 +267,18 @@ pub(super) fn validate_envelope(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explore_revision_guards_soop_logout_and_pending_window() {
+        let mut flow = AccountFlow::default();
+        let mut account = None;
+        let revision = flow.observe_explore(0, true, &mut account).unwrap();
+        assert_eq!(account, Some(true));
+        assert_eq!(flow.observe_explore(revision, true, &mut account), Some(revision));
+        assert!(flow.observe_explore(0, false, &mut account).is_none());
+        flow.begin("interactive".into(), false);
+        assert!(flow.observe_explore(flow.observation_revision(), false, &mut account).is_none());
+        assert_eq!(account, Some(true));
+    }
     #[test]
     fn account_home_observation_and_official_logout_entry_are_exact() {
         let home: Url = "https://www.sooplive.com/".parse().unwrap();

@@ -1001,37 +1001,55 @@ h2 {
 }
 
 .select-control {
-  display: flex;
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  height: 38px;
-  overflow: hidden;
-  background: #fff;
+  height: var(--tool-height);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--tool-radius);
+  background: var(--surface);
 }
 
-.select-control label {
-  padding: 0 10px 0 13px;
+.select-control label:not(.sr-only) {
+  padding: 0 8px 0 10px;
   color: var(--muted);
-  font-size: 14px;
+  white-space: nowrap;
+  border-right: 1px solid var(--line);
+  cursor: pointer;
 }
 
 .select-control select {
-  width: 155px;
+  appearance: none;
+  width: 8.25em;
   height: 100%;
-  padding: 0 30px 0 8px;
+  padding: 0 23px 0 8px;
+  font: inherit;
   color: var(--text);
   color-scheme: dark;
-  background: var(--surface);
-  border: 0;
-  outline: 0;
+  background: transparent;
+  border: none;
+  border-radius: inherit;
+  cursor: pointer;
 }
 
-.select-control select:hover,
-.select-control select:focus {
-  color: var(--text);
-  background: var(--surface-hover);
+.select-control::after {
+  content: "";
+  position: absolute;
+  right: 10px;
+  width: 7px;
+  height: 7px;
+  border: solid var(--text-soft);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+  pointer-events: none;
 }
+
+.select-control:focus-within {
+  outline: 2px solid var(--primary-strong);
+  outline-offset: 2px;
+}
+
+.select-control select:focus { outline: none; }
 
 .select-control select option,
 .select-control select optgroup {
@@ -1039,11 +1057,7 @@ h2 {
   background: var(--surface-raised);
 }
 
-.download-status-filter-control select {
-  width: 124px;
-  padding-left: 12px;
-  font-weight: 650;
-}
+.download-status-filter-control select { width: 6.25em; }
 
 .explore-results-summary, .explore-visibility {
   display: flex;
@@ -1149,7 +1163,7 @@ h2 {
   gap: 6px 0;
   width: 100%;
   min-height: 42px;
-  padding: 0 8px 0 13px;
+  padding: 4px 8px 4px 13px;
   background: rgba(255, 255, 255, 0.96);
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -1171,10 +1185,7 @@ h2 {
   white-space: nowrap;
 }
 
-.selection-toolbar .text-button {
-  min-height: 32px;
-  margin-left: 7px;
-}
+.selection-toolbar .text-button { margin-left: var(--tool-gap); }
 
 .gallery-viewport {
   min-height: 0;
@@ -5084,33 +5095,13 @@ dialog::backdrop {
 
 .atsumi-dropdown.is-toolbar .atsumi-dropdown-trigger {
   grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 7px;
-  min-height: 36px;
-  padding: 0 9px 0 10px;
-  color: #e4f1f3;
-  font-size: var(--font-size-min);
-  background: #17282f;
-  border-color: #36505a;
-  border-radius: 7px;
-  box-shadow: none;
-}
-
-.atsumi-dropdown.is-toolbar .atsumi-dropdown-trigger:hover {
-  color: #effcfd;
-  background: #1d333a;
-  border-color: #55aeb7;
-}
-
-.atsumi-dropdown.is-toolbar.is-open .atsumi-dropdown-trigger,
-.atsumi-dropdown.is-toolbar .atsumi-dropdown-trigger:focus-visible {
-  color: #effcfd;
-  background: #1d333a;
-  border-color: #65d0d6;
-  box-shadow: 0 0 0 3px rgba(101, 208, 214, 0.14);
 }
 
 .atsumi-dropdown.is-toolbar .atsumi-dropdown-prefix {
-  color: #8fa8af;
+  padding-right: var(--tool-gap);
+  color: var(--muted);
+  font: inherit;
+  border-right: 1px solid var(--line);
 }
 
 .atsumi-dropdown-menu {
@@ -5937,53 +5928,6 @@ dialog::backdrop {
   overflow: hidden;
 }
 
-.download-overlap-auto-recommendation {
-  display: grid;
-  grid-template-columns: 26px minmax(0, 1fr) auto;
-  gap: 10px;
-  margin: 9px 14px 0;
-  padding: 11px 12px;
-  color: var(--primary-strong);
-  background: color-mix(in srgb, var(--primary-soft) 84%, transparent);
-  border: 1px solid color-mix(in srgb, var(--primary) 48%, var(--line));
-  border-radius: 6px;
-}
-
-.download-overlap-auto-recommendation > .fluent {
-  margin-top: 2px;
-  font-size: 19px;
-}
-
-.download-overlap-auto-recommendation > div {
-  display: grid;
-  gap: 3px;
-}
-
-.download-overlap-auto-heading {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 3px 10px;
-}
-
-.download-overlap-auto-heading strong {
-  white-space: nowrap;
-}
-
-.download-overlap-auto-recommendation span,
-.download-overlap-auto-recommendation small {
-  color: var(--muted);
-}
-
-.download-overlap-auto-recommendation small {
-  line-height: 1.45;
-}
-
-.download-overlap-auto-recommendation.is-automatic {
-  color: var(--success);
-  border-color: color-mix(in srgb, var(--success) 50%, var(--line));
-}
-
 .download-overlap-candidate-tabs {
   display: flex;
   gap: 6px;
@@ -6024,290 +5968,6 @@ dialog::backdrop {
 
 .download-overlap-candidate-tabs small.is-pending {
   color: var(--warning);
-}
-
-.download-overlap-artifacts {
-  display: grid;
-  gap: 10px;
-  margin: 12px 14px;
-}
-
-.download-overlap-artifact {
-  display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
-  gap: 15px;
-  min-width: 0;
-  padding: 12px;
-  color: var(--text);
-  background: var(--surface-soft);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-}
-
-.download-overlap-artifact.is-kept {
-  border-color: color-mix(in srgb, var(--success) 68%, var(--line));
-  border-left-width: 4px;
-  background: color-mix(in srgb, var(--success) 8%, var(--surface-soft));
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--success) 9%, transparent),
-    0 0 16px color-mix(in srgb, var(--success) 9%, transparent);
-  animation: download-overlap-survivor-settle 220ms ease-out both;
-}
-
-.download-overlap-artifact.is-excluded {
-  border-color: color-mix(in srgb, var(--danger) 34%, var(--line));
-  background: color-mix(in srgb, var(--danger-bg) 38%, var(--surface-soft));
-}
-
-.download-overlap-artifact.is-excluded .download-overlap-cover {
-  filter: saturate(0.22) brightness(0.68);
-  opacity: 0.76;
-}
-
-.download-overlap-artifact.is-pending,
-.download-overlap-artifact.is-uncertain {
-  border-color: color-mix(in srgb, var(--warning) 42%, var(--line));
-  background: color-mix(in srgb, var(--warning-bg) 32%, var(--surface-soft));
-}
-
-@keyframes download-overlap-survivor-settle {
-  from {
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--success) 26%, transparent),
-      0 0 24px color-mix(in srgb, var(--success) 22%, transparent);
-  }
-}
-
-.download-overlap-artifact > div {
-  display: grid;
-  align-content: center;
-  gap: 5px;
-  min-width: 0;
-}
-
-.download-overlap-artifact-label-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-width: 0;
-}
-
-.download-overlap-artifact .download-overlap-artifact-outcome {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 7px;
-  border: 1px solid currentColor;
-  border-radius: 999px;
-  font-size: var(--font-size-min);
-  font-weight: 700;
-  line-height: 1;
-}
-
-.download-overlap-artifact .download-overlap-artifact-outcome.is-kept {
-  color: var(--success);
-  background: color-mix(in srgb, var(--success) 12%, transparent);
-}
-
-.download-overlap-artifact .download-overlap-artifact-outcome.is-excluded {
-  color: color-mix(in srgb, var(--danger) 86%, var(--text));
-  background: color-mix(in srgb, var(--danger-bg) 78%, transparent);
-}
-
-.download-overlap-artifact .download-overlap-artifact-outcome.is-pending,
-.download-overlap-artifact .download-overlap-artifact-outcome.is-uncertain {
-  color: var(--warning);
-  background: color-mix(in srgb, var(--warning-bg) 78%, transparent);
-}
-
-.download-overlap-artifact-title,
-.download-overlap-artifact span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.download-overlap-edition-label {
-  color: var(--primary-strong);
-  font-size: 17px;
-  line-height: 1.2;
-}
-
-.download-overlap-artifact-title {
-  color: var(--text);
-  font-size: 16px;
-}
-
-.download-overlap-artifact-reason {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 5px;
-  margin: 0;
-  color: var(--text-soft);
-  font-size: var(--font-size-min);
-  line-height: 1.35;
-}
-
-.download-overlap-artifact-reason > span {
-  flex: 0 0 auto;
-  padding: 1px 5px;
-  color: var(--muted);
-  background: color-mix(in srgb, var(--surface-strong) 74%, transparent);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-size: var(--font-size-min);
-  font-weight: 700;
-}
-
-.download-overlap-artifact > div > span:not(.eyebrow) {
-  color: var(--muted);
-  font-size: var(--font-size-min);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .download-overlap-artifact.is-kept {
-    animation: none;
-  }
-}
-
-.download-overlap-cover {
-  aspect-ratio: 2 / 3;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-}
-
-.download-overlap-metrics {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1px;
-  margin: 0 14px 12px;
-  overflow: hidden;
-  background: var(--line);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-}
-
-.download-overlap-metrics > div {
-  display: grid;
-  gap: 3px;
-  padding: 9px 10px;
-  color: var(--text);
-  background: var(--surface-soft);
-}
-
-.download-overlap-metrics dt {
-  color: var(--muted);
-  font-size: var(--font-size-min);
-}
-
-.download-overlap-metrics dd {
-  margin: 0;
-  font-weight: 700;
-}
-
-.download-overlap-page-map {
-  min-width: 0;
-  margin: 0 14px 14px;
-  overflow: hidden;
-  color: var(--text);
-  background: var(--surface-soft);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-}
-
-.download-overlap-page-map > header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  padding: 11px 12px;
-  border-bottom: 1px solid var(--line);
-}
-
-.download-overlap-page-map > header > div:first-child {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-
-.download-overlap-page-map > header > div:first-child > span {
-  color: var(--text-soft);
-  font-size: var(--font-size-min);
-  overflow-wrap: anywhere;
-}
-
-.download-overlap-page-map > header b {
-  color: var(--muted);
-  font-weight: 400;
-}
-
-.download-overlap-page-legend {
-  display: flex;
-  flex: 0 0 auto;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.download-overlap-page-legend span {
-  padding: 3px 7px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  font-size: var(--font-size-min);
-}
-
-.download-overlap-page-legend .is-matched {
-  color: var(--primary-strong);
-  background: var(--primary-soft);
-  border-color: color-mix(in srgb, var(--primary) 48%, var(--line));
-}
-
-.download-overlap-page-legend .is-unique {
-  color: var(--warning);
-  background: color-mix(in srgb, var(--warning) 10%, var(--surface));
-  border-color: color-mix(in srgb, var(--warning) 45%, var(--line));
-}
-
-.download-overlap-page-legend .is-gap {
-  color: var(--muted);
-  background: var(--surface);
-  border-style: dashed;
-}
-
-.download-overlap-alignment-scroll {
-  max-width: 100%;
-  padding: 10px;
-  overflow-x: auto;
-  outline: none;
-}
-
-.download-overlap-alignment-scroll:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--primary);
-}
-
-.download-overlap-alignment-grid {
-  display: grid;
-  grid-template-columns: 72px repeat(var(--overlap-page-columns), 82px);
-  grid-template-rows: repeat(2, 112px);
-  gap: 7px;
-  width: max-content;
-  min-width: 100%;
-}
-
-.download-overlap-row-label {
-  position: sticky;
-  left: 0;
-  z-index: 4;
-  display: grid;
-  place-items: center;
-  color: var(--primary-strong);
-  background: var(--surface-raised);
-  border: 1px solid var(--line-strong);
-  border-radius: 5px;
-  font-size: 14px;
 }
 
 .download-overlap-page-cell {
@@ -6402,37 +6062,6 @@ dialog::backdrop {
   white-space: nowrap;
 }
 
-.download-overlap-actions {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  align-items: end;
-  overflow: visible;
-}
-
-.download-overlap-action-note {
-  display: flex;
-  grid-column: 1 / -1;
-  align-items: flex-start;
-  gap: 7px;
-  min-width: 0;
-  padding: 8px 10px;
-  color: var(--text-soft);
-  background: color-mix(in srgb, var(--warning-bg) 38%, transparent);
-  border: 1px solid color-mix(in srgb, var(--warning) 28%, var(--line));
-  border-radius: 5px;
-  font-size: var(--font-size-min);
-  line-height: 1.45;
-}
-
-.download-overlap-action-note > .fluent {
-  flex: 0 0 auto;
-  margin-top: 1px;
-  color: var(--warning);
-}
-
-.download-overlap-action-note strong {
-  color: var(--text);
-}
-
 .download-overlap-readonly-actions {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -6525,23 +6154,6 @@ dialog::backdrop {
 }
 
 @media (max-width: 760px) {
-  .download-overlap-metrics {
-    grid-template-columns: 1fr;
-  }
-
-  .download-overlap-page-map > header {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .download-overlap-actions {
-    grid-template-columns: 1fr;
-  }
-
-  .download-overlap-action-note {
-    grid-column: 1;
-  }
-
   .download-overlap-readonly-actions {
     grid-template-columns: 1fr;
   }
@@ -7841,41 +7453,19 @@ dialog::backdrop {
 .danbooru-search-tools {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 12px 2px 0;
+  flex-wrap: wrap;
+  gap: var(--tool-gap);
+  padding-top: 12px;
 }
 
-.danbooru-filter-button,
-.danbooru-sort-control {
-  display: inline-flex;
-  align-items: center;
-  min-height: 36px;
-  color: #c9dfe2;
-  background: #17282f;
-  border: 1px solid #36505a;
-  border-radius: 7px;
-}
-
-.danbooru-filter-button {
-  gap: 7px;
-  padding: 0 11px;
-}
-
-.danbooru-filter-button:hover,
-.danbooru-filter-button.is-active {
-  color: #effcfd;
-  border-color: #55aeb7;
-  background: #1d333a;
-}
-
-.danbooru-filter-button > span {
+.danbooru-filter-count {
   min-width: 19px;
   padding: 1px 5px;
-  color: #0c262b;
+  color: var(--ink-canvas);
   font-size: var(--font-size-min);
-  font-weight: 800;
-  background: #65d0d6;
-  border-radius: 999px;
+  font-weight: 700;
+  background: var(--accent-rose-strong);
+  border-radius: 5px;
 }
 
 .danbooru-sort-control {
@@ -7905,12 +7495,15 @@ dialog::backdrop {
   pointer-events: none;
 }
 
-.danbooru-sort-dropdown {
-  min-width: 168px;
+.atsumi-dropdown.danbooru-sort-dropdown {
+  flex: none;
+  width: 224px;
+  max-width: 100%;
 }
 
 .danbooru-tag-budget {
-  color: #819aa1;
+  flex: 1 1 220px;
+  color: var(--muted);
   font-size: var(--font-size-min);
 }
 
@@ -8048,14 +7641,7 @@ dialog::backdrop {
   font-size: var(--font-size-min);
 }
 
-.danbooru-result-count {
-  padding: 7px 11px;
-  color: #b8dce0;
-  font-size: var(--font-size-min);
-  background: rgba(25, 58, 66, 0.78);
-  border: 1px solid #35545e;
-  border-radius: 999px;
-}
+.danbooru-result-count { flex: none; color: var(--muted); font-size: 14px; }
 
 .danbooru-content {
   display: flex;
@@ -8196,20 +7782,14 @@ dialog::backdrop {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 6px;
   width: calc(100% - 20px);
-  min-height: 34px;
+  min-height: var(--tool-compact-height);
   margin: 0 10px 10px;
-  color: #bfe9ec;
-  background: #203940;
-  border: 1px solid #365a63;
+  font-size: var(--tool-compact-size);
+  font-weight: 500;
+  border: 1px solid var(--line);
   border-radius: 6px;
-}
-
-.danbooru-save-button:hover:not(:disabled) {
-  color: #fff;
-  background: #29505a;
-  border-color: #57a8b3;
 }
 
 .danbooru-save-button.is-complete {
@@ -8825,9 +8405,6 @@ dialog::backdrop {
 .danbooru-search-history { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .danbooru-search-history > span { color: var(--muted); font-size: var(--font-size-min); }
 .danbooru-metatag-guide > summary { cursor: pointer; font-weight: 600; }
-.download-overlap-safety-detail { margin-top: 6px; font-size: var(--font-size-min); color: var(--muted); }
-.download-overlap-safety-detail > summary { cursor: pointer; }
-.download-overlap-safety-detail > p { margin: 6px 0; line-height: 1.6; }
 
 /* Keep settings actions compact even when their row/column stretches. */
 .settings-form .maintenance-item > button,
@@ -8837,4 +8414,16 @@ dialog::backdrop {
   .startup-status.is-loading .startup-status-icon,
   .danbooru-relations-status > span:empty,
   .atsumi-dropdown-menu { animation: none; }
+}
+
+.explore-account-label {
+  display: inline-block;
+  max-width: min(14ch, 16vw);
+  margin-inline-end: 6px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  vertical-align: bottom;
+  color: var(--text);
+  font-weight: 600;
 }

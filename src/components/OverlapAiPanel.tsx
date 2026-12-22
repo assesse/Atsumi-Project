@@ -1,54 +1,44 @@
-import { useEffect, useRef, useState } from "react";
-import { aiDetail, aiSuggestion, categoryLabels, credentialProvider, estimateAi, groupImages, overlapAi, retryStatus, saveAiLimits, scenePairs, usd, validLimit, type AiRow, type AiView, type Category,
-  type ModelPreset, type Options, type Preview, type Progress } from "../downloadOverlap/ai";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { analysisLabel, aiDetail, aiSuggestion, categoryLabels, appDecisionLabels, overlapAi, readabilityScores, retryStatus, scenePairs, usd,
+  type AiRow, type AiView, type Category, type Options, type Preview, type Progress } from "../downloadOverlap/ai";
+import { AnalysisBudget, budgetIndex, budgetSteps } from "./AnalysisBudget";
+import type { ComparisonTarget } from "../downloadOverlap/comparisonPrefetch";
 import { FluentIcon } from "./FluentIcon";
+import { editionText } from "./ActivityAlbumPreview";
 import "./OverlapAiPanel.css";
 
 type Props = {
   view: AiView;
   setView: (view: AiView) => void;
-  onReview: (row: AiRow) => void;
+  onReview: (row: AiRow, following: readonly ComparisonTarget[]) => void;
   onRows?: (rows?: readonly AiRow[]) => void;
-  omitted: Set<string>;
-  setOmitted: (values: Set<string>) => void;
-  onSequence?: (reviewIds: readonly string[]) => void;
+  onSequence?: (reviewIds?: readonly string[]) => void;
+  onSettings?: () => void;
+  analysisVersion?: string;
   sequenceBusy: boolean;
   applyingReviews?: ReadonlySet<string>;
   failedReviews?: ReadonlyMap<string, string>;
 };
 
 const message = (error: unknown) => typeof error === "string" && error.length < 160
-  ? error : "AI 분류에 연결하지 못했습니다. 데스크톱 앱에서 다시 시도하세요.";
+  ? error : "판본 분석을 불러오지 못했습니다. 데스크톱 앱에서 다시 시도하세요.";
 
-function Estimate({ model, batch, images, snapshot }: {
-  model: ModelPreset; batch: Preview["batch"]; images: number; snapshot: Preview;
-}) {
-  const selected = estimateAi(model, groupImages(batch.map(item => item.images)), snapshot.usage);
-  const line = (label: string, pairs: number, pages: number, estimate: ReturnType<typeof estimateAi>) =>
-    `${label} ${pairs}쌍 · ${pages}장  예상 ${usd(estimate.cost)}` +
-    (estimate.measured ? ` · ${estimate.measured}쌍 실측 반영` : "");
-  const hint = [line("이번 선택", batch.length, images, selected)];
-  if (snapshot.counts.waiting && snapshot.waitingGroups) {
-    hint.push(line("미분석 전체", snapshot.counts.waiting, snapshot.waitingImages,
-      estimateAi(model, snapshot.waitingGroups, snapshot.usage)));
-  }
-  return <output className="ai-cost" title={hint.join("\n")}>예상 <b>{usd(selected.cost)}</b></output>;
-}
-
-export function OverlapAiPanel({ view, setView, onReview, onRows, omitted, setOmitted, onSequence, sequenceBusy, applyingReviews, failedReviews }: Props) {
+export function OverlapAiPanel({ view, setView, onReview, onRows, onSequence, onSettings, analysisVersion, sequenceBusy, applyingReviews, failedReviews }: Props) {
   const { options, filter } = view;
   const [snapshot, setSnapshot] = useState<Preview>();
   const [progress, setProgress] = useState<Progress>();
   const [refresh, reload] = useState(0);
   const [settled, refreshResults] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
-  const lastQuery = useRef<{ view: AiView; refresh: number } | null>(null);
+  const lastQuery = useRef<{ view: AiView; refresh: number; limit: number } | null>(null);
   const previousApplying = useRef(applyingReviews);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  // A drag changes this run only. A settings change replaces the options object.
+  const [budget, setBudget] = useState<{ options: Options; images: number }>();
+  const target = budget?.options === options ? budget.images : options.images;
+  const limit = target || options.images;
   const [loading, setLoading] = useState(true);
-  const keyInput = useRef<HTMLInputElement>(null);
   const busy = Boolean(progress?.running);
   useEffect(() => {
     if (!onRows || loading || !snapshot) return;
@@ -57,24 +47,15 @@ export function OverlapAiPanel({ view, setView, onReview, onRows, omitted, setOm
   }, [onRows, loading, snapshot?.rows]);
   const models = snapshot?.models ?? [];
   const selected = models.find(m => m.id === options.model);
-  const keyProvider = selected && credentialProvider[selected.provider];
   const modelName = (id: string | null) => models.find(m => m.id === id)?.name
     ?? (id === "gpt-5.4-mini" ? "GPT-5.4 mini" : id);
-  const fresh = Boolean(selected && snapshot?.model === options.model);
+  const fresh = Boolean(selected && snapshot?.model === options.model && lastQuery.current?.view === view && lastQuery.current.limit === limit);
   const locked = busy || saving || loading || refreshing || !fresh;
-  const keySaved = fresh && snapshot?.keySaved;
-  const valid = [options.difference, options.requests, options.images].every(validLimit);
+  const keySaved = snapshot?.model === options.model && snapshot.keySaved;
+
   const update = (values: Partial<AiView>) => setView({ ...view, page: 1, ...values });
-  const limits = (values: Partial<Options>) => {
-    saveAiLimits(values);
-    window.dispatchEvent(new CustomEvent("atsumi-overlap-ai-options", { detail: values.model ?? options.model }));
-    update({ options: { ...options, ...values } });
-  };
+
   const refreshData = () => reload(i => i + 1);
-  useEffect(() => {
-    window.addEventListener("atsumi-overlap-ai-status", refreshData);
-    return () => window.removeEventListener("atsumi-overlap-ai-status", refreshData);
-  }, []);
 
   // A comparison must not unmount the drawer or reset its list. Once a
   // decision settles, update the local preview in place without sending images.
@@ -90,17 +71,17 @@ export function OverlapAiPanel({ view, setView, onReview, onRows, omitted, setOm
     setError("");
     setLoading(!inPlace);
     setRefreshing(inPlace);
-    if (!valid) return;
     const timer = window.setTimeout(() => {
-      overlapAi.preview(view).then(next => {
+      overlapAi.preview({ ...view, options: { ...options, images: limit } }).then(next => {
         if (!current) return;
-        lastQuery.current = { view, refresh };
+        lastQuery.current = { view, refresh, limit };
         setRefreshing(false);
         setSnapshot(next);
         setProgress(next.progress);
         setLoading(false);
       }).catch(err => {
         if (!current) return;
+        lastQuery.current = null;
         setRefreshing(false);
         if (!inPlace) setSnapshot(undefined);
         setError(message(err));
@@ -108,7 +89,7 @@ export function OverlapAiPanel({ view, setView, onReview, onRows, omitted, setOm
       });
     }, 120);
     return () => { current = false; window.clearTimeout(timer); };
-  }, [view, refresh, valid, settled]);
+  }, [view, refresh, limit, settled, analysisVersion]);
 
   useEffect(() => {
     if (!busy) return;
@@ -130,23 +111,11 @@ export function OverlapAiPanel({ view, setView, onReview, onRows, omitted, setOm
     return () => { current = false; window.clearTimeout(timer); };
   }, [busy]);
 
-  const batch = (snapshot?.batch ?? []).filter(item => !omitted.has(item.candidateId));
-  const images = batch.reduce((sum, item) => sum + item.images, 0);
-  const changeKey = async (remove: boolean) => {
-    if (locked) return;
-    const input = keyInput.current;
-    const key = input?.value.trim();
-    if (!remove && !key) { input?.focus(); return; }
-    setSaving(true);
-    if (input) input.value = "";
-    try {
-      await overlapAi.key(options.model, remove ? null : key!);
-      window.dispatchEvent(new CustomEvent("atsumi-overlap-ai-options", { detail: options.model }));
-      setLoading(true);
-      refreshData();
-    } catch { setError("키를 변경하지 못했습니다. API 키와 Windows 사용자 권한을 확인하세요."); }
-    finally { setSaving(false); }
-  };
+  const steps = useMemo(() => snapshot && selected ? budgetSteps(snapshot, selected) : [], [snapshot, selected]);
+  const count = budgetIndex(steps, target);
+  const step = steps[count];
+  const quoted = count > 0 && count === snapshot?.requests && step?.images === snapshot?.images;
+
   const classify = async (row: AiRow, category: Category | null) => {
     if (locked || !row.evidence) return;
     setError("");
@@ -158,12 +127,12 @@ export function OverlapAiPanel({ view, setView, onReview, onRows, omitted, setOm
     finally { setSaving(false); }
   };
   const run = async () => {
-    if (!snapshot || locked || !batch.length || !snapshot.keySaved || !valid) return;
+    if (!snapshot || locked || !snapshot.keySaved || !quoted) return;
     setError("");
     setSaving(true);
     try {
-      const next = await overlapAi.start(snapshot.token, options.model, batch.map(item => item.candidateId));
-      window.dispatchEvent(new Event("atsumi-overlap-classification-started"));
+      const next = await overlapAi.start(snapshot.token, options.model, snapshot.batch.slice(0, count).map(item => item.candidateId));
+      setBudget(undefined);
       setProgress(next);
       if (!next.running) refreshData();
     } catch (err) { setError(message(err)); }
@@ -176,146 +145,90 @@ export function OverlapAiPanel({ view, setView, onReview, onRows, omitted, setOm
       if (!next.running) refreshData();
     } catch (err) { setError(message(err)); }
   };
-  const waiting = snapshot?.counts.waiting ?? 0;
+
   const pages = Math.ceil((snapshot?.filtered ?? 0) / 20);
   const total = Object.values(snapshot?.counts ?? {}).reduce((a, b) => a + b, 0);
 
-  const ready = !busy && !loading && valid && fresh && snapshot && selected;
-  return <section className="overlap-ai" aria-label="중복 갤러리 AI 분류">
-    <div className="ai-results-heading">
-      <strong>수동 검토 {snapshot && <b>{total}쌍</b>}</strong>
-      <button type="button" className="text-button" title="AI 요청·응답 로그 폴더 열기"
-        onClick={() => void overlapAi.openLogs().catch(err => setError(message(err)))}>
-        <FluentIcon glyph="\uE8B7" />로그 폴더
-      </button>
-      <button type="button" className="text-button" disabled={busy || saving || !valid || loading}
-        onClick={refreshData}><FluentIcon glyph="\uE72C" />새로 고침</button>
-    </div>
+  return <section className="overlap-ai" aria-label="판본 분석 결과">
     <div className="ai-settings">
-      <details className="ai-options" open={settingsOpen || !keySaved || !valid}
-        onToggle={e => { if (keySaved && valid) setSettingsOpen(e.currentTarget.open); }}>
-        <summary>
-          <FluentIcon glyph="\uE713" />
-          <strong>{selected?.name ?? "모델"}</strong>
-          <span>{fresh && !keySaved ? "API 키 등록" : "모델·키 설정"} · 쌍당 {options.difference}장 이하</span>
-        </summary>
-        <div className="ai-controls">
-          {selected && <>
-            <label className="ai-model">AI 모델
-              <select aria-label="AI 모델" value={options.model} disabled={busy || saving}
-                onChange={e => {
-                  if (keyInput.current) keyInput.current.value = "";
-                  setLoading(true);
-                  limits({ model: e.target.value });
-                }}>
-                {Array.from(new Set(models.map(m => m.provider))).map(company =>
-                  <optgroup key={company} label={company}>
-                    {models.filter(m => m.provider === company).map(m =>
-                      <option key={m.id} value={m.id}>{m.provider} · {m.name} ({m.tier})</option>)}
-                  </optgroup>)}
-              </select>
-            </label>
-            <div className="ai-credential" key={options.model + String(keySaved)}>
-              <span>회사별 API 키 · {keyProvider} · {fresh ? keySaved ? "등록됨" : "등록 필요" : "확인 중"}</span>
-              <div className="ai-key">
-                <input type="password" aria-label={"회사별 API 키 · " + keyProvider} placeholder={keyProvider + " 키 입력"} ref={keyInput}
-                  autoComplete="off" spellCheck={false} disabled={locked} maxLength={512} />
-                <button type="button" className="mini-command" disabled={locked} onClick={() => void changeKey(false)}>저장</button>
-                {keySaved && <button type="button" className="mini-command" disabled={locked} onClick={() => void changeKey(true)}>키 삭제</button>}
-              </div>
-              <p>모델에 따라 전환 · Windows 계정 암호화</p>
-            </div>
-          </>}
-          <div className="ai-limits" onFocus={() => setSettingsOpen(true)}>
-            {([["difference", "쌍당 차이", "A+B"], ["requests", "전체 쌍", "쌍"], ["images", "전체 이미지", "장"]] as const).map(([field, label, unit]) =>
-              <label key={field}>{label}
-                <span><input type="number" min={1} step={1} aria-label={label} disabled={busy || saving}
-                  value={options[field] || ""} onChange={e => limits({ [field]: Number(e.target.value) })} />
-                  <small>{unit}</small>
-                </span>
-              </label>)}
-          </div>
-          {!valid && <p role="alert">각 항목에 1 이상의 정수를 입력하세요.</p>}
-          {(snapshot?.counts.unavailable || view.retry) && <label className="ai-check">
-            <input type="checkbox" checked={view.retry} disabled={locked} onChange={e => update({ retry: e.target.checked })} />
-            검증 보류 재시도
-          </label>}
-        </div>
-      </details>
-      {ready && !!snapshot.requests && <div className="ai-plan">
-        <details className="ai-batch">
-          <summary><span>선택 <b>{batch.length}쌍</b> · 최대 {images}장</span></summary>
-          <div className="ai-choices">
-            {snapshot.batch.map(item => <label className="ai-check" key={item.candidateId}>
-              <input type="checkbox" checked={!omitted.has(item.candidateId)} disabled={locked}
-                onChange={e => {
-                  const next = new Set(omitted);
-                  if (e.target.checked) next.delete(item.candidateId); else next.add(item.candidateId);
-                  setOmitted(next);
-                }} />
-              #{item.a} ↔ #{item.b}<span>{item.images}장</span>
-            </label>)}
-          </div>
-        </details>
-        <Estimate model={selected} batch={batch} images={images} snapshot={snapshot} />
-      </div>}
-      {!busy && <>
-        {ready && !snapshot.requests && <p>{waiting ? "전체 이미지 수가 한 쌍의 차이보다 적습니다" : "새 분석 대상 없음"}</p>}
-        {ready && batch.length > 0 && <>
-          <p className="ai-transfer">차이 이미지(긴 변 최대 1024px)·쪽 정보 → {selected.provider} · <strong>유료</strong></p>
-          {selected.provider === "Google" && <p>Google 무료 등급은 전송 내용을 제품 개선에 사용할 수 있습니다.</p>}
-        </>}
-        <button type="button" className="primary-button ai-start"
-          disabled={locked || !keySaved || !batch.length || !valid} onClick={() => void run()}>
-          {loading && valid ? "대상 확인 중…" : batch.length && valid ? `분석 시작 · ${batch.length}쌍` : "분석 시작"}
+      {!busy && <div className="ai-actions">
+        <button type="button" className="text-button ai-model-link" disabled={saving || !onSettings} onClick={onSettings}
+          aria-label={"AI 설정 · " + (selected?.name ?? options.model)}
+          title="설정 → Hitomi → 다운로드와 판본">
+          <FluentIcon glyph="\uE713" /><span>{selected?.name ?? options.model}</span>
         </button>
-      </>}
-      {progress && progress.total > 0 && <div className="ai-progress" role="status">
-        <strong>{busy ? progress.stopping ? "중단 중" : retryStatus(progress) ?? "분석 중" : progress.stopping || progress.error ? "중단됨" : "분석 완료"}
-          {" "}{progress.done}/{progress.total}쌍{progress.skipped > 0 && ` · 건너뜀 ${progress.skipped}쌍`}</strong>
-        <span title={modelName(progress.model) ?? undefined}>{progress.calls}회{progress.retries ? ` · 재시도 ${progress.retries}회` : ""} · {progress.images}장 · {progress.tokens.toLocaleString()} 토큰</span>
-        {busy && <><progress value={progress.done + progress.skipped} max={progress.total} />
-          <button type="button" className="mini-command" title={progress.retryAtMs ? "자동 재개를 취소합니다." : "현재 요청까지 마치고 중단합니다."}
-            disabled={progress.stopping} onClick={() => void stop()}>분석 중단</button>
-        </>}
-        {progress.error && <p role="alert">{progress.error}</p>}
+        {step && <output className="ai-cost" title={`${count}세트 · 최대 ${step.images}장 (가독성 최대 ${step.reading}장 포함) · 최대 ${step.calls}회\n관련 판본의 중복 이미지와 불필요한 샘플은 전송하지 않습니다.`}>
+          예상 <b>{usd(step.cost)}</b>
+        </output>}
+        {snapshot?.model === options.model && !keySaved && steps.length > 1 && onSettings
+          ? <button type="button" className="mini-command" onClick={onSettings}>API 키 등록 필요</button>
+          : <button type="button" className="primary-button ai-start"
+              title={selected ? selected.provider + " 유료 분석 · 차이 1024px · 필요 시 가독성 2048px" : undefined}
+              disabled={locked || !keySaved || !quoted} onClick={() => void run()}>
+              {loading ? "확인 중…" : "분석 시작"}
+            </button>}
       </div>}
+      {!busy && step && <AnalysisBudget steps={steps} index={count} disabled={saving || loading}
+        onChange={images => { if (images !== target) setBudget({ options, images }); }} />}
+      {busy && progress && <div className="ai-progress" role="status">
+        <strong>{progress.stopping ? "중단 중" : retryStatus(progress) ?? "분석 중"} {progress.done + progress.skipped}/{progress.total}세트</strong>
+        <progress value={progress.done + progress.skipped} max={progress.total || 1} />
+        <button type="button" className="mini-command" title={progress.retryAtMs ? "자동 재개를 취소합니다." : "현재 요청까지 마치고 중단합니다."}
+          disabled={progress.stopping} onClick={() => void stop()}>분석 중단</button>
+      </div>}
+      {progress?.error && progress.model === options.model && fresh && keySaved && <p role="alert">{progress.error}</p>}
       {error && <p role="alert">{error}</p>}
     </div>
-    {snapshot && <div className="ai-filters" data-wide={total >= 1000} role="group" aria-label="분류 결과 필터">
-      <button type="button" className="mini-command" aria-pressed={!filter} disabled={busy || saving}
-        onClick={() => update({ filter: null })}><span>전체</span> <b>{total}</b></button>
-      {(Object.keys(categoryLabels) as Category[]).filter(c => snapshot.counts[c] || c === filter).map(c =>
-        <button key={c} type="button" className="mini-command" aria-pressed={filter === c} disabled={busy || saving}
-          onClick={() => update({ filter: c })}><span>{categoryLabels[c]}</span> <b>{snapshot.counts[c] ?? 0}</b></button>)}
-    </div>}
-    {snapshot && !loading && filter && onSequence && snapshot.reviewIds.length > 0 &&
-      <button type="button" className="mini-command" disabled={locked || sequenceBusy}
-        title="선택한 분류가 있는 검토 전체를 엽니다. 한 검토에 여러 판본이 포함될 수 있습니다."
-        onClick={() => onSequence(snapshot.reviewIds)}>
-        {categoryLabels[filter]} · {snapshot.reviewIds.length}건 순차 검토
-      </button>}
+    <div className="ai-filters">
+      {snapshot && (total > 0 || filter) && <select aria-label="분류 결과 필터" value={filter ?? ""} disabled={busy || saving}
+        onChange={event => update({ filter: (event.target.value || null) as Category | null })}>
+        <option value="">전체 {total}</option>
+        {(Object.keys(categoryLabels) as Category[]).filter(c => snapshot.counts[c] || c === filter).map(c =>
+          <option key={c} value={c}>{categoryLabels[c]} {snapshot.counts[c] ?? 0}</option>)}
+      </select>}
+      {onSequence && (!filter ? !snapshot || total > 0 : !!snapshot?.reviewIds.length) &&
+        <button type="button" className="mini-command" disabled={sequenceBusy || saving || busy || (!!filter && locked)}
+          title="현재 분류의 대기 판본을 순서대로 엽니다."
+          onClick={() => onSequence(filter ? snapshot?.reviewIds : undefined)}>
+          <FluentIcon glyph="\uE8FD" />순차 검토
+        </button>}
+      <button type="button" className="text-button" aria-label="새로 고침" title="새로 고침"
+        disabled={busy || saving || loading} onClick={refreshData}><FluentIcon glyph="\uE72C" /></button>
+    </div>
+    {(view.retry || (filter === "unavailable" && !!snapshot?.counts.unavailable)) && <label className="ai-check">
+      <input type="checkbox" checked={view.retry} disabled={locked} onChange={e => update({ retry: e.target.checked })} />
+      검증 보류 재시도
+    </label>}
     {snapshot && !loading && <div className="ai-results">
-      {snapshot.rows.map(row => {
+      {snapshot.rows.map((row, index) => {
         const pairs = scenePairs(row);
         const paired = pairs.length;
         const aGap = row.aUnique - paired, bGap = row.bUnique - paired;
-        return <article key={row.candidateId}>
+        return <article key={row.candidateId} data-activity-review={row.reviewId} data-candidate={row.candidateId}
+          data-revision={row.revision} data-a={row.a} data-b={row.b}>
         <div className="ai-pair">
-          <strong data-category={row.category}>{row.originalCategory ? "내 분류 · " : row.ai && "AI · "}{categoryLabels[row.category]}</strong>
+          <strong data-activity-gallery={row.b} data-category={row.category}>{analysisLabel(row)}</strong>
           {applyingReviews?.has(row.reviewId) ? <span role="status">적용 중</span>
             : failedReviews?.has(row.reviewId) ? <strong title={failedReviews.get(row.reviewId)}>재검토 필요</strong>
-            : row.ai && <span className="ai-suggestion">{aiSuggestion(row)}</span>}
-          <button type="button" className="mini-command" onClick={() => onReview(row)}>비교</button>
+            : row.colorIncoming !== undefined ? <span className="ai-suggestion" data-activity-gallery={row.b}>{editionText(row.colorIncoming ? "A 흑백 · B 컬러" : "A 컬러 · B 흑백", row.a, row.b)}</span>
+            : row.appDecision ? <span className="ai-suggestion" data-activity-gallery={row.b}>{editionText(appDecisionLabels[row.appDecision], row.a, row.b)}</span>
+            : row.category === "over" ? <span className="ai-suggestion" data-activity-gallery={row.b}>차이 {row.aUnique + row.bUnique}장 · 미전송</span>
+            : row.ai && <span className="ai-suggestion" data-activity-gallery={row.b}>{editionText(aiSuggestion(row), row.a, row.b)}</span>}
+          <button type="button" className="mini-command" onClick={() => onReview(row, [
+            ...snapshot.rows.slice(index + 1).map(focus => ({ reviewId: focus.reviewId, incomingGalleryId: focus.b, focus })),
+            ...(snapshot.following ?? []).map(([reviewId, incomingGalleryId, candidateId]) => ({ reviewId, incomingGalleryId, candidateId })),
+          ])}>비교</button>
         </div>
         <div className="ai-alignment">
-          <span>A #{row.a} <b data-gap={aGap > 0}>{paired === 1 && !aGap ? pairs[0]!.a + "쪽" : "+" + aGap}</b></span>
-          <span>대응 {row.matched + paired}</span>
-          <span>B #{row.b} <b data-gap={bGap > 0}>{paired === 1 && !bGap ? pairs[0]!.b + "쪽" : "+" + bGap}</b></span>
+          <span data-activity-gallery={row.a}>A #{row.a} <b data-gap={aGap > 0}>{paired === 1 && !aGap ? pairs[0]!.a + "쪽" : "+" + aGap}</b></span>
+          <span>대응 {row.matched + paired}
+            {paired > 0 && <small>앱 {row.matched} + {row.originalCategory ? "직접" : "AI"} {paired}</small>}
+          </span>
+          <span data-activity-gallery={row.b}>B #{row.b} <b data-gap={bGap > 0}>{paired === 1 && !bGap ? pairs[0]!.b + "쪽" : "+" + bGap}</b></span>
         </div>
-        {(row.ai || row.pages.length > 0 || row.category === "unavailable") && <details className="ai-evidence">
-          <summary><span>근거 · {row.ai ? modelName(row.model) ?? "AI" : "로컬"}{row.tokens != null && ` · ${row.tokens} 토큰`}</span></summary>
-          {row.ai && row.evidence && <label>내 분류
+        {(row.reason || row.ai || row.pages.length > 0) && <details className="ai-evidence">
+          <summary><span>근거 · {row.ai ? modelName(row.model) ?? "AI" : "앱"}{row.tokens != null && ` · ${row.tokens} 토큰`}</span></summary>
+          {row.ai && !row.appDecision && row.evidence && <label>내 분류
             <select disabled={locked || applyingReviews?.has(row.reviewId)}
               value={row.originalCategory ? row.category : ""}
               onChange={event => void classify(row, (event.target.value || null) as Category | null)}>
@@ -326,14 +239,15 @@ export function OverlapAiPanel({ view, setView, onReview, onRows, omitted, setOm
               <option value="review">추가 확인</option>
             </select>
           </label>}
-          {row.readability && <p>가독성 · {modelName(row.readability.model)} · {row.readability.confidence}% · {row.readability.reason}</p>}
-          <p>{row.reason}</p>
-          {aiDetail(row).map((detail, i) => <p key={i}>{detail}</p>)}
+          {row.readability && <p data-activity-gallery={row.b}>가독성 · {editionText(readabilityScores(row.readability) || modelName(row.readability.model) || "", row.a, row.b)}
+            {" · "}확신도 {row.readability.confidence}% · {row.readability.reason}</p>}
+          <p data-activity-gallery={row.b}>{editionText(row.reason, row.a, row.b)}</p>
+          {aiDetail(row).map((detail, i) => <p key={i} data-activity-gallery={row.pages[i]?.side === "A" ? row.a : row.b}>{editionText(detail, row.a, row.b)}</p>)}
         </details>}
         </article>;
       })}
-      {!snapshot.rows.length && <p>해당하는 비교 쌍이 없습니다.</p>}
-      {pages > 1 && <nav className="ai-pages" aria-label="AI 분류 결과 이동">
+      {!snapshot.rows.length && <p>{filter ? "해당하는 비교 쌍이 없습니다." : "검토 대기 중인 판본이 없습니다."}</p>}
+      {pages > 1 && <nav className="ai-pages" aria-label="판본 분석 결과 이동">
         <button type="button" className="mini-command" disabled={snapshot.page <= 1 || busy} onClick={() => update({ page: snapshot.page - 1 })}>이전</button>
         <span>{snapshot.page} / {pages}</span>
         <button type="button" className="mini-command" disabled={snapshot.page >= pages || busy} onClick={() => update({ page: snapshot.page + 1 })}>다음</button>

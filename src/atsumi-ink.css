@@ -332,7 +332,6 @@ textarea:focus-visible {
   border-color: color-mix(in srgb, var(--accent-rose) 34%, var(--line));
 }
 
-.select-control select,
 .settings-select-control select,
 .setting-row input:not([type="range"]),
 .search-rule-fields textarea {
@@ -727,14 +726,8 @@ dialog::backdrop {
   border-color: var(--line-strong);
 }
 
-/* Danbooru keeps teal as source identity without replacing Atsumi Ink. */
-
-.danbooru-workspace {
-  color: var(--text);
-  background:
-    radial-gradient(circle at 78% -10%, rgba(99, 183, 180, 0.075), transparent 34%),
-    var(--workspace);
-}
+/* Danbooru uses the same Ink surfaces and Rose selections. */
+.danbooru-workspace { color: var(--text); background: var(--workspace); }
 
 .danbooru-header {
   border-color: var(--line);
@@ -785,18 +778,6 @@ dialog::backdrop {
   background: var(--surface-hover);
 }
 
-.danbooru-filter-button:hover,
-.danbooru-filter-button.is-active {
-  color: var(--text);
-  background: var(--source-teal-soft);
-  border-color: color-mix(in srgb, var(--source-teal) 56%, var(--line));
-}
-
-.danbooru-filter-button > span {
-  color: var(--ink-canvas);
-  background: var(--source-teal);
-}
-
 .danbooru-filter-panel {
   background: var(--surface-raised);
   border-color: var(--line-strong);
@@ -818,12 +799,6 @@ dialog::backdrop {
   color: var(--text);
 }
 
-.danbooru-result-count {
-  color: var(--source-teal);
-  background: var(--source-teal-soft);
-  border-color: color-mix(in srgb, var(--source-teal) 42%, var(--line));
-}
-
 .danbooru-card {
   border-radius: 10px;
   box-shadow: 0 7px 20px rgba(0, 0, 0, 0.24);
@@ -831,7 +806,7 @@ dialog::backdrop {
 }
 
 .danbooru-card:hover {
-  border-color: color-mix(in srgb, var(--source-teal) 46%, var(--line-strong));
+  border-color: color-mix(in srgb, var(--accent-rose-strong) 46%, var(--line-strong));
   box-shadow: 0 11px 26px rgba(0, 0, 0, 0.36);
   transform: none;
 }
@@ -846,7 +821,7 @@ dialog::backdrop {
 }
 
 .danbooru-card-title:hover {
-  color: var(--source-teal);
+  color: var(--accent-rose-strong);
 }
 
 .danbooru-card-metrics,
@@ -907,9 +882,9 @@ dialog::backdrop {
 }
 
 .danbooru-tag-section button:hover {
-  color: var(--source-teal);
+  color: var(--accent-rose-strong);
   background: var(--surface-hover);
-  border-color: color-mix(in srgb, var(--source-teal) 48%, var(--line));
+  border-color: color-mix(in srgb, var(--accent-rose-strong) 48%, var(--line));
 }
 
 .danbooru-tag-section button.is-favorite {
@@ -1075,76 +1050,32 @@ dialog::backdrop {
   fill: none; stroke: var(--source-teal); stroke-width: 2; transform: rotate(-90deg);
 }
 
-/* Across workspaces, keep the scope switch anchored below the same search row. */
-.workspace-segments {
-  display: inline-grid;
-  grid-auto-flow: column;
-  grid-auto-columns: 1fr;
-  width: max-content;
-  max-width: 100%;
-  padding: 3px;
-  gap: 2px;
-  align-items: center;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--workspace);
-}
-
-.workspace-segments[role="group"] > button {
-  display: inline-flex;
-  justify-content: center;
-  align-items: center;
-  min-width: 76px;
-  min-height: 32px;
-  height: 32px;
-  padding: 0 12px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  color: var(--text-soft);
-  background: transparent;
-  box-shadow: none;
-  font-size: var(--font-size-min);
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-}
-.workspace-segments[role="group"] > button[aria-pressed="false"]:enabled:hover {
-  color: var(--text);
-  background: var(--surface-hover);
-}
-.workspace-segments[role="group"] > button[aria-pressed="true"] {
-  color: var(--accent-rose-strong);
-  background: var(--accent-rose-soft);
-  border-color: var(--accent-rose);
-}
-.workspace-segments[role="group"] > button:focus-visible {
-  outline: 2px solid var(--accent-rose-strong);
-  outline-offset: 1px;
-}
-
 :is(.pinterest-toolbar, .pixiv-toolbar):has(+ .favorites-heading, + .workspace-account-row:not(:empty)) {
   margin-bottom: 12px;
 }
 .favorites-heading { min-height: 92px; }
-/* Image library view choices. The highlight moves inside a fixed grid. */
 .rose-switch {
-  --segment-width: 70px;
+  --segment-width: 54px;
+  font-size: var(--tool-size);
   position: relative;
   isolation: isolate;
   display: inline-grid;
-  grid-template-columns: repeat(var(--segments), minmax(0, 1fr));
+  /* Grow all cells together when a localized count needs more room. */
+  grid-template-columns: repeat(var(--segments), minmax(var(--segment-width), 1fr));
   flex: none;
-  width: calc(6px + var(--segment-width) * var(--segments));
+  width: max-content;
   max-width: 100%;
-  height: 34px;
+  height: var(--tool-height);
   gap: 0;
   padding: 3px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--tool-radius);
   background: #2c2932;
 }
-.rose-switch.workspace-segments { --segment-width: 112px; }
-.rose-switch.gallery-grouping-control { --segment-width: 96px; }
+.rose-switch:is(.mado-layout-options, .youtube-viewing-mode, .soop-mode, .streaming-watch-modes) { --segment-width: 88px; }
+.rose-switch.workspace-segments,
+.rose-switch.gallery-grouping-control { --segment-width: 68px; }
+.rose-switch.workspace-segments:has(.rose-switch-count) { --segment-width: 88px; }
 .rose-switch:has(> button[aria-pressed="true"])::before {
   content: "";
   position: absolute;
@@ -1164,19 +1095,20 @@ dialog::backdrop {
   min-width: 0;
   height: 100%;
   min-height: 0;
-  gap: 6px;
-  padding: 0 2px;
+  gap: 4px;
+  padding: 0 5px;
   border: 0;
   border-radius: 4px;
   color: #c2bccb;
   background: transparent;
   box-shadow: none;
-  font-size: 13px;
+  font-size: var(--tool-size);
   font-weight: 500;
   line-height: 1.2;
   white-space: nowrap;
   transition: background-color 110ms ease, color 110ms ease;
 }
+.rose-switch:is(.youtube-categories, .soop-browse-scope) > button[aria-pressed] { padding-inline: 9px; }
 .rose-switch[role="group"] > button[aria-pressed="true"] {
   color: #25161f;
   font-weight: 700;
@@ -1195,9 +1127,7 @@ dialog::backdrop {
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
-@media (pointer: coarse) {
-  .rose-switch { height: 50px; }
-}
+.rose-switch[role="group"] > button:disabled { opacity: .6; cursor: default; }
 @media (prefers-reduced-motion: reduce) {
   .rose-switch:has(> button[aria-pressed="true"])::before,
   .rose-switch[role="group"] > button[aria-pressed] { transition: none; }
@@ -1213,21 +1143,13 @@ dialog::backdrop {
 }
 :is(.favorites-controls, .workspace-account-row) > :is(.pinterest-account, .pixiv-account-controls) {
   min-width: 0;
-  min-height: 40px;
-  gap: 8px;
-  font-size: var(--font-size-min);
-}
-:is(.favorites-controls, .workspace-account-row) :is(.pinterest-account, .pixiv-account-controls) > button {
-  min-width: 64px;
-  height: 32px;
-  min-height: 32px;
-  padding: 0 10px;
-  border-radius: 8px;
+  min-height: var(--tool-height);
+  gap: var(--tool-gap);
   font-size: var(--font-size-min);
 }
 .pinterest-account-error { overflow-wrap: anywhere; }
 
-.heading-actions.download-actions { gap: 16px; }
+.heading-actions.download-actions { gap: var(--tool-gap); }
 .download-inspections {
   display: flex;
   flex-wrap: wrap;
@@ -1255,19 +1177,162 @@ header.library-toolbar {
   gap: 8px;
   margin-left: auto;
 }
-header.library-toolbar > button,
-.library-toolbar .library-actions button {
-  display: inline-flex;
-  justify-content: center;
-  align-items: center;
-  height: 32px;
-  min-height: 32px;
-  min-width: 116px;
-  padding: 0 10px;
-  font-size: var(--font-size-min);
-  font-weight: 600;
-  line-height: 18px;
-  border-radius: 8px;
-  white-space: nowrap;
+
+/* List commands are peers of the view switches. Keep these selectors local to
+   app-owned tools so site content, players, X and settings retain their sizing. */
+:root {
+  --tool-height: 40px;
+  --tool-size: 16px;
+  --tool-radius: 8px;
+  --tool-gap: 8px;
+  --tool-inset: 12px;
+  --tool-compact-height: 32px;
+  --tool-compact-size: 14px;
 }
-.library-toolbar .library-actions > button:first-child:not(:only-child) { min-width: 106px; }
+@media (pointer: coarse) {
+  :root { --tool-height: 50px; }
+}
+
+:is(
+  .app-shell[data-hitomi-view] .heading-actions, .selection-slot .selection-toolbar,
+  .gallery-grouping-toolbar, .pair-compare-panel, .result-details-popover,
+  .danbooru-filter-popover > footer
+) .text-button,
+:is(
+  .text-button[data-tour="hitomi-auto-find-refresh"],
+  .danbooru-search-tools .danbooru-filter-button,
+  .danbooru-detail > footer > .primary-button,
+  .pinterest-workspace .pinterest-official-tools > button,
+  .pinterest-workspace .pinterest-toolbar > .secondary-button,
+  .pinterest-boards-toolbar > .secondary-button, .pinterest-detail > header > .secondary-button,
+  .pinterest-workspace .pinterest-account > button, .pixiv-workspace .pixiv-account-controls > button,
+  .pinterest-workspace .pinterest-selection > button, .pinterest-workspace .pinterest-batch > button,
+  .pinterest-removed-tools > button, .pinterest-removed > footer > button, .pinterest-message > button,
+  .pinterest-detail > footer > .primary-button,
+  .pixiv-selection-bar > button, .pixiv-discovery-section > header > button,
+  .pixiv-detail .pixiv-detail-actions > button,
+  .soop-multi-bar > button, .youtube-selection > button,
+  .soop-detail-actions > button, .youtube-detail-actions > button,
+  .platform-media-error > button, .library-work-panel > button,
+  .library-toolbar > button, .library-toolbar .library-actions > button,
+  .connection-setup .official-browser-account > button, .youtube-connection-account > button,
+  .soop-connection-setup .soop-connection-account > button
+) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--tool-gap);
+  width: auto;
+  min-width: var(--tool-height);
+  height: var(--tool-height);
+  min-height: var(--tool-height);
+  padding: 0 var(--tool-inset);
+  font: inherit;
+  font-size: var(--tool-size);
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  color: var(--text-soft);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--tool-radius);
+  box-shadow: none;
+
+  &:enabled:hover {
+    color: var(--text);
+    background: var(--surface-hover);
+    border-color: var(--line-strong);
+  }
+  &:is(.primary, .primary-button, .pixiv-save-button):not(.is-complete) {
+    color: var(--brand-on-ink);
+    background: var(--brand-ink);
+    border-color: var(--line-strong);
+  }
+  &:is(.primary, .primary-button, .pixiv-save-button):enabled:hover { background: var(--brand-ink-hover); }
+  &:is(.is-active, [aria-expanded="true"]) {
+    color: var(--primary-strong);
+    background: var(--primary-soft);
+    border-color: var(--primary);
+  }
+  &[aria-pressed="true"] { color: var(--favorite); }
+  &.is-complete { color: var(--success); }
+  &:is(.danger-button, .danger) { color: var(--danger); border-color: var(--danger); }
+  &:focus-visible { outline: 2px solid var(--primary-strong); outline-offset: 2px; }
+  &:disabled { cursor: default; opacity: .5; }
+  &[hidden] { display: none; }
+}
+
+:is(.pinterest-workspace .pinterest-official-tools, .youtube-detail-actions) > button[aria-label] {
+  width: var(--tool-height);
+  padding: 0;
+}
+:is(.pinterest-selection, .pixiv-selection-bar, .youtube-selection, .soop-multi-bar, .pinterest-official-tools) {
+  flex-wrap: wrap;
+  gap: var(--tool-gap);
+}
+
+/* Native and custom selects use the same label, divider, and baseline. */
+.select-control,
+.atsumi-dropdown.is-toolbar .atsumi-dropdown-trigger {
+  height: var(--tool-height);
+  min-height: var(--tool-height);
+  font-size: var(--tool-size);
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--text);
+  border-radius: var(--tool-radius);
+  border-color: var(--line);
+  background: var(--surface);
+  box-shadow: none;
+}
+.atsumi-dropdown.is-toolbar .atsumi-dropdown-trigger { gap: var(--tool-gap); padding: 0 10px; }
+.select-control:hover,
+.atsumi-dropdown.is-toolbar .atsumi-dropdown-trigger:hover {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+.atsumi-dropdown.is-toolbar .atsumi-dropdown-trigger:is(:focus-visible, [aria-expanded="true"]) {
+  border-color: var(--primary);
+  background: var(--surface-hover);
+}
+.atsumi-dropdown-menu[data-variant="toolbar"] {
+  background: var(--surface-raised);
+  border-color: var(--line-strong);
+}
+.atsumi-dropdown-menu[data-variant="toolbar"] > button {
+  min-height: var(--tool-height);
+  font-size: var(--tool-size);
+}
+
+.app-shell[data-hitomi-view] .context-row { gap: var(--tool-gap); }
+.app-shell[data-hitomi-view="downloads"] .context-row {
+  container: download-tools / inline-size;
+  flex-wrap: wrap;
+}
+@container download-tools (max-width: 765px) {
+  .rose-switch.gallery-display-mode-control { --segment-width: 48px; }
+  .rose-switch.gallery-grouping-control { --segment-width: 60px; }
+  .select-control label:not(.sr-only) { padding-inline: 7px; }
+}
+.app-shell[data-hitomi-view="downloads"] .result-details { margin-left: auto; }
+.result-details > summary, .explore-visibility { min-height: var(--tool-height); }
+.result-details > summary { padding-left: 0; }
+
+/* Live setup preserves its green start and red exit actions. */
+:is(.connection-setup, .youtube-connection-setup, .soop-connection-setup)
+  :is(.connection-session-actions, .youtube-session-actions, .soop-connection-session-actions) > button,
+:is(.mado-broadcast-select, .youtube-broadcast-select, .soop-broadcast-select) > span > select {
+  height: var(--tool-height);
+  min-height: var(--tool-height);
+  border-radius: var(--tool-radius);
+  font-family: inherit;
+  font-size: var(--tool-size);
+  font-weight: 500;
+  line-height: 1.25;
+}
+:is(.connection-setup, .youtube-connection-setup, .soop-connection-setup)
+  :is(.connection-session-actions, .youtube-session-actions, .soop-connection-session-actions) > button {
+  white-space: nowrap;
+  padding: 0 var(--tool-inset);
+  gap: var(--tool-gap);
+}

@@ -1,9 +1,40 @@
 import { describe, expect, it } from 'vitest';
+import { pairFixture } from '../test/overlapReviewFixture';
 import { galleryId } from '../core/types';
-import { nextManualReviewIndex, SerializedReviewWork, settleManualReviewSession } from './manualReviewFlow';
+import { DownloadOverlapReviewCache } from './downloadOverlapReviewCache';
+import { nextDirectComparison, nextManualReviewIndex, SerializedReviewWork, settleManualReviewSession } from './manualReviewFlow';
 const session={index:0,items:['a','b','c'].map((reviewId,i)=>({reviewId,incomingGalleryId:galleryId(i+1)}))};
 const deferred=()=>{let resolve!:()=>void,reject!:(e:Error)=>void;const promise=new Promise<void>((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 describe('continuous manual review work',()=>{
+  it('advances repeatedly without wrapping into submitted, busy, stale or duplicate groups', async()=>{
+    const work=new SerializedReviewWork(), gate=deferred();
+    const jobs=work.enqueue(['a','x'],()=>gate.promise);
+    const cache=new DownloadOverlapReviewCache(async()=>{throw Error('navigation may not fetch');});
+    const following=['a','x','old','reconcile','b','b','c','a'].map((reviewId,i)=>({reviewId,incomingGalleryId:galleryId(i+1)}));
+    const versions=new Map(['a','x','reconcile','b','c'].map(id=>[id,1]));
+    const next=(queue:typeof following, id:string)=>nextDirectComparison(queue,[id],work,versions,new Set(['reconcile']),cache);
+    const second=next(following,'a')!;
+    expect(second.target.reviewId).toBe('b');
+    expect(second.following.map(q=>q.reviewId)).toEqual(['c']);
+    const third=nextDirectComparison(second.following,['b'],work,versions,new Set(),cache)!;
+    expect(third.target.reviewId).toBe('c');expect(third.following).toHaveLength(0);
+    expect(next([], 'c')).toBeUndefined();
+    gate.resolve();await jobs;
+  });
+  it('skips resolved, mismatched and shared entries when using a cached successor', async () => {
+    const work = new SerializedReviewWork(), gate = deferred();
+    const job = work.enqueue(['busy'], () => gate.promise, ['shared-existing']);
+    const cache = new DownloadOverlapReviewCache(async () => { throw Error("no navigation fetch"); });
+    const following = ['closed', 'shared', 'wrong', 'next'].map(id => {
+      const review = pairFixture(id);
+      if (id === "closed") review.state = "resolved";
+      cache.store(review);
+      return { reviewId: id, incomingGalleryId: review.incoming.galleryId, candidateId: id === "wrong" ? "other" : id+"-candidate" };
+    });
+    const next = nextDirectComparison(following, ['first'], work, undefined, new Set(), cache);
+    expect(next?.target.reviewId).toBe("next");
+    gate.resolve(); await job;
+  });
   it('advances immediately past queued work without declaring it completed',async()=>{
     const work=new SerializedReviewWork(), gate=deferred();
     const first=work.enqueue(['a'],()=>gate.promise);

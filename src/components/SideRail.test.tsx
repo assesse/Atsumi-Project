@@ -103,7 +103,7 @@ describe("SideRail source switcher", () => {
         const community = host.querySelector('[aria-label="커뮤니티"]');
         if (source === "chzzk") {
           expect(community).toBeNull();
-          expect([...host.querySelectorAll('.main-nav button')].map(button => button.getAttribute('aria-label'))).toEqual(["라이브", "스크린샷", "녹화 목록"]);
+          expect([...host.querySelectorAll('.main-nav button')].map(button => button.getAttribute('aria-label'))).toEqual(["Explore", "라이브", "스크린샷", "녹화 목록"]);
         } else expect(community).not.toBeNull();
       }
     } finally { await act(async () => root.unmount()); }

@@ -7,6 +7,9 @@ import type { DownloadOverlapContainmentGroup } from "../state/downloadOverlapCo
 import { ThumbnailClient, type ThumbnailRequest } from "../thumbnail";
 import { DownloadOverlapReviewDialog } from "./DownloadOverlapReviewDialog";
 
+const recordedSides = (host: HTMLElement) => (["existing", "incoming"] as const).map(side =>
+  host.querySelector<HTMLElement>('[data-record-side="' + side + '"]')!);
+
 const fixture = (): DownloadOverlapReview => ({
   reviewId: "review-overlap",
   entryId: "incoming-entry",
@@ -174,6 +177,7 @@ describe("DownloadOverlapReviewDialog", () => {
       Object.defineProperty(pane, "clientWidth", { value: 900 });
       const next = host.querySelector<HTMLButtonElement>('[aria-label="다음 차이"]')!;
       const matches = host.querySelector<HTMLButtonElement>(".difference-filters .filter-matched")!;
+      await act(async () => matches.click());
       const selected = () => host.querySelector<HTMLElement>('[aria-label*="1페이지"][data-merge-state="source"]');
       const first = host.querySelector<HTMLElement>('.overlap-group-grid-cell [aria-label*=" 1페이지"]')!;
       await act(async () => first.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true, button: 0 })));
@@ -222,13 +226,19 @@ describe("DownloadOverlapReviewDialog", () => {
     review.candidates=[0,1,2].map(n=>({...first,candidateId:"wide-"+n,existing:{...first.existing,entryId:"wide-"+n,galleryId:galleryId(100+n),pageCount:1000},existingFingerprint:"wide-fp-"+n,existingUniquePages:990,incomingUniquePages:990,existingCoverage:.01,incomingCoverage:.01}));
     const client=new ThumbnailClient({resolve:()=>({kind:"image",url:"https://example.test/cover.png",width:120,height:170})});
     const container=document.createElement("div");document.body.append(container);const root=createRoot(container);
-    let resize:()=>void=()=>{};
-    vi.stubGlobal("ResizeObserver",class{constructor(callback:()=>void){resize=callback;}observe(){}disconnect(){}});
+    const observers = new Set<() => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      callback: () => void;
+      constructor(callback: () => void) { this.callback = callback; }
+      observe() { observers.add(this.callback); }
+      disconnect() { observers.delete(this.callback); }
+    });
     const click=async(label:string)=>act(async()=>container.querySelector<HTMLButtonElement>('[aria-label="'+label+'"]')!.click());
     try{
       await act(async()=>root.render(<DownloadOverlapReviewDialog open={false} review={review} previewWidth={220} thumbnailClient={client} onClose={vi.fn()} onRetry={vi.fn()} onDecision={vi.fn()} onMergePages={vi.fn()}/>));
       const scroll=container.querySelector<HTMLDivElement>(".overlap-group-grid-scroll")!;
       expect(container.querySelectorAll(".difference-track i").length).toBeLessThanOrEqual(120);
+      await act(async () => container.querySelector<HTMLButtonElement>(".filter-matched")!.click());
       const covers=[...container.querySelectorAll(".overlap-group-cover img")];
       const selected=()=>container.querySelector<HTMLElement>('[aria-label^="#100 1페이지"]')!;
       expect([...container.querySelectorAll(".download-overlap-page-filter")].map(b=>b.textContent)).toEqual(["동일함","추가됨","AI판별"]);
@@ -244,16 +254,20 @@ describe("DownloadOverlapReviewDialog", () => {
       await click("창 확대");
       expect(container.querySelector("dialog")).toHaveClass("is-expanded");
       Object.defineProperty(scroll,"clientWidth",{value:1800,configurable:true});
-      await act(async()=>resize());
+      await act(async () => observers.forEach(resize => resize()));
       expect(container.querySelectorAll(".overlap-group-grid-cell").length).toBeGreaterThan(45);
       await act(async()=>{scroll.scrollLeft=0;scroll.dispatchEvent(new Event("scroll",{bubbles:true}));});
       expect(selected()).toHaveAttribute("data-merge-state","source");
       const height=parseFloat(scroll.style.getPropertyValue("--comparison-height"));
       const rows=scroll.querySelectorAll<HTMLElement>(".overlap-group-grid-row");
       expect(height).toBe(rows.length * parseFloat(rows[0]!.style.getPropertyValue("--comparison-row-height")));
+      expect(rows).toHaveLength(4);
+      await click("#102 비교");
+      expect(container.querySelectorAll(".overlap-group-row-head")).toHaveLength(3);
+      expect(parseFloat(scroll.style.getPropertyValue("--comparison-height"))).toBeLessThan(height);
       await click("#102 비교");
       expect(container.querySelectorAll(".overlap-group-row-head")).toHaveLength(4);
-      expect(parseFloat(scroll.style.getPropertyValue("--comparison-height"))).toBeGreaterThan(height);
+      expect(parseFloat(scroll.style.getPropertyValue("--comparison-height"))).toBe(height);
       await click("창 크기 복원");
       expect(container.querySelector("dialog")).not.toHaveClass("is-expanded");
       expect(selected()).toHaveAttribute("data-merge-state","source");
@@ -270,6 +284,7 @@ describe("DownloadOverlapReviewDialog", () => {
     const render=async(open:boolean)=>act(async()=>root.render(<DownloadOverlapReviewDialog open={open} preserveDraftOnHide review={review} previewWidth={220} thumbnailClient={client} onClose={vi.fn()} onRetry={vi.fn()} onDecision={vi.fn()} onMergePages={vi.fn()}/>));
     try {
       await render(true);
+      await act(async () => container.querySelector<HTMLButtonElement>(".filter-matched")!.click());
       await act(async()=>container.querySelector<HTMLElement>('[aria-label^="#100 1페이지"]')!.dispatchEvent(new MouseEvent("click",{bubbles:true,ctrlKey:true})));
       const old=container.querySelector(".overlap-group-grid-scroll");
       await render(false);expect(container.querySelector(".overlap-group-grid-scroll")).toBeNull();
@@ -282,6 +297,101 @@ describe("DownloadOverlapReviewDialog", () => {
       expect(wheel.defaultPrevented).toBe(true);expect(scroll.scrollLeft).toBe(120);
       expect(container.querySelector('[aria-label^="#100 1페이지"]')).toHaveAttribute("data-merge-state","source");
     } finally {await act(async()=>root.unmount());client.dispose();container.remove();vi.unstubAllGlobals();}
+  });
+
+  it("shows saved AI scenes and reasons in the same grid without enabling edits or leaking labels to other records", async () => {
+    const review = fixture();
+    review.state = "resolved";
+    const [first, second] = review.candidates;
+    first!.decision = "existing_removed";
+    first!.aiFinding = {
+      ai: true, category: "exclusive", reason: "고유 장면이 있습니다.", model: "test", tokens: 100,
+      pages: [
+        { side: "A", number: 2, peer: 3, category: "variant", confidence: 96, reason: "동일한 장면" },
+        { side: "B", number: 3, peer: 2, category: "variant", confidence: 96, reason: "동일한 장면" },
+        { side: "B", number: 1, peer: null, category: "exclusive", confidence: 97, reason: "새 장면" },
+      ],
+    };
+    second!.decision = "keep_both";
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const change = vi.fn();
+    const client = new ThumbnailClient({ resolve: () => ({ kind: "missing", reason: "fixture" }) });
+    const render = async () => act(async () => root.render(
+      <DownloadOverlapReviewDialog open review={review} previewWidth={220} thumbnailClient={client}
+        onClose={vi.fn()} onRetry={vi.fn()} onDecision={change} onApplyEditions={change}
+        onApplyContainmentBatch={change} onMergePages={change} onRescan={change} loadPageEvidence={change}
+        relatedReviews={[fixture()]} />
+    ));
+    try {
+      await render();
+      const group = () => host.querySelector(".overlap-group")!;
+      const filter = () => group().querySelector<HTMLButtonElement>(".filter-ai")!;
+      expect(host.querySelector(".overlap-ai-focus")).toHaveTextContent("AI · 판본 고유");
+      expect(host.querySelector(".overlap-record-evidence")).toHaveTextContent("새 장면");
+      expect(host.querySelectorAll(".overlap-group-grid-row")).toHaveLength(2);
+      expect(group().querySelectorAll(".overlap-edition-modes, .overlap-group-actions, .overlap-group-batch, .can-merge, .overlap-comparison-header button")).toHaveLength(0);
+      expect(filter()).toHaveAttribute("data-columns", "1");
+      expect(group().querySelectorAll('[aria-label*="AI 일치"]')).toHaveLength(2);
+      const extra = group().querySelector('[data-page-verdict="exclusive"]')!;
+      expect(extra).toHaveTextContent("판본 고유");
+      await act(async () => { extra.dispatchEvent(new MouseEvent("click", { bubbles:true, ctrlKey:true })); });
+      await act(async () => filter().click());
+      expect(group().querySelector('[aria-label*="AI 일치"]')).toBeNull();
+      await act(async () => host.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!.click());
+      expect(host.querySelector(".overlap-ai-focus")).toHaveTextContent("일반 비교");
+      expect(filter()).toHaveAttribute("data-columns", "0");
+      expect(group().querySelector("[data-page-verdict]")).toBeNull();
+      expect(host.querySelectorAll(".overlap-record-evidence")).toHaveLength(1);
+      expect(host.querySelectorAll(".overlap-group")).toHaveLength(1);
+      expect(host.querySelector(".overlap-record-evidence")).not.toHaveTextContent("새 장면");
+      expect(group().querySelector('[data-edition-row="101"]')).not.toBeNull();
+      expect(change).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      client.dispose();
+      host.remove();
+    }
+  });
+
+  it("opens a non-AI comparison and its later read-only correction without sharing a draft", async () => {
+    const review = fixture();
+    const candidate = review.candidates[0]!;
+    candidate.matchedPages = candidate.pagePairs.length;
+    candidate.existingUniquePages = candidate.existing.pageCount - candidate.matchedPages;
+    candidate.incomingUniquePages = review.incoming.pageCount - candidate.matchedPages;
+    review.candidates = [candidate];
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const change = vi.fn();
+    const client = new ThumbnailClient({ resolve: () => ({ kind: "missing", reason: "fixture" }) });
+    const render = async (snapshot: DownloadOverlapReview) => act(async () => root.render(
+      <DownloadOverlapReviewDialog open review={snapshot} previewWidth={220} thumbnailClient={client}
+        onClose={vi.fn()} onRetry={vi.fn()} onDecision={change} onMergePages={change} />
+    ));
+    try {
+      await render(review);
+      expect(host.querySelector(".overlap-ai-focus")).toHaveTextContent("일반 비교");
+      expect(host.querySelector(".overlap-edition-modes")).not.toBeNull();
+      await act(async () => host.querySelector<HTMLButtonElement>(".filter-matched")!.click());
+      const page = host.querySelector('[aria-label^="#100 1페이지"]')!;
+      await act(async () => { page.dispatchEvent(new MouseEvent("click", { bubbles:true, ctrlKey:true })); });
+      expect(page).toHaveAttribute("data-merge-state", "source");
+      await render({ ...review, revision: review.revision + 1, state: "resolved",
+        candidates: [{ ...candidate, personalCategory: "variant", decision: "keep_both", aiPairs: [[2,3]], personalScene: true }] });
+      expect(host.querySelector(".overlap-ai-focus")).toHaveTextContent("내 분류 · 같은 장면");
+      expect(host.querySelector(".filter-ai")).toHaveAttribute("data-columns", "0");
+      expect(host.querySelectorAll(".overlap-group-grid-row")).toHaveLength(2);
+      expect(host.querySelector(".overlap-edition-modes, [data-merge-state], .overlap-group-actions")).toBeNull();
+      expect(host.querySelectorAll(".download-overlap-page-filter")).toHaveLength(3);
+      expect(change).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      client.dispose();
+      host.remove();
+    }
   });
 
   it("keeps processed evidence read-only and explains unavailable historical images", async () => {
@@ -302,10 +412,11 @@ describe("DownloadOverlapReviewDialog", () => {
     const decide = vi.fn();
     await act(async () => root.render(<DownloadOverlapReviewDialog open={false} review={review} previewWidth={220} thumbnailClient={client} onClose={vi.fn()} onRetry={vi.fn()} onDecision={decide} />));
     expect(container).toHaveTextContent("격리·제외된 원본도 복원 없이 비교합니다");
-    const map = container.querySelector<HTMLElement>(".download-overlap-page-map")!;
-    const filter = map.querySelector<HTMLButtonElement>(".download-overlap-page-filter.is-gap")!;
+    const map = container.querySelector<HTMLElement>(".difference-nav")!;
+    const filter = map.querySelector<HTMLButtonElement>(".download-overlap-page-filter.filter-unique")!;
     await act(async () => filter.click());
-    const matches = map.querySelector<HTMLButtonElement>(".download-overlap-page-filter.is-matched")!;
+    const matches = map.querySelector<HTMLButtonElement>(".download-overlap-page-filter.filter-matched")!;
+    await act(async () => matches.click());
     const next = map.querySelector<HTMLButtonElement>('[aria-label="다음 차이"]')!;
     await act(async () => next.click());
     expect(filter).toHaveAttribute("aria-pressed", "false");
@@ -337,6 +448,7 @@ describe("DownloadOverlapReviewDialog", () => {
     const select=async(id:number,page:number,shift=false)=>act(async()=>cell(id,page).dispatchEvent(new MouseEvent("click",{bubbles:true,button:0,ctrlKey:!shift,shiftKey:shift})));
     try {
       await render();
+      await act(async () => container.querySelector<HTMLButtonElement>(".filter-matched")!.click());
       expect(container.querySelectorAll(".overlap-group-row-head")).toHaveLength(3);
       const mode=(id:number,label:string)=>[...container.querySelectorAll<HTMLButtonElement>('[data-edition-row="'+id+'"] .overlap-edition-modes button')].find(b=>b.textContent===label)!;
       expect(container.querySelector('[aria-label="#100 비교 닫기"]')).toBeNull();
@@ -355,10 +467,11 @@ describe("DownloadOverlapReviewDialog", () => {
       await click(container.querySelector('[aria-label="#100 비교"]')!);
       expect(cell(100,1)).toHaveAttribute("data-merge-state","source");
       for(const filter of container.querySelectorAll<HTMLButtonElement>(".download-overlap-page-filter")) await click(filter);
-      expect(container.querySelectorAll(".overlap-group-grid-row")).toHaveLength(0);
+      expect(container.querySelectorAll(".overlap-group-grid-cell")).toHaveLength(0);
+      expect(container.querySelectorAll(".overlap-group-row-head")).toHaveLength(3);
       expect(container.querySelector(".overlap-group-actions")).toHaveTextContent("3장 선택");
       await render({...review,revision:5});
-      const merge=[...container.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="적용")!;
+      const merge=[...container.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="적용하기")!;
       await click(merge);
       expect(onMerge).toHaveBeenCalledWith({reviewId:"review-overlap",expectedRevision:5,candidateId:"candidate-1",sourceSide:"existing",sourcePages:[1,2,3],selectedPages:{existing:[1,2,3],incoming:[]},targetSelectionOnly:false,excludeSource:true});
       for(const filter of container.querySelectorAll<HTMLButtonElement>(".download-overlap-page-filter")) await click(filter);
@@ -382,9 +495,10 @@ describe("DownloadOverlapReviewDialog", () => {
       expect(container.querySelector(".overlap-group-keeper")).toHaveTextContent("Compilation edition");
       expect(container.querySelector('[aria-label="#3003999 제외 선택"]')).toBeNull();
       await act(async()=>container.querySelector<HTMLInputElement>('[aria-label="#3003701 제외 선택"]')!.click());
+      expect(container.querySelectorAll(".overlap-group-row-head")).toHaveLength(5);
       await act(async()=>container.querySelector<HTMLButtonElement>('[aria-label="#3003700 비교"]')!.click());
-      expect(container.querySelectorAll(".overlap-group-row-head")).toHaveLength(3);
-      expect(container.querySelectorAll(".overlap-group-grid-cell").length).toBeLessThanOrEqual(45);
+      expect(container.querySelectorAll(".overlap-group-row-head")).toHaveLength(4);
+      expect(container.querySelectorAll(".overlap-group-grid-cell").length).toBeLessThanOrEqual(4*15);
       await act(async()=>container.querySelector<HTMLButtonElement>(".overlap-group-batch button")!.click());
       expect(onApply).toHaveBeenCalledExactlyOnceWith(["review-overlap:contained-1","review-overlap:contained-3"]);
     } finally {await act(async()=>root.unmount());client.dispose();container.remove();}
@@ -440,7 +554,7 @@ describe("DownloadOverlapReviewDialog", () => {
       />,
     ));
 
-    expect(container.querySelector(".review-signal")).toHaveTextContent("보유 목록 재검사 중");
+    expect(container.querySelector(".overlap-record-mode")).toHaveTextContent("보유 목록 재검사 중");
     expect(container.querySelector(".download-overlap-stale-note")).toHaveTextContent("이미 제외된 상대를 정리하고 현재 보유 목록으로 다시 검사 중입니다");
     expect(container.textContent).not.toContain("기존 A 제거");
     expect(container.textContent).toContain("읽기 전용 판정 기록");
@@ -494,7 +608,8 @@ describe("DownloadOverlapReviewDialog", () => {
     expect(container.querySelector('.download-overlap-readonly-actions')).toBeNull();
     expect(container.querySelectorAll('button[aria-label="닫기"]')).toHaveLength(1);
     expect([...container.querySelectorAll(".review-actions button")].some((button) => button.textContent === "닫기")).toBe(false);
-    expect(Boolean(container.querySelector(".download-overlap-actions"))).toBe(state === "pending");
+    expect(Boolean(container.querySelector(".overlap-group-actions"))).toBe(state === "pending");
+    expect(container.querySelectorAll(".overlap-group-grid-row")).toHaveLength(2);
 
     // Selecting another comparison must not replace the persisted removal targets.
     await act(async () => container.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!.click());
@@ -595,7 +710,7 @@ describe("DownloadOverlapReviewDialog", () => {
     await render(history, true);
     expect(container.querySelector('.download-overlap-history-actions')).toHaveAttribute("aria-busy", "true");
     expect(container.querySelector('.download-overlap-history-status')).toHaveTextContent("처리 중");
-    const blocked = [...container.querySelectorAll<HTMLButtonElement>(".download-overlap-history-actions button, .download-overlap-actions .danger-button")];
+    const blocked = [...container.querySelectorAll<HTMLButtonElement>(".download-overlap-history-actions button, .overlap-group-actions button")];
     for (const button of blocked) {
       expect(button).toBeDisabled();
       await act(async () => button.click());
@@ -608,6 +723,8 @@ describe("DownloadOverlapReviewDialog", () => {
     await render({ ...history, acknowledgedAt: "2026-09-10T00:00:00Z" });
     expect(container.querySelector('.download-overlap-history-actions')).toHaveTextContent("승인 완료");
     expect(container.querySelectorAll(".download-overlap-history-actions button")).toHaveLength(0);
+    expect(container.querySelector(".overlap-group-actions, .overlap-edition-modes, .can-merge")).toBeNull();
+    expect(container.querySelectorAll(".download-overlap-page-filter")).toHaveLength(3);
     await render({ ...history, removedGalleryIds: [] });
     const onlyAction = container.querySelectorAll(".download-overlap-history-actions button");
     expect(onlyAction).toHaveLength(1);
@@ -668,7 +785,7 @@ describe("DownloadOverlapReviewDialog", () => {
     expect(tabs[0]).toHaveTextContent("A 제외");
     expect(tabs[1]).toHaveTextContent("둘 다 유지");
     expect(container.querySelector(".download-overlap-result")).toBeNull();
-    let artifacts = [...container.querySelectorAll<HTMLElement>(".download-overlap-artifact")];
+    let artifacts = recordedSides(container);
     expect(artifacts[0]).toHaveClass("is-excluded");
     expect(artifacts[0]).toHaveTextContent("이 검토에서 제외");
     expect(artifacts[0]).toHaveTextContent("상대 판본의 무검열 표식 우선");
@@ -680,7 +797,7 @@ describe("DownloadOverlapReviewDialog", () => {
 
     await act(async () => tabs[1]!.click());
 
-    artifacts = [...container.querySelectorAll<HTMLElement>(".download-overlap-artifact")];
+    artifacts = recordedSides(container);
     expect(artifacts[0]).toHaveClass("is-kept");
     expect(artifacts[1]).toHaveClass("is-kept");
     expect(artifacts[0]).toHaveTextContent("둘 다 보존 선택");
@@ -719,7 +836,7 @@ describe("DownloadOverlapReviewDialog", () => {
     ));
 
     expect(container.querySelector(".download-overlap-result")).toBeNull();
-    const artifacts = [...container.querySelectorAll<HTMLElement>(".download-overlap-artifact")];
+    const artifacts = recordedSides(container);
     expect(artifacts[0]).toHaveClass("is-kept");
     expect(artifacts[0]).toHaveAttribute("aria-label", expect.stringContaining("이 검토에서 보존"));
     expect(artifacts[0]).toHaveTextContent("신규 B 제거 선택");
@@ -773,7 +890,7 @@ describe("DownloadOverlapReviewDialog", () => {
       expect(firstTab).toHaveTextContent("B 제외");
       await act(async () => firstTab.click());
 
-      const artifacts = [...container.querySelectorAll<HTMLElement>(".download-overlap-artifact")];
+      const artifacts = recordedSides(container);
       expect(artifacts[0]).toHaveClass("is-kept");
       expect(artifacts[0]).toHaveTextContent("신규 B 최종 제외로 유지");
       expect(artifacts[1]).toHaveClass("is-excluded");
@@ -863,6 +980,7 @@ describe("DownloadOverlapReviewDialog", () => {
         />,
       ));
       const dialog = container.querySelector<HTMLDialogElement>(".download-overlap-dialog")!;
+      await act(async () => container.querySelector<HTMLButtonElement>(".filter-matched")!.click());
       const page = container.querySelector<HTMLElement>('.download-overlap-page-cell[aria-label^="#100 1페이지"]')!;
 
       await act(async () => page.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
@@ -917,6 +1035,7 @@ it("preserves selected pages when unordered evidence arrives and blocks a merge 
  try{
   await act(async()=>root.render(<DownloadOverlapReviewDialog open review={review} previewWidth={220}
    thumbnailClient={client} loadPageEvidence={loader} onClose={vi.fn()} onRetry={vi.fn()} onDecision={vi.fn()} onMergePages={onMerge}/>));
+  await act(async () => host.querySelector<HTMLButtonElement>(".filter-matched")!.click());
   await act(async()=>page(100,1).dispatchEvent(new MouseEvent("click",{bubbles:true,button:0,ctrlKey:true})));
   expect(page(100,1)).toHaveAttribute("data-merge-state","source");
   expect(page(100,1)).toHaveTextContent("확인 중");
@@ -925,7 +1044,7 @@ it("preserves selected pages when unordered evidence arrives and blocks a merge 
   expect(page(100,1)).toHaveTextContent("일치");
   expect(page(200,3)).toHaveTextContent("일치");
   expect(page(100,1).querySelector('[aria-label="순서 다름"]')).not.toBeNull();
-  const merge=[...host.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="적용")!;
+  const merge=[...host.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="적용하기")!;
   await act(async()=>merge.click());
   expect(onMerge).not.toHaveBeenCalled();
   expect(host).toHaveTextContent("순서가 다른 선택 페이지는 병합할 수 없습니다. 선택은 유지됩니다.");

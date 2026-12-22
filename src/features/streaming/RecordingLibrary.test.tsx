@@ -402,7 +402,7 @@ describe("recording library", () => {
     expect(button("재생")).toBeUndefined();
     expect(button("병합 다시 시도")).toBeUndefined();
     expect(button("저장 폴더 열기")).toBeEnabled();
-    expect(button("YouTube 보관")).toBeEnabled();
+    expect(button("YouTube 보관본 재생")).toBeEnabled();
     expect(callbacks.onDelete).not.toHaveBeenCalled();
   });
   it("shows the saved outcome of cached history, with loading only for missing summaries", async () => {

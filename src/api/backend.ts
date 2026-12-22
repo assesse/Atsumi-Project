@@ -189,7 +189,7 @@ export interface BackendClient {
   duplicateScanCancel(): Promise<ApiResult<DuplicateScanRun>>;
   duplicateReviewGet(candidateId: string): Promise<ApiResult<DuplicateReview>>;
   duplicateDecisionApply(request: DuplicateDecisionRequest): Promise<ApiResult<DuplicateReview>>;
-  downloadOverlapReviewGet(reviewId: string, snapshotOnly?: boolean): Promise<ApiResult<DownloadOverlapReview>>;
+  downloadOverlapReviewGet(reviewId: string, snapshotOnly?: boolean, inspectColor?: boolean): Promise<ApiResult<DownloadOverlapReview>>;
   downloadOverlapDisplayMatches(request: DownloadOverlapDisplayMatchRequest): Promise<ApiResult<DownloadOverlapDisplayMatches>>;
   downloadOverlapAutomationHistoryList(
     request: DownloadOverlapAutomationHistoryRequest,
@@ -247,7 +247,7 @@ const defaultSettings: SettingsSnapshot = {
   downloadRoot: "",
   folderNameTemplate: "[{artist}] {title} [{group}] {id}",
   autoFindHistoryMode: "newer_than_latest_owned",
-  downloadOverlapAutoMode: "off",
+  downloadCheckMode: "local", downloadOverlapAutoMode: "off",
   explorePageSize: 50,
   danbooruPageSize: 60,
   maxColumns: 3,
@@ -375,6 +375,8 @@ const readPersistedBrowserSettings = (): SettingsSnapshot => {
       autoFindHistoryMode: parsed.autoFindHistoryMode === "include_all_history"
         ? "include_all_history"
         : "newer_than_latest_owned",
+      downloadCheckMode: parsed.downloadCheckMode === "download_only" || parsed.downloadCheckMode === "local_ai"
+        ? parsed.downloadCheckMode : "local",
       downloadOverlapAutoMode: parsed.downloadOverlapAutoMode === "recommend"
         || parsed.downloadOverlapAutoMode === "strict_quarantine"
         ? parsed.downloadOverlapAutoMode
@@ -1046,6 +1048,9 @@ class BrowserMockBackend implements BackendClient {
       (typeof next.highPerformanceProcessing !== "boolean" ? validationError("highPerformanceProcessing", "must be a boolean") : null) ??
       (next.autoFindHistoryMode !== "include_all_history" && next.autoFindHistoryMode !== "newer_than_latest_owned"
         ? validationError("autoFindHistoryMode", "must be a supported history mode")
+        : null) ??
+      (!["download_only", "local", "local_ai"].includes(next.downloadCheckMode)
+        ? validationError("downloadCheckMode", "unsupported download check mode")
         : null) ??
       (!["off", "recommend", "strict_quarantine"].includes(next.downloadOverlapAutoMode)
         ? validationError("downloadOverlapAutoMode", "must be off, recommend or strict_quarantine")
@@ -3743,8 +3748,8 @@ class TauriBackend implements BackendClient {
     return invoke("download_overlap_display_matches", { request });
   }
 
-  downloadOverlapReviewGet(reviewId: string, snapshotOnly = false): Promise<ApiResult<DownloadOverlapReview>> {
-    return invoke("download_overlap_review_get", { reviewId, snapshotOnly });
+  downloadOverlapReviewGet(reviewId: string, snapshotOnly = false, inspectColor = false): Promise<ApiResult<DownloadOverlapReview>> {
+    return invoke("download_overlap_review_get", { reviewId, snapshotOnly, ...(inspectColor ? { inspectColor } : {}) });
   }
 
   downloadOverlapAutomationHistoryList(

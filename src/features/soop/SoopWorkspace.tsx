@@ -1,9 +1,10 @@
-import { watchSiteFavorites } from "../../app/mobilePlatformFavorites";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createSoopApi, type SoopApi, type SoopChannel } from "../../api/soop";
 import { normalizeSoopChannel } from "./soopLinks";
 import { soopAutoRecordApi, type SoopAutoRecordApi } from "../../api/soopAutoRecord";
 import { autoRecordLabel, useSoopAutoRecord } from "./useSoopAutoRecord";
+import { RecordingEpisode } from "../platforms/RecordingEpisode";
+import { watchSiteFavorites } from "../../app/mobilePlatformFavorites";
 import { readSoopFavorites, SOOP_FAVORITES_LIMIT, writeSoopFavorites, type SoopFavorite } from "./soopFavorites";
 import "./SoopWorkspace.css";
 import { SoopDiscovery } from "./SoopDiscovery";
@@ -18,7 +19,7 @@ import "./SoopLiveShell.css";
 import { SoopOriginalPlayer } from "./SoopOriginalPlayer";
 import { soopOriginalApi, type SoopAccountSnapshot } from "../../api/soopOriginal";
 import type { SupportedLinkRequest } from "../../app/supportedLinkNavigation";
-import { CloudAutomaticChannelsDialog } from '../cloudRecording/CloudAutoUploadControls';
+import { LiveArchiveList } from '../cloudRecording/ArchivePlayback';
 
 export type SoopWorkspaceProps = {
   active: boolean; runtime: "tauri" | "browser-mock"; privacyMode: boolean;
@@ -29,6 +30,8 @@ export type SoopWorkspaceProps = {
   autoRecordApi?: SoopAutoRecordApi;
   previewWidth?: number;
   supportedLinkRequest?: SupportedLinkRequest | null;
+  officialChannel?: SupportedLinkRequest | null;
+  officialLive?: SupportedLinkRequest | null;
 };
 type Row = { key: number; input: string };
 type RowState = { id: string | null; profile: SoopChannel | null; loading: boolean; error: string };
@@ -74,7 +77,7 @@ function ChannelInput({ row, index, api, enabled, privacy, favorite, onInput, on
   </div>;
 }
 
-export function SoopWorkspace({ active, runtime, privacyMode, view: requestedView, onNotice, api: suppliedApi, onViewChange, onWatchingChange, autoRecordApi, previewWidth = 320, supportedLinkRequest }: SoopWorkspaceProps) {
+export function SoopWorkspace({ active, runtime, privacyMode, view: requestedView, onNotice, api: suppliedApi, onViewChange, onWatchingChange, autoRecordApi, previewWidth = 320, supportedLinkRequest, officialChannel, officialLive }: SoopWorkspaceProps) {
   // Accept an old/shared navigation value without restoring a removed sidebar page.
   const view = requestedView === "favorites" ? "explore" : requestedView;
   useEffect(() => { if (active && requestedView === "favorites") onViewChange?.("explore"); }, [active, requestedView, onViewChange]);
@@ -121,6 +124,65 @@ export function SoopWorkspace({ active, runtime, privacyMode, view: requestedVie
   }, []);
   const chatId = watching.some(channel => channel.channelId === selectedChat) ? selectedChat : watching[0]?.channelId ?? "";
   const nextRow = useRef(1);
+  const handledChannel = useRef<string | null>(null);
+  const handledLive = useRef<string | null>(null);
+  useEffect(() => {
+    if (!active || privacyMode || view !== "live" || officialLive?.source !== "soop" ||
+        officialLive.kind !== "channel" || handledLive.current === officialLive.id) return;
+    const id = normalizeSoopChannel(officialLive.targetId);
+    if (!id) return;
+    const focus = () => {
+      setAppliedMode("all"); setMode("all"); setSelectedChat(id);
+      setAppliedLead(id); setLead(id); setError(""); closeDrawer();
+    };
+    if (watching.some(channel => channel.channelId === id)) {
+      handledLive.current = officialLive.id;
+      setResumeRequests(old => ({ ...old, [id]: (old[id] ?? 0) + 1 }));
+      focus();
+      return;
+    }
+    if (watching.length >= 4) {
+      handledLive.current = officialLive.id;
+      setError("방송은 최대 4개까지 시청할 수 있습니다. 방송 하나를 닫아 주세요.");
+      setDrawerOpen(true);
+      return;
+    }
+    let cancelled = false;
+    const unavailable = () => {
+      if (cancelled) return;
+      handledLive.current = officialLive.id;
+      setError("현재 방송 상태를 확인할 수 없습니다. 채널을 확인해 주세요.");
+      setDrawerOpen(true);
+    };
+    void api.inspect(id).then(channel => {
+      if (cancelled) return;
+      if (channel.status !== "live" || normalizeSoopChannel(channel.channelId) !== id) {
+        unavailable();
+        return;
+      }
+      handledLive.current = officialLive.id;
+      const next = [...watching, channel];
+      setWatching(next);
+      setRows(next.map(item => ({ key: nextRow.current++, input: item.channelId })));
+      focus();
+    }, unavailable);
+    return () => { cancelled = true; };
+  }, [active, privacyMode, view, officialLive, api, watching]);
+  useEffect(() => {
+    if (!active || privacyMode || view !== "live" || officialChannel?.source !== "soop"
+      || officialChannel.kind !== "channel" || handledChannel.current === officialChannel.id) return;
+    const id = normalizeSoopChannel(officialChannel.targetId);
+    if (!id) return;
+    handledChannel.current = officialChannel.id;
+    // Opening a channel is a draft edit. Never replace a live receiver or
+    // toggle an already selected channel off when returning from Explore.
+    setDrawerOpen(true);
+    if (rows.some(row => normalizeSoopChannel(row.input) === id)) return;
+    const empty = rows.find(row => !row.input.trim());
+    if (empty) setRows(rows.map(row => row === empty ? { ...row, input: id } : row));
+    else if (rows.length < 4) setRows([...rows, { key: nextRow.current++, input: id }]);
+    else setError("방송은 최대 4개까지 선택할 수 있습니다. 입력란 하나를 비워 주세요.");
+  }, [active, privacyMode, view, officialChannel, rows]);
   const handle = useRef<HTMLButtonElement>(null), drawer = useRef<HTMLDivElement>(null);
   const handleGesture = usePanelHandleGesture(drawerOpen, "y", open => { if (open) setDrawerOpen(true); else closeDrawer(); });
   const visibleFavorites = useMemo(() => {
@@ -205,7 +267,7 @@ export function SoopWorkspace({ active, runtime, privacyMode, view: requestedVie
     try { localStorage.setItem(ARRANGEMENT_KEY, arrangement); } catch { /* Layout preference is optional. */ }
     if (liveRows.length < entered.length) onNotice?.("종료된 방송을 제외하고 시청합니다.");
   }
-  const favoritePanel = <section className="soop-channel-picker"><div className="soop-channel-picker-title"><strong>즐겨찾기</strong><span>자동 녹화 ◉</span><button type="button" className="soop-channel-manage" disabled={runtime !== 'tauri' || privacyMode} title="선택한 채널의 녹화를 YouTube에 일부 공개 보관" aria-label="채널 보관 관리" onClick={() => setArchiveManagement(true)}>⋯</button></div><div className="soop-favorites" aria-label="즐겨찾기 채널">
+  const favoritePanel = <section className="soop-channel-picker"><div className="soop-channel-picker-title"><strong>즐겨찾기</strong><span>자동 녹화 ◉</span><button type="button" className="soop-channel-manage" disabled={runtime !== 'tauri' || privacyMode} title="실시간 방송 보관본 재생" aria-label="실시간 방송 보관본" onClick={() => setArchiveManagement(true)}>⋯</button></div><div className="soop-favorites" aria-label="즐겨찾기 채널">
     {visibleFavorites.length === 0 ? <p className="soop-favorites-empty">별표를 눌러 채널을 저장하세요.</p> : visibleFavorites.map(favorite => {
       const channel = profiles[favorite.channelId], label = privacyMode ? "즐겨찾기 채널" : channel?.name || favorite.name;
       const selected = rows.some(row => normalizeSoopChannel(row.input) === favorite.channelId);
@@ -216,6 +278,7 @@ export function SoopWorkspace({ active, runtime, privacyMode, view: requestedVie
       const reservationText = reservations.snapshot.ready ? autoRecordLabel(reservation) : reservations.error ? "예약 확인 불가" : "예약 확인 중";
       return <div className={`soop-favorite${selected ? " is-selected" : ""}${starred ? " is-favorite" : ""}`} key={favorite.channelId}>
         <button type="button" className="soop-favorite-select" disabled={privacyMode} aria-label={`${label} 선택`} aria-pressed={selected} onClick={() => chooseFavorite(favorite.channelId)}><Avatar channel={channel ?? { name: favorite.name, image: null }} privacy={privacyMode} /><span className="soop-favorite-copy"><strong>{label}</strong><span className={`soop-channel-presence${!privacyMode && liveStatus === "live" ? " is-live" : ""}`}>{privacyMode ? "" : statusLabel(liveStatus)}{pendingFavorites.includes(favorite.channelId) && !privacyMode ? <span className="soop-spinner" aria-label="채널 확인 중" /> : null}</span><small className={reservation?.status === "failed" ? "soop-reservation-failed" : ""} title={privacyMode ? undefined : reservation?.error ?? reservationText}>{privacyMode ? "" : reservationText}</small></span></button>
+        {!privacyMode && <RecordingEpisode provider="soop" channel={favorite.channelId} enabled={reservation?.enabled} job={reservation?.jobId} status={reservation?.status} disabled={!reservations.canToggle(favorite.channelId)} />}
         <div className="soop-channel-actions">
         <button type="button" className="soop-record-toggle" disabled={privacyMode || !reservations.canToggle(favorite.channelId)} aria-label={`${label} 녹화 예약 ${reservation?.enabled ? "끄기" : "켜기"}`} aria-pressed={!!reservation?.enabled} aria-busy={saving} title={reservation?.enabled ? "녹화 예약 끄기" : "녹화 예약 켜기"} onClick={() => void reservations.toggle(favorite.channelId, channel?.name || favorite.name)}>{saving ? <span className="soop-spinner" aria-label="예약 저장 중" /> : <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="4" /></svg>}</button>
         <button type="button" className="soop-star" disabled={privacyMode} aria-label={`${label} 즐겨찾기 ${starred ? "해제" : "추가"}`} aria-pressed={starred} title={starred ? "즐겨찾기 해제" : "즐겨찾기 추가"} onClick={() => toggleFavorite(favorite)}><Star filled={starred} /></button>
@@ -224,7 +287,7 @@ export function SoopWorkspace({ active, runtime, privacyMode, view: requestedVie
     })}
   </div>{reservations.error && !privacyMode ? <p className="soop-inline-error" role="alert">{reservations.error}</p> : null}</section>;
   return <section className={`soop-workspace${view === "live" ? " is-live-view" : ""}`} data-tour="soop-content" aria-label="SOOP" hidden={!active} inert={!active}>
-    {archiveManagement ? <CloudAutomaticChannelsDialog provider="soop" active={active && view === 'live'} privacy={privacyMode} channels={visibleFavorites.map(channel => ({ id: channel.channelId, name: profiles[channel.channelId]?.name || channel.name }))} onClose={() => setArchiveManagement(false)} /> : null}
+    {archiveManagement ? <LiveArchiveList provider="soop" active={active && view === 'live'} privacy={privacyMode} channels={visibleFavorites.map(channel => ({ id: channel.channelId, name: profiles[channel.channelId]?.name || channel.name }))} onClose={() => setArchiveManagement(false)} /> : null}
     <div hidden={view !== "explore"}>
       <SoopDiscovery api={api} active={active && view === "explore"} legacyFavoritesView={requestedView === "favorites"} privacyMode={privacyMode} onNotice={onNotice} previewWidth={previewWidth} supportedLinkRequest={supportedLinkRequest}
         isChannelFavorite={id => favorites.some(item => item.channelId === id)} onFavoriteChannel={item => toggleFavorite({ channelId: item.channelId, name: item.channelName })}

@@ -1,3 +1,4 @@
+import { RoseSwitch } from "../../components/RoseSwitch";
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { parseYouTubeTarget, targetKey, type YouTubeMetadata } from './model';
 import type { YouTubeApi } from './api';
@@ -7,6 +8,7 @@ import { FluentIcon } from '../../components/FluentIcon';
 import './YouTubeConnection.css';
 import type { YouTubeOriginalApi, YouTubeAccountSnapshot } from '../../api/youtubeOriginal';
 import type { YouTubeAutoRecordApi } from '../../api/youtubeAutoRecord';
+import { RecordingEpisode } from "../platforms/RecordingEpisode";
 import { autoRecordLabel, useYouTubeAutoRecord } from './useYouTubeAutoRecord';
 import { UNKNOWN_VIDEO_STATE, verifiedYouTubeMetadata } from './metadataResolution';
 import { YouTubePortrait } from './YouTubePortrait';
@@ -157,6 +159,7 @@ export function YouTubeViewingControls(props: Props) {
               <button type="button" className="youtube-channel-select" aria-pressed={selected} aria-label={(privacyMode ? '항목' : item.title) + ' 시청 선택'} disabled={privacyMode} onClick={() => chooseFavorite(item)}>
                 <YouTubePortrait item={item} api={props.api} active={active && open} privacy={privacyMode} /><span className="youtube-channel-copy"><strong>{privacyMode ? '프라이버시 모드' : item.author || item.title}</strong><small className={'youtube-channel-presence' + (privacyMode ? '' : ' is-' + presence)}>{privacyMode ? '' : presenceLabel}</small><small className={'youtube-channel-record-status' + (privacyMode ? '' : recordingTone)}>{privacyMode ? '' : recordingLabel}</small></span>
               </button>
+              {!privacyMode && reservation && (!observedRecording || reservation.status === "recording") && <RecordingEpisode provider="youtube" channel={reservation.channelId} enabled={reservation.enabled} count={reservation.recordingCount} job={reservation.jobId} status={reservation.status} disabled={!automatic.canToggle(item)} />}
               <span className="youtube-channel-actions"><button type="button" className="youtube-channel-auto" data-reserved={privacyMode ? undefined : !!reservation?.enabled} disabled={!automatic.canToggle(item)} title={item.kind !== 'channel' ? '채널을 즐겨찾기하면 자동 녹화를 예약할 수 있습니다.' : !props.autoApi ? '자동 녹화는 Atsumi 앱에서 사용할 수 있습니다.' : reservation?.error || autoRecordLabel(reservation)} aria-label={(privacyMode ? '항목' : item.title) + ' 자동 녹화'} aria-pressed={!!reservation?.enabled} aria-busy={automatic.busy === key || undefined} onClick={() => void automatic.toggle(item)}>{automatic.busy === key ? <span className="youtube-spinner" /> : <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7" /><circle cx="12" cy="12" r="3" fill="currentColor" /></svg>}</button><button type="button" className="youtube-channel-star" disabled={privacyMode} aria-label={(privacyMode ? '항목' : item.title) + ' 즐겨찾기 ' + (saved ? '해제' : '추가')} aria-pressed={saved} onClick={() => props.onFavorite(item)}><Star saved={saved} /></button></span>
             </article>;
           })}</div> : <p className="youtube-channel-empty">즐겨찾기한 채널이나 영상이 없습니다.</p>}
@@ -176,7 +179,9 @@ export function YouTubeViewingControls(props: Props) {
           {accountError?<p role="alert" className="youtube-connection-error">{accountError}</p>:null}
           {!privacyMode && (error || props.noticeError) ? <p role="alert" className="youtube-connection-error">{error || props.noticeError}</p> : null}
           <div className="youtube-connection-actions"><div className="youtube-connection-options">
-            <div className="youtube-viewing-mode" role="group" aria-label="영상 표시" data-mode={draftMode}><button type="button" aria-pressed={draftMode === 'all'} disabled={privacyMode} onClick={() => setDraftMode('all')}>모두 보기</button><button type="button" aria-pressed={draftMode === 'selected'} disabled={privacyMode} onClick={() => setDraftMode('selected')}>선택 보기</button></div>
+            <RoseSwitch<YouTubeViewingMode> className="youtube-viewing-mode" label="영상 표시"
+              value={draftMode} onChange={setDraftMode}
+              options={[{ value: "all", label: "모두 보기", disabled: privacyMode }, { value: "selected", label: "선택 보기", disabled: privacyMode }]} />
             <label className="youtube-broadcast-select"><span>{draftMode === 'selected' ? '영상 방송' : '화면 배치'}</span><span className="youtube-broadcast-select-control">{draftMode === 'selected' ? <select aria-label="볼 영상" disabled={privacyMode || props.busy || !chosen.length} value={chosenLead} onChange={event => setDraftLead(event.target.value)}>{!chosen.length ? <option value="">채널 선택</option> : chosen.map(item => <option key={targetKey(item)} value={targetKey(item)}>{label(item)}</option>)}</select> : <select aria-label="방송 배치" disabled={privacyMode || props.busy} value={props.arrangement ?? 'channels'} onChange={event => props.onArrangement?.(event.target.value as YouTubeArrangement)}><option value="channels">방송 · 채팅 / 방송 · 채팅</option><option value="grouped">방송 모아 보기 / 채팅 모아 보기</option></select>}<FluentIcon glyph="\uE70D" /></span></label>
           </div><div className="youtube-session-actions"><button type="submit" className={playingIds.length ? 'youtube-viewing-change' : 'youtube-viewing-start'} aria-busy={pending || undefined} disabled={privacyMode || props.busy || pending || invalid || !chosen.length}>{pending ? <span className="youtube-spinner" aria-hidden="true" /> : null}{playingIds.length ? '변경' : '시청 시작'}</button>{playingIds.length ? <button type="button" className="youtube-viewing-stop" onClick={() => { props.onStop(); close(); }}>종료</button> : null}</div></div>
         </form>

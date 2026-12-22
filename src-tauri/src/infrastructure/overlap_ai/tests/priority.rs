@@ -1,7 +1,66 @@
 use super::*;
 
+#[test]
+fn exclusive_content_closes_only_an_isolated_high_confidence_direction() {
+    let (_tmp, s, p) = prepared(6);
+    let cache = Cache::open(&s.root).unwrap();
+    let mut f = cache.all().unwrap().remove(&p.key()).unwrap();
+    f.category = Category::Exclusive;
+    f.pages[2].category = Category::Exclusive;
+    f.pages[2].confidence = 95;
+    cache.save(&p, &f).unwrap();
+    let winner = edge(&s).edition_choice.unwrap();
+    assert!(winner.incoming);
+    assert_eq!(winner.reason, "ai_containment");
+    assert!(s.pairs(Scope::Manual, None).unwrap().is_empty());
+    f.pages[0].confidence = 94;
+    cache.save(&p, &f).unwrap();
+    assert!(!edge(&s).trusted_match);
+    f.pages[0].confidence = 95;
+    f.pages[0].category = Category::Exclusive;
+    cache.save(&p, &f).unwrap();
+    assert!(!edge(&s).trusted_match);
+    f.pages[2].category = Category::Extra;
+    cache.save(&p, &f).unwrap();
+    assert!(!edge(&s).edition_choice.unwrap().incoming);
+    f.pages[1].category = Category::Review;
+    cache.save(&p, &f).unwrap();
+    assert!(!edge(&s).trusted_match);
+    f.pages[1].category = Category::Extra;
+    cache.save(&p, &f).unwrap();
+    s.repository
+        .connection()
+        .unwrap()
+        .execute_batch("UPDATE galleries SET title='uncensored' WHERE gallery_id=202")
+        .unwrap();
+    assert!(!edge(&s).trusted_match);
+    s.repository.connection().unwrap().execute_batch("UPDATE galleries SET title='plain';UPDATE download_overlap_candidates SET confidence=0.84").unwrap();
+    assert!(!edge(&s).trusted_match);
+    s.repository.connection().unwrap().execute_batch("UPDATE download_overlap_candidates SET confidence=0.92;UPDATE download_entries SET state='cancelled' WHERE gallery_id=101").unwrap();
+    assert!(!edge(&s).trusted_match);
+}
+
+#[test]
+fn ordered_exact_file_set_requires_verified_digests_even_on_blank_pages() {
+    let (_tmp, s) = fixture_sizes(3, 4);
+    s.repository.connection().unwrap().execute_batch("UPDATE galleries SET language='korean',primary_artist='artist',title='plain';
+        UPDATE download_overlap_page_pairs SET low_information=1;
+        UPDATE download_pages SET sha256=(select a.sha256 from download_pages a where a.gallery_id=101 and a.source_page_number=download_pages.source_page_number) WHERE gallery_id=202 AND source_page_number<=3;").unwrap();
+    let choice = edge(&s).edition_choice.unwrap();
+    assert!(choice.incoming);
+    assert_eq!(choice.reason, "exact_containment");
+    s.repository.connection().unwrap().execute_batch("UPDATE download_pages SET sha256=printf('%064d',99) WHERE gallery_id=202 AND source_page_number=3;").unwrap();
+    assert!(!edge(&s).trusted_match);
+}
+
 fn prepared(m: usize) -> (tempfile::TempDir, OverlapAi, Pair) {
-    let (tmp, s) = fixture_sizes(5, m);
+    reading_fixture(m, true)
+}
+
+fn reading_fixture(m: usize, cached: bool) -> (tempfile::TempDir, OverlapAi, Pair) {
+    // The two ordinary fixtures reuse the same bytes at page five, which
+    // intentionally short-circuits the API. Make the uncached pages distinct.
+    let (tmp, s) = fixture_editions(5, m, !cached);
     s.repository.connection().unwrap().execute_batch(&format!("
         UPDATE galleries SET language='korean', primary_artist='artist',
             published_rank=CASE gallery_id WHEN 101 THEN 20261201 ELSE 20250101 END;
@@ -14,6 +73,9 @@ fn prepared(m: usize) -> (tempfile::TempDir, OverlapAi, Pair) {
           printf('%016d',0),printf('%0256d',0),printf('%016d',0),0,0,0,0,600,7,1,'now' FROM download_pages;
         ",m-4)).unwrap();
     let p = s.pairs(Scope::Manual, None).unwrap().remove(0);
+    if !cached {
+        return (tmp, s, p);
+    }
     let mut f = Finding::local(Category::Extra, "부가 페이지");
     f.ai = true;
     for (side, number) in [('A', 5), ('B', 5)]
@@ -123,33 +185,26 @@ fn reciprocal_variant_and_personal_correction_close_a_gap_but_review_blocks_it()
 }
 
 #[test]
-fn readability_requires_approved_scope_charges_only_common_samples_and_keeps_evidence() {
-    for (label, confidence, winner) in [
-        ("incoming", 91, Some((true, "readability"))),
-        ("existing", 97, Some((false, "readability"))),
-        ("tie", 99, Some((false, "latest"))),
-        ("unsure", 99, None),
-        ("incoming", 84, None),
+fn cached_diff_runs_only_remaining_samples_and_keeps_evidence() {
+    for (a1, b1, a2, b2, confidence, winner) in [
+        (88, 89, 81, 82, 75, Some((true, "readability"))),
+        (90, 86, 82, 85, 68, Some((false, "readability"))),
+        (85, 90, 88, 83, 74, Some((false, "latest"))),
+        (0, 0, 0, 0, 99, None),
+        (0, 0, 89, 90, 84, Some((true, "readability"))),
     ] {
         let (_tmp, s, p) = prepared(5);
         assert_eq!(edge(&s).readability_sample, vec![(2, 2), (3, 3)]);
         assert!(!edge(&s).trusted_match);
         let ids = vec![p.candidate.clone()];
-        let small = s
-            .readability_preview(Options {
-                images: 3,
-                ..options()
-            })
-            .unwrap();
-        assert!(s
-            .begin(small["token"].as_str().unwrap(), DEFAULT_MODEL, &ids)
-            .is_err());
-        let preview = s.readability_preview(options()).unwrap();
-        let ordinary = s.preview(options(), None, 1, false).unwrap();
-        assert_eq!(ordinary.requests, 0);
-        assert!(s.begin(&ordinary.token, DEFAULT_MODEL, &ids).is_err());
+        let small = s.preview(Options { images: 3, ..options() }, None, 1, false).unwrap();
+        assert_eq!(small.requests, 0);
+        assert!(s.begin(&small.token, DEFAULT_MODEL, &ids).is_err());
+        let preview = s.preview(options(), None, 1, false).unwrap();
+        assert_eq!((preview.requests, preview.images), (1, 4));
+        assert_eq!(json!(preview)["batch"][0]["images"], 0);
         let (plan, cancel) = s
-            .begin(preview["token"].as_str().unwrap(), DEFAULT_MODEL, &ids)
+            .begin(&preview.token, DEFAULT_MODEL, &ids)
             .unwrap();
         let mut calls = 0;
         s.run(
@@ -165,7 +220,9 @@ fn readability_requires_approved_scope_charges_only_common_samples_and_keeps_evi
                 assert!(!data.contains(" 5쪽"));
                 Ok(
                     json!({"choices":[{"finish_reason":"stop","message":{"content":json!({
-                "choice":label,"confidence":confidence,"reason":"글자 대비"
+                "scores":[{"scene":2,"comparable":a2+b2>0,"a":a2,"b":b2},
+                    {"scene":1,"comparable":a1+b1>0,"a":a1,"b":b1}],
+                "confidence":confidence,"reason":"글자 대비"
             }).to_string()}}],"usage":{"prompt_tokens":250,"completion_tokens":40,"total_tokens":290}}),
                 )
             },
@@ -174,9 +231,9 @@ fn readability_requires_approved_scope_charges_only_common_samples_and_keeps_evi
         s.finish(Ok(()));
         assert_eq!(calls, 1);
         assert_eq!(s.lock().unwrap().progress.images, 4);
-        let stats = s.readability_preview(options()).unwrap();
+        let stats = json!(s.preview(options(), None, 1, false).unwrap());
         assert_eq!(
-            stats["usage"],
+            stats["readingUsage"],
             json!([{"images":4,"calls":1,"input":250,"output":40}])
         );
         let audit = fs::read_to_string(s.root.join("logs/exchanges.jsonl")).unwrap();
@@ -195,8 +252,154 @@ fn readability_requires_approved_scope_charges_only_common_samples_and_keeps_evi
             .unwrap();
         assert_eq!(original.category, Category::Extra);
         assert_eq!(original.pages.len(), 2);
-        assert_eq!(json!(original.readability.unwrap())["tokens"], 290);
+        let verdict = original.readability.unwrap();
+        assert_eq!(verdict.tokens, Some(290));
+        assert_eq!(verdict.scores.unwrap()[0].a, a1 as u8);
+        assert!(audit.contains("\"scores\""));
     }
+}
+
+#[test]
+fn unreadable_or_invalid_scenes_cannot_become_ties() {
+    use crate::domain::overlap_ai::{score_choice, Choice, SceneScore};
+    let item = |scene, a, b, comparable| SceneScore {
+        scene,
+        a,
+        b,
+        comparable,
+    };
+    assert_eq!(
+        score_choice(&[item(1, 0, 0, false)], 1),
+        Some(Choice::Unsure)
+    );
+    assert_eq!(score_choice(&[item(1, 90, 90, true)], 1), Some(Choice::Tie));
+    assert_eq!(
+        score_choice(&[item(1, 90, 91, true)], 1),
+        Some(Choice::Incoming)
+    );
+    assert_eq!(score_choice(&[item(1, 90, 91, true)], 2), None);
+    assert_eq!(
+        score_choice(&[item(1, 90, 91, true), item(1, 99, 88, true)], 2),
+        None
+    );
+    for invalid in [
+        item(1, 101, 99, true),
+        item(1, 90, 101, true),
+        item(1, 90, 80, false),
+        item(1, 0, 0, true),
+        item(0, 85, 85, true),
+    ] {
+        assert_eq!(score_choice(&[invalid], 1), None);
+    }
+}
+
+#[test]
+fn only_an_explicit_new_score_request_can_replace_an_inconclusive_legacy_answer() {
+    let (_tmp, s, p) = prepared(5);
+    let cache = Cache::open(&s.root).unwrap();
+    let mut f = cache.all().unwrap().remove(&p.key()).unwrap();
+    let legacy = |choice: &str, confidence: u8| {
+        serde_json::from_value(json!({
+            "samples":[[2,2],[3,3]],"choice":choice,"confidence":confidence,
+            "reason":"장면별 우세가 다름","model":DEFAULT_MODEL,"tokens":200
+        }))
+        .unwrap()
+    };
+    f.readability = Some(legacy("existing", 89));
+    cache.save(&p, &f).unwrap();
+    assert!(!edge(&s).edition_choice.unwrap().incoming);
+    assert!(s.pairs(Scope::Readability, None).unwrap().is_empty());
+    f.readability = Some(legacy("unsure", 0));
+    cache.save(&p, &f).unwrap();
+    assert!(s.pairs(Scope::Readability, None).unwrap().is_empty());
+    s.repository
+        .connection()
+        .unwrap()
+        .execute_batch("UPDATE galleries SET published_rank=20230919")
+        .unwrap();
+    for (choice, confidence) in [("incoming", 83), ("unsure", 75)] {
+        f.readability = Some(legacy(choice, confidence));
+        cache.save(&p, &f).unwrap();
+        assert!(!edge(&s).trusted_match);
+        let preview = s.preview(options(), None, 1, false).unwrap();
+        assert_eq!(preview.requests, 1);
+        assert_eq!(json!(preview)["batch"][0]["readingImages"], 4);
+    }
+    let preview = s.preview(options(), None, 1, false).unwrap();
+    let (plan, cancel) = s
+        .begin(
+            &preview.token,
+            DEFAULT_MODEL,
+            std::slice::from_ref(&p.candidate),
+        )
+        .unwrap();
+    s.run(plan,&cancel,||false,|body|{
+        let schema=&body["response_format"]["json_schema"]["schema"];
+        assert_eq!(schema["properties"]["scores"]["type"],"array");
+        assert!(schema["properties"].get("choice").is_none());
+        let answer=json!({"scores":[{"scene":1,"comparable":true,"a":90,"b":80},{"scene":2,"comparable":true,"a":75,"b":85}],"confidence":75,"reason":"장면별 우세가 다름"});
+        Ok(json!({"choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]}))
+    }).unwrap();
+    s.finish(Ok(()));
+    let choice = edge(&s).edition_choice.unwrap();
+    assert!(choice.incoming);
+    assert_eq!(choice.reason, "latest");
+    assert!(s.pairs(Scope::Readability, None).unwrap().is_empty());
+    let mut saved = cache.all().unwrap().remove(&p.key()).unwrap();
+    saved.readability.as_mut().unwrap().choice = crate::domain::overlap_ai::Choice::Existing;
+    cache.save(&p, &saved).unwrap();
+    assert!(!edge(&s).trusted_match);
+}
+
+#[test]
+fn invalid_answer_does_not_promote_a_winner_or_offer_infinite_retries() {
+    let (_tmp, s, p) = prepared(5);
+    let preview = s.preview(options(), None, 1, false).unwrap();
+    let (plan, cancel) = s
+        .begin(
+            &preview.token,
+            DEFAULT_MODEL,
+            &[p.candidate],
+        )
+        .unwrap();
+    let bad = json!({"scores":[{"scene":1,"comparable":true,"a":89,"b":90}],"confidence":99,"reason":"불완전"});
+    assert!(s
+        .run(
+            plan,
+            &cancel,
+            || false,
+            |_| Ok(
+                json!({"choices":[{"finish_reason":"stop","message":{"content":bad.to_string()}}]})
+            )
+        )
+        .is_err());
+    assert!(!edge(&s).trusted_match);
+    assert!(s.pairs(Scope::Readability, None).unwrap().is_empty());
+}
+
+#[test]
+fn manual_history_uses_the_recorded_revision_without_enabling_decisions() {
+    let (_tmp, s, pair) = prepared(5);
+    let cached = Cache::open(&s.root).unwrap().all().unwrap().remove(&pair.key()).unwrap();
+    let execute = |query: &str| s.repository.connection().unwrap().execute_batch(query).unwrap();
+    execute(
+        "UPDATE download_overlap_reviews SET revision=revision+1, state='resolved';
+         UPDATE download_overlap_candidates SET decision='keep_both';
+         INSERT INTO download_overlap_decisions
+           (decision_id,review_id,review_revision,candidate_id,action,created_at,actor)
+         SELECT 'manual',review_id,revision-1,'candidate-1','keep_both_continue','now','human'
+         FROM download_overlap_reviews;",
+    );
+    let history = edge(&s);
+    assert_eq!(history.ai_finding.as_deref(), Some(&cached));
+    assert!(!history.trusted_match && history.edition_choice.is_none());
+    execute("UPDATE download_overlap_decisions SET review_revision=review_revision+1");
+    assert!(edge(&s).ai_finding.is_none());
+    execute("UPDATE download_overlap_decisions SET review_revision=review_revision-1, candidate_id=NULL");
+    assert_eq!(edge(&s).ai_finding.as_deref(), Some(&cached));
+    execute("UPDATE download_overlap_reviews SET state='stale'");
+    assert!(edge(&s).ai_finding.is_none());
+    assert_eq!(s.lock().unwrap().progress.calls, 0);
 }
 
 #[test]
@@ -218,6 +421,7 @@ fn review_snapshot_only_offers_unmodified_findings_for_the_current_pair() {
     s.classify(&pair.candidate, &pair.key(), Some(Category::Exclusive))
         .unwrap();
     assert!(edge(&s).ai_finding.is_none());
+    assert_eq!(edge(&s).personal_category, Some(Category::Exclusive));
     s.classify(&pair.candidate, &pair.key(), None).unwrap();
     assert_eq!(edge(&s).ai_finding.as_deref(), Some(&f));
     s.repository
@@ -230,12 +434,50 @@ fn review_snapshot_only_offers_unmodified_findings_for_the_current_pair() {
 }
 
 #[test]
+fn one_start_reserves_optional_samples_and_settles_each_pair_once() {
+    for stop in [false, true] {
+        let (_tmp, s, p) = reading_fixture(5, false);
+        let quote = |images| s.preview(Options { images, ..options() }, None, 1, false).unwrap();
+        let small = quote(5);
+        assert_eq!((small.requests, small.images), (0, 0));
+        assert_eq!(json!(small)["batch"][0]["readingImages"], 4);
+        let full = quote(6);
+        assert_eq!((full.requests, full.images), (1, 6));
+        let (plan, cancel) = s.begin(&full.token, DEFAULT_MODEL, &[p.candidate.clone()]).unwrap();
+        let mut calls = 0;
+        s.run(plan, &cancel, || false, |body| {
+            calls += 1;
+            let n = body.to_string().matches("data:image/jpeg").count();
+            if calls == 1 {
+                assert_eq!(n, 2);
+                if stop { cancel.cancel(); }
+                return Ok(reply(json!([
+                    {"id":1,"label":"extra","confidence":98,"peer":0,"reason":"후기"},
+                    {"id":2,"label":"extra","confidence":98,"peer":0,"reason":"광고"}
+                ])));
+            }
+            assert_eq!(n, 4);
+            let answer = json!({"scores":[{"scene":1,"comparable":true,"a":70,"b":81},
+                {"scene":2,"comparable":true,"a":80,"b":82}],"confidence":91,"reason":"가독성"});
+            Ok(json!({"choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]}))
+        }).unwrap();
+        s.finish(Ok(()));
+        assert_eq!(calls, if stop { 1 } else { 2 });
+        assert_eq!(s.lock().unwrap().progress.done, 1);
+        assert_eq!(quote(6).images, if stop { 4 } else { 0 });
+        let saved = Cache::open(&s.root).unwrap().all().unwrap().remove(&p.key()).unwrap();
+        assert_eq!(saved.pages.len(), 2);
+        assert_eq!(saved.readability.is_some(), !stop);
+    }
+}
+
+#[test]
 fn stale_reading_plan_never_sends() {
     let (_tmp, s, p) = prepared(5);
-    let preview = s.readability_preview(options()).unwrap();
+    let preview = s.preview(options(), None, 1, false).unwrap();
     let (plan, cancel) = s
         .begin(
-            preview["token"].as_str().unwrap(),
+            &preview.token,
             DEFAULT_MODEL,
             &[p.candidate],
         )

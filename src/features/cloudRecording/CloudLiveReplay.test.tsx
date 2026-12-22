@@ -29,6 +29,18 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 const render = async (client: CloudLiveReplayApi, value = operation, privacyMode = false) => act(async () => root.render(<CloudLiveReplay operation={value} title="시험 방송" active privacyMode={privacyMode} onClose={() => {}} api={client} />));
 const open = async () => act(async () => { await seen.player.api.open('abcdefghijk', 'request', 'vod'); });
 const button = (text: string) => [...document.querySelectorAll('button')].find(value => value.textContent === text)!;
+const indexedChzzkPage = (nextAtMs?: number | null): LiveReplayPage => ({
+  ...page('chzzk'), provider: 'chzzk', alignmentState: 'measured', page: { items: [], nextAtMs },
+});
+async function openChzzk(client: CloudLiveReplayApi) {
+  vi.mocked(client.open).mockResolvedValue({ ...descriptor, provider: 'chzzk' });
+  vi.mocked(client.snapshot).mockResolvedValue(snapshot({ provider: 'chzzk', alignmentState: 'measured' }));
+  await render(client, { ...operation, provider: 'chzzk' });
+  await open();
+  await act(async () => { await seen.player.api.snapshot('owned'); seen.player.onClock(clock()); });
+  await act(async () => button('재생 위치').click());
+  vi.mocked(client.page).mockClear();
+}
 describe('native Live archive replay admission and history', () => {
   it('requires exact completed processing and joined original records, without calling a source or creating another upload', async () => {
     expect(canReplayLiveArchive(operation)).toBe(true);
@@ -49,15 +61,67 @@ describe('native Live archive replay admission and history', () => {
     expect(client.measure).toHaveBeenCalledExactlyOnceWith('owned'); expect(document.body.textContent).toContain('재생 장면 비교 중');
     expect(client.control).not.toHaveBeenCalled();
   });
+  it('starts one native measurement when playback-position chat is selected and only on that selection', async () => {
+    const client = api(); await render(client); await open();
+    await act(async () => { button('시각 미확인').click(); button('전체 기록').click(); });
+    expect(client.measure).not.toHaveBeenCalled();
+    await act(async () => { button('재생 위치').click(); button('재생 위치').click(); });
+    await act(async () => { button('전체 기록').click(); button('재생 위치').click(); });
+    expect(client.measure).toHaveBeenCalledExactlyOnceWith('owned');
+    expect(button('재생 위치').getAttribute('aria-pressed')).toBe('true');
+    expect(client.control).not.toHaveBeenCalled();
+  });
+  it('shows an archive shortfall only for the selected content and beyond whole-second rounding',async()=>{
+    const client=api();vi.mocked(client.open).mockResolvedValue({...descriptor,acknowledgedVideoSeconds:42.2});
+    await render(client);await open();
+    await act(async()=>seen.player.onClock(clock({duration:41.9})));
+    expect(document.querySelector('.cloud-live-replay-length')).toBeNull();
+    await act(async()=>seen.player.onClock(clock({duration:41.1})));
+    expect(document.querySelector('.cloud-live-replay-length')?.textContent).toBe('전송 영상 42.2초 · YouTube 보관본 41.1초');
+    await act(async()=>seen.player.onClock(clock({duration:41.1,adState:'ad'})));
+    expect(document.querySelector('.cloud-live-replay-length')).toBeNull();
+  });
+  it('skips only the silent hold after the latest real frame in the matched player generation', async () => {
+    const client=api(), seek=vi.fn().mockResolvedValue(undefined);
+    vi.mocked(client.snapshot).mockResolvedValue(snapshot({alignmentState:'measured',clock:clock(),sourcePlaybackEndSeconds:38.1}));
+    await render(client); await open();
+    seen.player.ref.current={seek};
+    await act(async()=>{await seen.player.api.snapshot('owned');seen.player.onClock(clock({currentTime:37.99}));});
+    expect(seek).not.toHaveBeenCalled();
+    for(const changes of [{adState:'ad' as const},{paused:true},{sourceGeneration:2},{videoId:'other-clip1'},{ageMs:2000},{seeking:true},{buffering:true}]){
+      await act(async()=>seen.player.onClock(clock({currentTime:38.2,...changes})));
+      expect(seek).not.toHaveBeenCalled();
+    }
+    await act(async()=>seen.player.onClock(clock({currentTime:38.3})));
+    await act(async()=>seen.player.onClock(clock({currentTime:38.6})));
+    expect(seek).toHaveBeenCalledExactlyOnceWith(41.95);
+    await act(async()=>seen.player.onClock(clock({currentTime:14})));
+    await act(async()=>seen.player.onClock(clock({currentTime:38.4})));
+    expect(seek).toHaveBeenCalledTimes(2);
+  });
   it('current pages use native time even if a child supplies a wildly different renderer time', async () => {
     const client = api(); vi.mocked(client.snapshot).mockResolvedValue(snapshot({ alignmentState: 'measured', untimedItems: 1 }));
     await render(client); await open(); await act(async () => { await seen.player.api.snapshot('owned'); seen.player.onClock(clock()); });
     await act(async () => button('재생 위치').click());
+    expect(client.measure).not.toHaveBeenCalled();
     await act(async () => seen.soop.api.page('owned', 999999, 'old-history', 120));
     expect(client.page).toHaveBeenLastCalledWith('owned', 'current', null, 120);
     expect(document.body.textContent).toContain('장면 기준 동기화');
     await act(async () => button('시각 미확인').click()); await act(async () => seen.soop.api.page('owned', 999999, 'r:120', 120));
     expect(client.page).toHaveBeenLastCalledWith('owned', 'untimed', 'r:120', 120);
+  });
+  it('refreshes the SOOP position reader when the native mapping arrives on an unchanged clock', async () => {
+    const client = api();
+    await render(client); await open();
+    await act(async () => button('동기화 확인').click());
+    const waitingReader = seen.soop.api;
+    vi.mocked(client.snapshot).mockResolvedValue(snapshot({ alignmentState: 'measured' }));
+    await act(async () => { await seen.player.api.snapshot('owned'); });
+    expect(seen.soop.api).not.toBe(waitingReader);
+    const measuredReader = seen.soop.api;
+    await act(async () => { await seen.player.api.snapshot('owned'); });
+    expect(seen.soop.api).toBe(measuredReader);
+    expect(client.control).not.toHaveBeenCalled();
   });
   it('a stale or buffering clock does not rewind the chat or expose all future history', async () => {
     const client = api(); await render(client); await open(); await act(async () => { seen.player.onClock(clock()); button('재생 위치').click(); });
@@ -74,6 +138,82 @@ describe('native Live archive replay admission and history', () => {
     vi.mocked(client.page).mockResolvedValue(page('chzzk'));
     await expect(seen.soop.api.page('owned', 5, null, 120)).rejects.toThrow('재생 위치');
     expect(sameLivePageClock(page(), null)).toBe(true);
+  });
+  it('reads CHZZK at the next eligible native timestamp and leaves paused and ended pages idle', async () => {
+    const client = api();
+    vi.mocked(client.page).mockResolvedValue(indexedChzzkPage(12115));
+    await openChzzk(client);
+    const tick = async (currentTime: number, change: Partial<YouTubeVodClock> = {}) =>
+      act(async () => seen.player.onClock(clock({ currentTime, ...change })));
+    await tick(12.1149);
+    await tick(12.2, { buffering: true });
+    await tick(12.2, { seeking: true });
+    await tick(12.2, { adState: 'ad' });
+    await tick(12.2, { ageMs: 1600 });
+    await tick(12.2, { token: 'other' });
+    await act(async () => vi.advanceTimersByTime(3000));
+    expect(client.page).not.toHaveBeenCalled();
+    vi.mocked(client.page).mockResolvedValue(indexedChzzkPage(null));
+    await tick(12.115, { paused: true });
+    expect(client.page).toHaveBeenCalledExactlyOnceWith('owned', 'current', null, 120);
+    await tick(12.115, { paused: true, sequence: 2 });
+    await tick(42, { ended: true, sequence: 3 });
+    await act(async () => vi.advanceTimersByTime(3000));
+    expect(client.page).toHaveBeenCalledTimes(1);
+    await tick(4, { paused: true, seekGeneration: 2 });
+    expect(client.page).toHaveBeenCalledTimes(2);
+  });
+  it('catches a second crossed deadline during an in-flight read, including within the same displayed time bucket', async () => {
+    const client = api();
+    vi.mocked(client.page).mockResolvedValue(indexedChzzkPage(12025));
+    await openChzzk(client);
+    let resolvePage!: (value: LiveReplayPage) => void;
+    vi.mocked(client.page).mockImplementationOnce(() => new Promise(resolve => { resolvePage = resolve; }))
+      .mockResolvedValue(indexedChzzkPage(null));
+    await act(async () => seen.player.onClock(clock({ currentTime: 12.03 })));
+    await act(async () => seen.player.onClock(clock({ currentTime: 12.11 })));
+    expect(client.page).toHaveBeenCalledTimes(1);
+    await act(async () => resolvePage(indexedChzzkPage(12075)));
+    expect(client.page).toHaveBeenCalledTimes(2);
+  });
+  it('keeps older CHZZK pages usable when the clock progresses and recovers from a failed page', async () => {
+    const client = api();
+    vi.mocked(client.page).mockResolvedValue(indexedChzzkPage());
+    await openChzzk(client);
+    await act(async () => seen.player.onClock(clock({ currentTime: 12.74 })));
+    await act(async () => vi.advanceTimersByTime(3000));
+    expect(client.page).not.toHaveBeenCalled();
+    vi.mocked(client.page).mockRejectedValueOnce(new Error('temporary'));
+    await act(async () => seen.player.onClock(clock({ currentTime: 12.75 })));
+    expect(client.page).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[role=alert]')?.textContent).toContain('temporary');
+    await act(async () => seen.player.onClock(clock({ currentTime: 13.5 })));
+    expect(client.page).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('[role=alert]')).toBeNull();
+  });
+  it('refreshes a paused CHZZK page when measurement completes and ignores an older seek response', async () => {
+    const client = api();
+    vi.mocked(client.open).mockResolvedValue({ ...descriptor, provider: 'chzzk' });
+    vi.mocked(client.snapshot).mockResolvedValue(snapshot({ provider: 'chzzk' }));
+    vi.mocked(client.measure).mockResolvedValue(snapshot({ provider: 'chzzk', alignmentState: 'measuring' }));
+    vi.mocked(client.page).mockResolvedValue(indexedChzzkPage());
+    await render(client, { ...operation, provider: 'chzzk' }); await open();
+    await act(async () => { await seen.player.api.snapshot('owned'); seen.player.onClock(clock({ paused: true })); });
+    await act(async () => button('재생 위치').click());
+    vi.mocked(client.page).mockClear();
+    let resolveOld!: (value: LiveReplayPage) => void;
+    vi.mocked(client.page).mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));
+    vi.mocked(client.snapshot).mockResolvedValue(snapshot({ provider: 'chzzk', alignmentState: 'measured' }));
+    await act(async () => { await seen.player.api.snapshot('owned'); });
+    expect(client.page).toHaveBeenCalledTimes(1);
+    const newPage = indexedChzzkPage(null);
+    vi.mocked(client.page).mockResolvedValue(newPage);
+    await act(async () => seen.player.onClock(clock({ currentTime: 4, paused: true, seekGeneration: 2 })));
+    expect(client.page).toHaveBeenCalledTimes(2);
+    await act(async () => resolveOld(indexedChzzkPage(13200)));
+    expect(seen.chzzk.items).toBe(newPage.page.items);
+    await act(async () => vi.advanceTimersByTime(3000));
+    expect(client.page).toHaveBeenCalledTimes(2);
   });
   it('hides stored rows and controls in privacy without sending pause or measurement commands', async () => {
     const client = api(); await render(client); await open(); await render(client, operation, true);

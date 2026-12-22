@@ -1,3 +1,6 @@
+import { LibraryButton } from "../platforms/MediaLibraryControls";
+import { screenshotSize } from "../platforms/screenshotSize";
+import { useScreenshotFolders } from "../platforms/ScreenshotFolders";
 import { CardContextMenu, useCardContextMenu } from "../../components/CardContextMenu";
 import { LoadMoreButton } from "../../components/ListNavigation";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -56,7 +59,7 @@ function ScreenshotViewer({ item, api, close, move }: { item: ScreenshotItem; ap
 }
 export function ScreenshotLibrary({ runtime, privacy = false, api: providedApi }: { runtime: "tauri" | "browser-mock"; privacy?: boolean; api?: ScreenshotsApi }) {
   const api = useMemo(() => providedApi ?? createScreenshotsApi(runtime), [providedApi, runtime]);
-  const [items, setItems] = useState<ScreenshotItem[]>([]), [loading, setLoading] = useState(true), [error, setError] = useState("");
+  const [allItems, setItems] = useState<ScreenshotItem[]>([]), [loading, setLoading] = useState(true), [error, setError] = useState("");
   const [selection, setSelection] = useState(emptyRecordingSelection), [limit, setLimit] = useState(24);
   const [viewing, setViewing] = useState<string | null>(null), [confirm, setConfirm] = useState<string[] | null>(null), [deleting, setDeleting] = useState(false), [openingFolder, setOpeningFolder] = useState(false);
   const [names, setNames] = useState<Record<string, string>>({});
@@ -71,9 +74,14 @@ export function ScreenshotLibrary({ runtime, privacy = false, api: providedApi }
     finally { if (mounted.current && ticket === revision.current) setLoading(false); }
   };
   useEffect(() => { mounted.current = true; void refresh(); return () => { mounted.current = false; revision.current++; }; }, [api]);
+  const folders = useScreenshotFolders(allItems, privacy, loading || deleting, () => {
+    setLimit(24); setSelection(emptyRecordingSelection()); setViewing(null); setConfirm(null); menu.close();
+    if (root.current) root.current.scrollTop = 0;
+  }, names);
+  const items = folders.items;
   const visible = items.slice(0, limit), ids = visible.map(item => item.id), selecting = selection.ids.length >= 2;
   useEffect(() => { if (privacy) { setViewing(null); setSelection(emptyRecordingSelection()); } }, [privacy]);
-  const channels = [...new Set(visible.map(item => item.channelId).filter(Boolean))].join(",");
+  const channels = [...new Set((folders.listing ? allItems : visible).map(item => item.channelId).filter(Boolean))].join(",");
   useEffect(() => {
     if (privacy || runtime !== "tauri") return;
     let cancelled = false; const channelsApi = createLiveChannelsApi(runtime);
@@ -123,13 +131,16 @@ export function ScreenshotLibrary({ runtime, privacy = false, api: providedApi }
     else if (event.key === "Escape") setSelection(emptyRecordingSelection());
     else if (event.key === "Delete" && selection.ids.length) { event.preventDefault(); setConfirm([...selection.ids]); }
   }}>
-    <header className="recording-library-heading library-toolbar"><div><h2>스크린샷</h2><p>{items.length}개</p></div><div className="recording-library-heading-actions library-actions">
-      <button type="button" disabled={loading || deleting} aria-busy={loading} onClick={() => void refresh()}>{loading ? "불러오는 중…" : "새로고침"}</button>
-      <button type="button" disabled={openingFolder || runtime !== "tauri"} aria-busy={openingFolder} onClick={() => void folder(fileId)}>{fileId ? "선택한 파일 위치 열기" : "저장 폴더 열기"}</button>
+    <header className="recording-library-heading library-toolbar"><div><h2>스크린샷</h2><p>{folders.count}개</p></div><div className="library-tools">
+      {folders.switcher}
+      <LibraryButton icon="refresh" label="새로고침" disabled={loading || deleting} aria-busy={loading} onClick={() => void refresh()} />
+      <LibraryButton icon={fileId ? "locate" : "folder"} label={fileId ? "선택한 파일 위치 열기" : "저장 폴더 열기"}
+        disabled={openingFolder || runtime !== "tauri"} aria-busy={openingFolder} onClick={() => void folder(fileId)} />
     </div></header>
+    {folders.bar}
     {error ? <p role="alert" className="recording-library-delete-errors">{error}</p> : null}
     {selecting ? <div className="recording-library-selection"><span>{selection.ids.length}개 선택</span><button type="button" disabled={deleting} onClick={() => setSelection(emptyRecordingSelection())}>선택 해제</button><button type="button" disabled={deleting} className="recording-library-delete" onClick={() => setConfirm([...selection.ids])}>선택 삭제</button></div> : selection.ids.length === 1 ? <div className="recording-library-single-actions"><span>1개 선택</span><div><button type="button" disabled={privacy || deleting} onClick={() => setViewing(selection.ids[0] ?? null)}>열기</button> <button type="button" disabled={deleting} className="recording-library-delete" onClick={() => setConfirm([...selection.ids])}>삭제</button></div></div> : null}
-    {!loading && !items.length ? <div className="recording-library-empty"><strong>저장된 스크린샷이 없습니다.</strong><p>라이브 플레이어의 카메라 버튼으로 저장할 수 있습니다.</p></div> : null}
+    {!loading && !allItems.length ? <div className="recording-library-empty"><strong>저장된 스크린샷이 없습니다.</strong><p>라이브 플레이어의 카메라 버튼으로 저장할 수 있습니다.</p></div> : null}
     <div className="recording-library-grid screenshot-grid">
       {visible.map(item => <div key={item.id} className={`recording-library-card-wrap${selecting ? " is-selecting" : ""}`}>
         <button type="button" className="recording-library-card screenshot-card" data-screenshot-id={item.id}
@@ -138,7 +149,7 @@ export function ScreenshotLibrary({ runtime, privacy = false, api: providedApi }
             selectForMenu(item.id);
             menu.open(event);
           }} aria-pressed={selection.ids.includes(item.id)} disabled={deleting}
-          aria-label={privacy ? "스크린샷" : `${names[item.channelId] || "스크린샷"} · ${date(item.createdAt)}`} onClick={event => {
+          aria-label={privacy ? "스크린샷" : `${names[item.channelId] || item.channelName || "스크린샷"} · ${date(item.createdAt)}`} onClick={event => {
             if (event.detail > 1) return;
             if (event.ctrlKey || event.metaKey || event.shiftKey) event.preventDefault();
             setSelection(previous => selectRecording(previous, item.id, ids, { ctrl: event.ctrlKey || event.metaKey, shift: event.shiftKey }));
@@ -150,7 +161,7 @@ export function ScreenshotLibrary({ runtime, privacy = false, api: providedApi }
             else if (event.key === " ") { event.preventDefault(); setSelection(previous => selectRecording(previous, item.id, ids, { ctrl: true, shift: event.shiftKey })); }
           }}>
           <Thumbnail item={item} api={api} privacy={privacy} />
-          <span className="screenshot-card-caption"><strong>{privacy ? "스크린샷" : names[item.channelId] || "스크린샷"}</strong><time>{date(item.createdAt)}</time><small>{item.width}×{item.height} · {(item.bytes / 1_000_000).toFixed(1)} MB</small></span>
+          <span className="screenshot-card-caption"><strong>{privacy ? "스크린샷" : names[item.channelId] || item.channelName || "스크린샷"}</strong>{!privacy && <><time>{date(item.createdAt)}</time><small>{item.width}×{item.height} · {screenshotSize(item.bytes)}</small></>}</span>
         </button>
         {selecting ? <input className="recording-library-check" type="checkbox" aria-label={`${privacy ? "스크린샷" : date(item.createdAt)} 선택`} checked={selection.ids.includes(item.id)} disabled={deleting} onChange={() => setSelection(previous => selectRecording(previous, item.id, ids, { ctrl: true, shift: false }))} /> : null}
       </div>)}

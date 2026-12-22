@@ -7,7 +7,7 @@ import { usePreferenceQueue, type PreferenceQueueApi } from "./usePreferenceQueu
 function snapshot(revision: number): SettingsSnapshot {
   return {
     revision, downloadRoot: "", folderNameTemplate: "{title}", autoFindHistoryMode: "include_all_history",
-    downloadOverlapAutoMode: "off", explorePageSize: 50, danbooruPageSize: 50,
+    downloadCheckMode: "local", downloadOverlapAutoMode: "off", explorePageSize: 50, danbooruPageSize: 50,
     maxColumns: 5, previewWidth: 200, danbooruPreviewWidth: 200, relatedPreviewWidth: 200,
     privacyMode: false, cacheLimitGb: 4, concurrentImageRequests: 4, requestStartIntervalMs: 0,
     downloadAdaptiveConcurrency: true, downloadAdaptiveMaxRequests: 8,

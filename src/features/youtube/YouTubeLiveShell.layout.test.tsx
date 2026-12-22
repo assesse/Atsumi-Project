@@ -5,6 +5,7 @@ import { YouTubeViewingControls } from './YouTubeViewingControls';
 import type { YouTubeMetadata } from './model';
 import { targetKey } from './model';
 import { auditLayouts, layoutBrowser } from '../../test/offlineLayoutBrowser';
+import inkCss from "../../atsumi-ink.css?raw";
 import appCss from '../../styles.css?raw';
 import shellCss from './YouTubeConnection.css?raw';
 import type { YouTubeAutoRecordApi, YouTubeAutoSnapshot } from '../../api/youtubeAutoRecord';
@@ -48,7 +49,7 @@ describe.skipIf(!layoutBrowser)('YouTube CHZZK-clone offline geometry', () => {
         if (!privacy) { expect(container.querySelector('.is-recording')).not.toBeNull(); expect(container.querySelector('.is-problem')).not.toBeNull(); }
         frames.push({ name: `status-${panelWidth}-${privacy}`, html: `<main style="position:relative;width:${Math.min(width, panelWidth)}px;height:${height}px">${geometryAliases(container)}</main>` });
       }
-      const results = await auditLayouts(frames, `${appCss}\n${shellCss}`, width, height, 'youtube-live-shell');
+      const results = await auditLayouts(frames, `${appCss}\n${inkCss}\n${shellCss}`, width, height, 'youtube-live-shell');
       expect(results).toHaveLength(frames.length); expect(results.flatMap(result => result.issues.map(issue => `${result.name}: ${issue}`))).toEqual([]);
     } finally { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); }
   }, 60000);

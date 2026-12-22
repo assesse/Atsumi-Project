@@ -48,7 +48,7 @@ export function useNextComparison({ current, openingId, focusId, next, open, dir
   const target = next && !pending.has(next.reviewId) && !reconcile.has(next.reviewId) ? next : undefined;
   const version = target ? versions.get(target.reviewId) ?? 0 : 0;
   const key = JSON.stringify([current?.reviewId, current?.revision, focusId, target?.reviewId, target?.incomingGalleryId,
-    target?.focus?.candidateId, target?.focus?.revision, target?.focus?.evidence, version]);
+    target?.focus?.candidateId ?? target?.candidateId, target?.focus?.revision, target?.focus?.evidence, version]);
   const incoming = slot.current?.job;
   const matches = Boolean(current && current.state === "pending" && incoming
     && incoming.target.reviewId === current.reviewId && incoming.revision === current.revision

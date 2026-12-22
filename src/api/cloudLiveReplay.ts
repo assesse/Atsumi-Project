@@ -7,8 +7,9 @@ import type { NativeViewport } from '../features/platforms/nativePlayerGeometry'
 import type { MediaReplayChatPage } from '../features/platforms/platformMedia';
 
 export type LiveReplayAlignment = 'unknown' | 'measuring' | 'measured' | 'failed';
-export type LiveReplayDescriptor = { token: string; selectionId: string; provider: CloudLiveProvider; videoId: string; durationSeconds: number; player: YouTubeOriginalSnapshot };
+export type LiveReplayDescriptor = { token: string; selectionId: string; provider: CloudLiveProvider; videoId: string; durationSeconds: number; acknowledgedVideoSeconds?: number | null; player: YouTubeOriginalSnapshot };
 export type LiveReplaySnapshot = LiveReplayDescriptor & {
+  sourcePlaybackEndSeconds?: number | null;
   clock: YouTubeVodClock | null; alignmentState: LiveReplayAlignment; historyState: 'preparing' | 'ready' | 'partial';
   historyItems: number; untimedItems: number; historyIncomplete: boolean; error: CloudError | null;
 };
@@ -18,7 +19,7 @@ export type LiveReplayPage = {
   nativeClock: YouTubeVodClock | null; alignmentState: LiveReplayAlignment;
   cursorGeneration: Pick<YouTubeVodClock, 'documentEpoch' | 'sourceId' | 'sourceGeneration' | 'seekGeneration'> | null;
   untimedCount: number; sourceCount: number; incomplete: boolean;
-} & ({ provider: 'chzzk'; page: { items: LiveReplayChzzkItem[]; cursor?: string | null; previousCursor?: string | null } }
+} & ({ provider: 'chzzk'; page: { items: LiveReplayChzzkItem[]; cursor?: string | null; previousCursor?: string | null; nextAtMs?: number | null } }
   | { provider: 'soop'; page: MediaReplayChatPage });
 export interface CloudLiveReplayApi {
   open(selectionId: string, expectedRevision: number, requestId: string): Promise<LiveReplayDescriptor>;

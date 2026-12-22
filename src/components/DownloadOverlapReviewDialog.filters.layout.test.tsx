@@ -46,6 +46,7 @@ async function filterScenes(): Promise<LayoutScene[]> {
     const toggle = async (label: string) => act(async () =>
       [...container.querySelectorAll<HTMLButtonElement>(".download-overlap-page-filter")].find(b => b.textContent === label)!.click());
     expect(container.querySelector(".download-overlap-sequence-work")!.closest(".dialog-header")).not.toBeNull();
+    await toggle("동일함");
     const scenes = [scene("all-on")];
     const next = container.querySelector<HTMLButtonElement>('[aria-label="다음 차이"]')!;
     expect(container.querySelector(".difference-window")).not.toBeNull();

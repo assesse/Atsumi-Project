@@ -28,6 +28,8 @@ use uuid::Uuid;
 #[path = "completed_pair.rs"]
 mod completed_pair;
 pub(crate) mod composition;
+mod undo;
+pub use undo::MergeHistoryItem;
 
 pub(super) const OVERLAP_MERGE_SCHEMA: &str = r#"
 CREATE TABLE overlap_page_merges (
@@ -167,6 +169,12 @@ struct Journal {
     original_pages: Vec<crate::domain::ArtifactManifestPage>,
     #[serde(default)]
     original_fingerprint: String,
+    #[serde(default)]
+    previous_revision: Option<String>,
+    #[serde(default)]
+    undo_of: Option<String>,
+    #[serde(default)]
+    undo_manifest: Option<String>,
     // Whole-tree digest prevents recovery from overwriting files changed outside Atsumi.
     original_tree: BTreeMap<String, String>,
     merged_tree: BTreeMap<String, String>,
@@ -308,6 +316,12 @@ impl OverlapMergeService {
             composition,
             automation: request.automation,
             candidate_id: candidate.candidate_id.clone(),
+            previous_revision: self.repository.connection()?.query_row(
+                "SELECT source_revision FROM galleries WHERE gallery_id=?1",
+                [target.gallery.id.get()], |row| row.get(0),
+            ).map_err(sql)?,
+            undo_of: None,
+            undo_manifest: None,
             original_fingerprint: if request.source_side == DownloadOverlapMergeSide::Existing {
                 review.incoming_fingerprint.clone()
             } else {
@@ -488,7 +502,11 @@ impl OverlapMergeService {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
-        validate_live(&transaction, journal)?;
+        if let Some(prior) = journal.undo_of.as_deref() {
+            undo::validate(&transaction, journal, prior)?;
+        } else {
+            validate_live(&transaction, journal)?;
+        }
         let active:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM internal_duplicate_runs WHERE state='running') OR EXISTS(SELECT 1 FROM duplicate_scan_runs WHERE state='running') OR EXISTS(SELECT 1 FROM quarantine_records WHERE entry_id IN(?1,?2) AND state IN('pending_quarantine','pending_restore')) OR EXISTS(SELECT 1 FROM page_quarantine_records WHERE entry_id IN(?1,?2) AND state<>'restored') OR EXISTS(SELECT 1 FROM excluded_artifact_relocations WHERE entry_id IN(?1,?2) AND state<>'restored') OR EXISTS(SELECT 1 FROM internal_removal_plans WHERE entry_id IN(?1,?2) AND state='applying')",params![journal.target_entry_id,journal.source_entry_id],|row|row.get(0)).map_err(sql)?;
         if active {
             return Err(invalid(
@@ -532,6 +550,9 @@ impl OverlapMergeService {
             let valid:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM download_artifacts WHERE entry_id=?1 AND gallery_id=?2 AND revision=?3 AND root_snapshot=?4 AND relative_directory=?5)",params![journal.target_entry_id,journal.target_gallery_id,journal.target_artifact_revision,journal.target_root,journal.target_directory],|row|row.get(0)).map_err(sql)?;
             if !valid {
                 return Err(invalid("The original artifact no longer agrees with its merge journal; recovery was paused"));
+            }
+            if journal.undo_of.is_some() {
+                undo::recover_manifest(&connection, journal)?;
             }
         }
         let root = Path::new(&journal.target_root);
@@ -1216,6 +1237,64 @@ mod tests {
     }
 
     #[test]
+    fn undo_mixed_edition_restores_both_albums_and_keeps_backup() {
+        let f = Fixture::new(4, 4);
+        f.seed_hashes();
+        let original = (1..=4).map(|i| f.bytes(102, i)).collect::<Vec<_>>();
+        let mut req = f.request(DownloadOverlapMergeSide::Incoming, true);
+        req.source_pages = vec![1, 2];
+        req.selected_pages = Some(composition::PageSelection { existing: vec![4], incoming: vec![1, 2] });
+        let old = f.service.apply(req).unwrap();
+        let ex = crate::infrastructure::ExcludedArtifactService::new(f.repository.clone(),
+            Arc::new(crate::infrastructure::FilesystemArtifactStore::new()));
+        assert!(f.service.history().unwrap()[0].available);
+        assert!(f.service.undo(&old.merge_id, "wrong-review", &ex).is_err());
+        let restored = f.service.undo(&old.merge_id, "review", &ex).unwrap();
+        assert!(restored.restored);
+        assert_eq!((restored.source_pages, restored.original_pages, restored.merged_pages), (4, 4, 5));
+        for id in [&f.incoming, &f.existing] {
+            let bundle = f.service.bundle(id).unwrap();
+            assert_eq!(bundle.artifact.expected_page_count, 4);
+            assert_eq!(bundle.artifact.state, DownloadArtifactState::Complete);
+            verify_bundle(f.root.path(), &bundle).unwrap();
+        }
+        for (i, bytes) in original.iter().enumerate() {
+            assert_eq!(&f.bytes(102, i as u32 + 1), bytes);
+        }
+        assert!(Path::new(&old.backup_path).join("0001.webp").is_file());
+        assert!(f.service.history().unwrap()[0].restored);
+        assert!(f.service.undo(&old.merge_id, "review", &ex).is_err());
+        assert_eq!(f.service.recover_pending().unwrap(), 0);
+        let c = f.repository.connection().unwrap();
+        assert_eq!(c.query_row("SELECT count(*) FROM duplicate_hidden_galleries", [], |r| r.get::<_, usize>(0)).unwrap(), 0);
+        assert_eq!(c.query_row("SELECT count(*) FROM download_jobs WHERE state='completed' AND completed_units=4", [], |r| r.get::<_, usize>(0)).unwrap(), 2);
+    }
+
+    #[test]
+    fn undo_does_not_replace_modified_bytes_and_rolls_back_failed_commit() {
+        let f = Fixture::new(2, 3);
+        let mut request = f.request(DownloadOverlapMergeSide::Incoming, true);
+        request.source_pages = vec![1, 2];
+        let old = f.service.apply(request).unwrap();
+        let ex = crate::infrastructure::ExcludedArtifactService::new(f.repository.clone(),
+            Arc::new(crate::infrastructure::FilesystemArtifactStore::new()));
+        let backup = Path::new(&old.backup_path).join("0001.webp");
+        let bytes = fs::read(&backup).unwrap();
+        let merged = f.bytes(102, 1);
+        fs::write(&backup, b"changed").unwrap();
+        assert!(f.service.undo(&old.merge_id, "review", &ex).is_err());
+        assert_eq!(f.bytes(102, 1), merged);
+        fs::write(&backup, bytes).unwrap();
+        f.repository.connection().unwrap().execute_batch("CREATE TRIGGER undo_failure BEFORE DELETE ON duplicate_hidden_galleries BEGIN SELECT RAISE(ABORT,'undo fixture'); END").unwrap();
+        assert!(f.service.undo(&old.merge_id, "review", &ex).is_err());
+        assert_eq!(f.bytes(102, 1), merged);
+        assert!(!f.root.path().join("album-101/manifest.json").exists());
+        assert_eq!(f.service.recover_pending().unwrap(), 0);
+        f.repository.connection().unwrap().execute_batch("DROP TRIGGER undo_failure").unwrap();
+        f.service.undo(&old.merge_id, "review", &ex).unwrap();
+    }
+
+    #[test]
     fn mixed_selection_inserts_unique_pages_and_preserves_manifest_hashes_and_checkpoints() {
         for side in [
             DownloadOverlapMergeSide::Existing,
@@ -1843,6 +1922,9 @@ mod tests {
                 candidate_id: "candidate".into(),
                 original_pages: vec![],
                 original_fingerprint: String::new(),
+                previous_revision: None,
+                undo_of: None,
+                undo_manifest: None,
                 original_tree: tree_digest(&self.root.path().join("album-102")).unwrap(),
                 merged_tree: BTreeMap::new(),
             };

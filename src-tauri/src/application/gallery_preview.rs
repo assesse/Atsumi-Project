@@ -152,6 +152,8 @@ impl GalleryPreviewService {
                     }
                 };
                 match item {
+                    PreviewWork::Backfill if worker.settings.settings_get().is_ok_and(|s|
+                        s.download_check_mode == crate::domain::DownloadCheckMode::DownloadOnly) => {}
                     PreviewWork::Backfill => match worker.repository.gallery_preview_pending() {
                         Ok(ids) => pending.extend(ids),
                         Err(error) => tracing::warn!(error = %error, "could not load gallery preview backfill"),
@@ -260,6 +262,8 @@ fn refresh_gallery(inner: &PreviewInner, gallery_id: GalleryId) -> Result<(), Ap
         let _ = inner.events.send(GalleryPreviewUpdate { preview, artists });
         return Ok(());
     };
+    let settings = inner.settings.settings_get()?;
+    let download_only = settings.download_check_mode == crate::domain::DownloadCheckMode::DownloadOnly;
     let pages = bundle
         .pages
         .iter()
@@ -272,7 +276,7 @@ fn refresh_gallery(inner: &PreviewInner, gallery_id: GalleryId) -> Result<(), Ap
                 && page.storage_format.is_some()
                 && page.source_revision.is_some()
         })
-        .take(ANALYSIS_PAGE_LIMIT)
+        .take(if download_only { 1 } else { ANALYSIS_PAGE_LIMIT })
         .collect::<Vec<_>>();
     let entry_id = bundle.artifact.entry_id.as_str();
     let fallback = pages
@@ -288,10 +292,15 @@ fn refresh_gallery(inner: &PreviewInner, gallery_id: GalleryId) -> Result<(), Ap
     inner
         .repository
         .gallery_preview_store_automatic(gallery_id, entry_id, &fallback, false)?;
+    // Choosing an automatic cover would otherwise decode and perceptually hash
+    // the first twelve pages even when the download gate was disabled.
+    if download_only {
+        return publish_preview(inner, gallery_id, artists);
+    }
     let root = inner
         .repository
         .gallery_preview_root(entry_id)?
-        .unwrap_or(PathBuf::from(inner.settings.settings_get()?.download_root));
+        .unwrap_or(PathBuf::from(settings.download_root));
     let profile = HashProfile::current();
     let mut hashes = Vec::new();
     for page in &pages {
@@ -332,6 +341,14 @@ fn refresh_gallery(inner: &PreviewInner, gallery_id: GalleryId) -> Result<(), Ap
     inner
         .repository
         .gallery_preview_store_automatic(gallery_id, entry_id, &candidates, true)?;
+    publish_preview(inner, gallery_id, artists)
+}
+
+fn publish_preview(
+    inner: &PreviewInner,
+    gallery_id: GalleryId,
+    artists: Vec<ArtistPreview>,
+) -> Result<(), ApplicationError> {
     if let Some(preview) = inner
         .repository
         .gallery_preview_list(&[gallery_id])?
@@ -413,6 +430,7 @@ mod tests {
 
     fn hash(page: u32, mean: f64, std_dev: f64, low_information: bool) -> DuplicatePageHash {
         DuplicatePageHash {
+            color_score: None,
             entry_id: "entry".into(),
             gallery_id: GalleryId::new(1).unwrap(),
             source_page_number: SourcePageNumber::new(page).unwrap(),

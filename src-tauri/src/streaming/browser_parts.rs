@@ -484,7 +484,16 @@ pub(crate) fn timeline_rows(
     offset: f64,
     duration: f64,
 ) -> Result<Vec<u8>, StreamError> {
-    let mut reader = BufReader::new(open_regular(&root.join(&part.timeline_file), MAX_JOURNAL)?);
+    let reader = BufReader::new(open_regular(&root.join(&part.timeline_file), MAX_JOURNAL)?);
+    timeline_rows_from(reader, part, offset, duration)
+}
+
+pub(super) fn timeline_rows_from(
+    mut reader: impl BufRead,
+    part: &Part,
+    offset: f64,
+    duration: f64,
+) -> Result<Vec<u8>, StreamError> {
     let mut bytes = Vec::new();
     let mut rows = 0;
     let mut previous_end = 0.0;

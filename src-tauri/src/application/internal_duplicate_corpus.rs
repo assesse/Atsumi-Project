@@ -1186,6 +1186,7 @@ fn load_hashes(
             low_information,
         ) = row.map_err(|error| format!("read #{} hash replay row: {error}", gallery_id))?;
         hashes.push(DuplicatePageHash {
+            color_score: None,
             entry_id: stored_entry,
             gallery_id: GalleryId::new(stored_gallery).map_err(|error| error.to_string())?,
             source_page_number: SourcePageNumber::new(stored_u32(stored_page, "source page")?)
@@ -2860,6 +2861,7 @@ fn evaluation_fixture(
 
 fn duplicate_hash_fixture(source_page: u32, sha_character: char) -> DuplicatePageHash {
     DuplicatePageHash {
+        color_score: None,
         entry_id: "entry-a".into(),
         gallery_id: GalleryId::new(1).unwrap(),
         source_page_number: SourcePageNumber::new(source_page).unwrap(),

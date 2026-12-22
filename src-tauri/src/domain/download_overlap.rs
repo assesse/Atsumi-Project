@@ -136,6 +136,13 @@ pub struct DownloadOverlapEditionChoice {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadOverlapCandidate {
+    /// When present, the named side is color and the other side is monochrome.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_incoming: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub color_pages: Vec<(u32, u32)>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub color_pending: bool,
     /// Derived for this server-side snapshot only, never accepted from a request.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub trusted_match: bool,
@@ -147,7 +154,10 @@ pub struct DownloadOverlapCandidate {
     pub readability_sample: Vec<(u32, u32)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ai_pairs: Vec<(u32, u32)>,
-    /// Exact pending evidence for an editable suggestion, never a decision.
+    /// A user correction supersedes the model's category and page suggestions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) personal_category: Option<super::overlap_ai::Category>,
+    /// Evidence for the exact pending or pre-decision snapshot. Never a decision.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ai_finding: Option<Box<super::overlap_ai::Finding>>,
     pub candidate_id: String,
@@ -307,6 +317,9 @@ impl DownloadOverlapDecisionActor {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadOverlapDecisionAudit {
+    /// The database records the expected revision before a decision, including manual ones.
+    #[serde(skip)]
+    pub(crate) review_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub candidate_id: Option<String>,
     pub action: DownloadOverlapDecisionAction,
@@ -424,6 +437,7 @@ mod tests {
     #[test]
     fn decision_audit_serializes_with_the_review_contract_names() {
         let audit = DownloadOverlapDecisionAudit {
+            review_revision: 1,
             candidate_id: Some("candidate-a".to_owned()),
             action: DownloadOverlapDecisionAction::RemoveExistingContinue,
             actor: DownloadOverlapDecisionActor::Automation,

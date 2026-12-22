@@ -1,8 +1,13 @@
 //! Optional, bounded classification of already detected overlap pairs.
 //! Never applies a download decision, merge, exclusion or acknowledgement.
 mod audit;
+mod automatic;
+pub(crate) use automatic::{enqueue_review, revoke_reviews};
 mod catalog;
+pub(crate) mod color;
+mod editions;
 mod evidence;
+mod groups;
 mod models;
 mod provider;
 mod readability;
@@ -69,7 +74,8 @@ struct Plan {
     scope: Scope,
     model: &'static Preset,
     pairs: Vec<Pair>,
-    reading_limits: Option<(usize, u64)>,
+    // Coordinates potentially needed after the differences have been judged.
+    reading_reserve: std::collections::HashMap<String, Vec<(u32, u32)>>,
 }
 impl Plan {
     fn new(scope: Scope, model: &'static Preset) -> Self {
@@ -78,14 +84,17 @@ impl Plan {
             scope,
             model,
             pairs: vec![],
-            reading_limits: None,
+            reading_reserve: Default::default(),
         }
     }
 }
 #[derive(Default)]
 struct State {
     plan: Option<Plan>,
-    reading_plan: Option<Plan>,
+    quote: Option<automatic::Quote>,
+    deferred: std::collections::HashSet<String>,
+    automatic: bool,
+    active_reviews: std::collections::HashSet<String>,
     progress: Progress,
     cancel: CancellationToken,
 }
@@ -100,15 +109,14 @@ pub(crate) struct OverlapAi {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
+    Settings,
     Preview {
         options: Options,
         filter: Option<Category>,
         page: usize,
         retry: bool,
     },
-    Readability {
-        options: Options,
-    },
+
     Classify {
         candidate: String,
         evidence: String,
@@ -122,6 +130,10 @@ pub(crate) enum Request {
         model: String,
         token: String,
         candidates: Vec<String>,
+    },
+    Downloads {
+        options: Option<Options>,
+        decision: Option<automatic::Decision>,
     },
     OpenLogs,
     Status,
@@ -157,15 +169,7 @@ impl OverlapAi {
         if state.progress.running {
             return Err(BUSY);
         }
-        let slot = if state
-            .reading_plan
-            .as_ref()
-            .is_some_and(|p| p.token == token)
-        {
-            &mut state.reading_plan
-        } else {
-            &mut state.plan
-        };
+        let slot = &mut state.plan;
         if !slot.as_ref().is_some_and(|plan| {
             plan.token == token && plan.model.id == model && !plan.pairs.is_empty()
         }) {
@@ -174,21 +178,17 @@ impl OverlapAi {
         let mut plan = slot.take().ok_or(INTERNAL)?;
         let selected: std::collections::HashSet<_> = candidates.iter().collect();
         plan.pairs.retain(|p| selected.contains(&p.candidate));
-        if let Some((requests, images)) = plan.reading_limits {
-            if plan.pairs.len() > requests
-                || plan
-                    .pairs
-                    .iter()
-                    .map(|p| p.samples.len() as u64 * 2)
-                    .sum::<u64>()
-                    > images
-            {
-                return Err("전송 조건을 초과했습니다.");
-            }
-        }
+
         if plan.pairs.is_empty() || plan.pairs.len() != candidates.len() {
             return Err("분석할 항목을 다시 선택해 주세요.");
         }
+        Ok(Self::activate(&mut state, plan, false))
+    }
+
+    fn activate(state: &mut State, plan: Plan, automatic: bool) -> (Plan, CancellationToken) {
+        state.plan = None;
+        state.automatic = automatic;
+        state.active_reviews = plan.pairs.iter().map(|pair| pair.review.clone()).collect();
         state.cancel = CancellationToken::new();
         state.progress = Progress {
             running: true,
@@ -197,12 +197,20 @@ impl OverlapAi {
             model: Some(plan.model.id),
             ..Progress::default()
         };
-        Ok((plan, state.cancel.clone()))
+        (plan, state.cancel.clone())
     }
+
+    fn automatic_allowed(&self) -> bool {
+        use crate::application::StateRepository;
+        self.repository.settings_get().is_ok_and(|s|
+            s.download_check_mode == crate::domain::DownloadCheckMode::LocalAi)
+    }
+
     fn finish(&self, result: Result<(), Error>) {
         if let Ok(mut state) = self.lock() {
             state.progress.error = result.err();
             state.progress.running = false;
+            state.active_reviews.clear();
             state.progress.retry_at_ms = None;
         }
     }
@@ -232,73 +240,73 @@ impl OverlapAi {
     ) -> Result<(), Error> {
         let cache = Cache::open(&self.root)?;
         let stop = || cancel.is_cancelled() || quitting();
-        for pair in plan.pairs {
+        for block in editions::blocks(&plan.pairs) {
             if stop() {
                 break;
             }
-            if plan.scope == Scope::Readability {
-                self.compare_text(plan.model, &pair, &cache, cancel, &stop, &mut send)?;
+            if block.len() > 1
+                && self.compare_editions(&plan, &block, &cache, cancel, &stop, &mut send)?
+            {
                 continue;
             }
-            if cache.finished(&pair)? || !self.current(plan.scope, &pair)? {
-                self.lock()?.progress.skipped += 1;
-                continue;
-            }
-            let evidence = self.prepare(&pair, cancel);
-            if stop() {
-                break;
-            }
-            let Some(evidence) = evidence else {
-                if self.current(plan.scope, &pair)? {
-                    cache.save(
-                        &pair,
-                        &Finding::local(
-                            Category::Unavailable,
-                            "원본 또는 페이지 대응 정보를 검증할 수 없어 전송하지 않았습니다.",
-                        ),
-                    )?;
+            for pair in block.into_iter().cloned() {
+                if stop() {
+                    break;
                 }
-                self.lock()?.progress.skipped += 1;
-                continue;
-            };
-            if !self.unchanged(&evidence) || !self.current(plan.scope, &pair)? {
-                self.lock()?.progress.skipped += 1;
-                continue;
-            }
-            let images = &evidence.images;
-            let finding = if images.is_empty() {
-                Finding::local(
-                    Category::Same,
-                    "페이지 순서를 다시 대조한 결과, 남은 차이가 없습니다.",
-                )
-            } else {
-                let Some((log, response)) =
-                    self.send_approved(plan.model, &pair, &evidence, &cache, &stop, &mut send)?
-                else {
+                if !pair.samples.is_empty() {
+                    self.compare_text(plan.model, &pair, &cache, cancel, &stop, &mut send)?;
+                    continue;
+                }
+                if cache.finished(&pair)? || !self.current(plan.scope, &pair)? {
+                    self.lock()?.progress.skipped += 1;
+                    continue;
+                }
+                let evidence = self.prepare(&pair, cancel);
+                if stop() {
+                    break;
+                }
+                let Some(evidence) = evidence else {
+                    if self.current(plan.scope, &pair)? {
+                        cache.save(
+                            &pair,
+                            &Finding::local(
+                                Category::Unavailable,
+                                "원본 또는 페이지 대응 정보를 검증할 수 없어 전송하지 않았습니다.",
+                            ),
+                        )?;
+                    }
+                    self.lock()?.progress.skipped += 1;
                     continue;
                 };
-                let (finding, validation) = provider::parse_checked(plan.model, &response, images);
-                log.finish(
-                    &response,
-                    validation,
-                    json!({"category":finding.category,"reason":finding.reason}),
-                );
-                if let Some(tokens) = finding.tokens {
-                    let mut state = self.lock()?;
-                    state.progress.tokens = state.progress.tokens.saturating_add(tokens);
+                if !self.unchanged(&evidence) || !self.current(plan.scope, &pair)? {
+                    self.lock()?.progress.skipped += 1;
+                    continue;
                 }
-                finding
-            };
-            // Settle an in-flight paid request on stop. Discard late evidence
-            // if the user or the automatic classifier changed the comparison.
-            if self.current(plan.scope, &pair)? && self.unchanged(&evidence) {
-                cache.save(&pair, &finding)?;
-                self.lock()?.progress.done += 1;
-            } else {
-                self.lock()?.progress.skipped += 1;
-            }
-            if finding.ai && finding.pages.is_empty() {
-                return Err("판정 거절 또는 불완전 응답으로 추가 전송을 멈췄습니다. 해당 쌍은 추가 확인으로 분류했습니다.");
+                let finding = if evidence.len() == 0 {
+                    Finding::local(
+                        Category::Same,
+                        "페이지 순서를 다시 대조한 결과, 남은 차이가 없습니다.",
+                    )
+                } else {
+                    let Some(finding) = self.compare_groups(
+                        plan.model, &pair, &evidence, &cache, cancel, &stop, &mut send,
+                    )?
+                    else {
+                        continue;
+                    };
+                    finding
+                };
+                // Settle an in-flight paid request on stop. Discard late evidence
+                // if the user or the automatic classifier changed the comparison.
+                if self.current(plan.scope, &pair)? && self.unchanged(&evidence) {
+                    cache.save(&pair, &finding)?;
+                    self.complete_comparison(&plan, &pair, &cache, cancel, &stop, &mut send)?;
+                } else {
+                    self.lock()?.progress.skipped += 1;
+                }
+                if finding.ai && finding.pages.is_empty() {
+                    return Err("판정 거절 또는 불완전 응답으로 추가 전송을 멈췄습니다. 해당 쌍은 추가 확인으로 분류했습니다.");
+                }
             }
         }
         Ok(())
@@ -306,13 +314,13 @@ impl OverlapAi {
 
     fn execute(self: Arc<Self>, request: Request, app: tauri::AppHandle) -> Result<Value, Error> {
         match request {
+            Request::Settings => self.settings_snapshot(),
             Request::Preview {
                 options,
                 filter,
                 page,
                 retry,
             } => Ok(json!(self.preview(options, filter, page, retry)?)),
-            Request::Readability { options } => self.readability_preview(options),
             Request::Classify {
                 candidate,
                 evidence,
@@ -327,9 +335,21 @@ impl OverlapAi {
                 if state.progress.running {
                     return Err(BUSY);
                 }
-                Cache::open(&self.root)?.set_key(preset(&model)?.provider, key)?;
+                let provider = preset(&model)?.provider;
+                let registered = key.is_some();
+                Cache::open(&self.root)?.set_key(provider, key)?;
+                state.quote = None;
+                if registered {
+                    state.deferred.clear();
+                }
+                if state.progress.error.is_some()
+                    && state.progress.model.is_some_and(|id| {
+                        preset(id).is_ok_and(|previous| previous.provider == provider)
+                    })
+                {
+                    state.progress = Progress::default();
+                }
                 state.plan = None;
-                state.reading_plan = None;
                 Ok(Value::Null)
             }
             Request::OpenLogs => {
@@ -344,10 +364,7 @@ impl OverlapAi {
             Request::Status => Ok(json!(self.lock()?.progress)),
             Request::Stop => {
                 let mut state = self.lock()?;
-                if state.progress.running {
-                    state.cancel.cancel();
-                    state.progress.stopping = true;
-                }
+                self.stop_active(&mut state)?;
                 Ok(json!(state.progress))
             }
             Request::Start {
@@ -356,36 +373,59 @@ impl OverlapAi {
                 candidates,
             } => {
                 let (plan, cancel) = self.begin(&token, &model, &candidates)?;
-                let worker = self.clone();
-                let result = std::thread::Builder::new()
-                    .name("atsumi-overlap-ai".into())
-                    .spawn(move || {
-                        let reviews: Vec<_> = plan.pairs.iter().map(|p| p.review.clone()).collect();
-                        let work = || {
-                            let provider = plan.model.provider;
-                            let key = Cache::open(&worker.root)?.load_key(provider)?;
-                            let client = provider::client()?;
-                            worker.run_with_log(
-                                plan,
-                                &cancel,
-                                || app.state::<crate::interface::AppState>().is_quitting(),
-                                |body, log| provider::send(&client, provider, &key, body, log),
-                            )
-                        };
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                            .unwrap_or(Err(INTERNAL));
-                        worker.finish(result);
-                        // The regular local sweep decides only after the paid batch has
-                        // settled. The panel may have been closed in the meantime.
-                        let _ = app.emit_to("main", "atsumi:overlap-evidence", reviews);
-                    });
-                if result.is_err() {
-                    self.finish(Err(INTERNAL));
-                    return Err(INTERNAL);
+                self.launch(plan, cancel, app, false)
+            }
+            Request::Downloads { options, decision } => {
+                match self.begin_downloads(options, decision)? {
+                    automatic::Start::Run(plan, cancel) => self.launch(plan, cancel, app, true),
+                    automatic::Start::Ask { token, usd } => Ok(json!({ "token": token, "usd": usd })),
+                    automatic::Start::Idle => Ok(Value::Null),
                 }
-                Ok(json!(self.lock()?.progress))
             }
         }
+    }
+
+    fn launch(self: Arc<Self>, plan: Plan, cancel: CancellationToken, app: tauri::AppHandle, automatic: bool) -> Result<Value, Error> {
+        let worker = self.clone();
+        let result = std::thread::Builder::new()
+            .name("atsumi-overlap-ai".into())
+            .spawn(move || {
+                let reviews: Vec<_> = plan.pairs.iter().map(|p| p.review.clone()).collect();
+                let work = || {
+                    let provider = plan.model.provider;
+                    let key = Cache::open(&worker.root)?.load_key(provider)?;
+                    let client = provider::client()?;
+                    worker.run_with_log(
+                        plan,
+                        &cancel,
+                        || app.state::<crate::interface::AppState>().is_quitting(),
+                        |body, log| {
+                            if automatic && !worker.automatic_allowed() {
+                                return Err("다운로드 검사 설정이 바뀌어 자동 분석을 중단했습니다.".into());
+                            }
+                            provider::send(&client, provider, &key, body, log)
+                        },
+                    )
+                };
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                    .unwrap_or(Err(INTERNAL));
+                let result = if automatic {
+                    let complete = result.is_ok() && !cancel.is_cancelled()
+                        && !app.state::<crate::interface::AppState>().is_quitting();
+                    result.and(worker.settle_downloads(&reviews, complete))
+                } else {
+                    result
+                };
+                worker.finish(result);
+                // The regular local sweep decides only after the paid batch has
+                // settled. The panel may have been closed in the meantime.
+                let _ = app.emit_to("main", "atsumi:overlap-evidence", reviews);
+            });
+        if result.is_err() {
+            self.finish(Err(INTERNAL));
+            return Err(INTERNAL);
+        }
+        Ok(json!(self.lock()?.progress))
     }
 }
 

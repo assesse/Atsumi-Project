@@ -20,8 +20,21 @@ impl EventRow {
     }
 }
 #[derive(Default)]
-pub(super) struct ReadState {sequence:Option<u64>,received:Option<u64>,page:Option<f64>}
+pub(super) struct ReadState {
+    sequence:Option<u64>,received:Option<u64>,page:Option<f64>,
+    last_gift_read:Option<(u64,u64,u64,f64,Uuid)>,
+}
 impl ReadState {
+    pub(super) fn observe_gift(&mut self, row:&GiftRead)->Result<()> {
+        row.index_parts()?;
+        let nonce=uuid(&row.nonce)?;
+        if let Some((receipt,received,after,page,last_nonce))=self.last_gift_read {
+            require(row.receipt_sequence>receipt && row.received_ns>=received && row.native_before_ns>=after
+                && row.sample.performance_now_ms>=page && nonce!=last_nonce,TimingReadError::Order)?;
+        }
+        self.last_gift_read=Some((row.receipt_sequence,row.received_ns,row.native_after_ns,row.sample.performance_now_ms,nonce));
+        Ok(())
+    }
     pub(super) fn observe(&mut self,row:&EventRow)->Result<bool> {
         row.validate()?;
         require(self.sequence.is_none_or(|v|row.observation_sequence>v)
@@ -36,6 +49,28 @@ impl ReadState {
 pub(crate) enum EventPosition {
     Unknown(&'static str),
     Source {ticks90k:u64,service:u16,observation_sequence:u64},
+    GiftRead {ticks90k:u64,service:u16,receipt_sequence:u64,read_delay_ns:u64},
+}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(super) struct GiftRead {
+    nonce:String, message_id_sha256:String, service:u16, receipt_sequence:u64, received_ns:u64,
+    native_before_ns:u64, native_after_ns:u64, sample:SoopSample,
+    live_visible:bool, quality:String, archive_mapping:(),
+}
+impl GiftRead {
+    pub(super) fn index_parts(&self) -> Result<([u8;32],u64,u16,u64,u64)> {
+        uuid(&self.nonce)?;
+        require(self.quality=="native-gift-player-read" && self.live_visible && matches!(self.service,18|33|105)
+            && self.receipt_sequence>0 && self.received_ns<=self.native_before_ns && self.native_before_ns<=self.native_after_ns,
+            TimingReadError::Schema)?;
+        let delay = self.native_after_ns - self.received_ns;
+        require(delay<=150_000_000, TimingReadError::Clock)?;
+        let s=&self.sample;
+        valid_clock(s.source_time_seconds,s.current_time_seconds,s.timestamp_offset_seconds,s.performance_now_ms)?;
+        require(!s.paused && !s.seeking && (2..=4).contains(&s.ready_state) && s.playback_rate==1.,TimingReadError::Clock)?;
+        Ok((hash(&self.message_id_sha256)?,(s.source_time_seconds*90_000.).round() as u64,self.service,self.receipt_sequence,delay))
+    }
 }
 pub(super) fn hash(value:&str)->Result<[u8;32]> {
     require(hex(value),TimingReadError::Hash)?;let mut bytes=[0;32];

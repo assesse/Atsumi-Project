@@ -5,6 +5,8 @@ mod download_pipeline;
 mod download_supervisor;
 mod download_tuning;
 mod duplicate_analyzer;
+pub(crate) use duplicate_analyzer::color_score;
+pub(crate) use duplicate_analyzer::scene_candidates::rank_scene_candidates;
 mod duplicate_supervisor;
 mod error;
 mod gallery_preview;
@@ -38,7 +40,9 @@ pub use download_pipeline::{
     ReviewedArtifact, StoredPage,
 };
 pub use download_supervisor::DownloadSupervisor;
-pub(crate) use download_supervisor::{manual_overlap_candidate_ids, overlap_edition_preference, recover_unordered_pairs};
+#[cfg(test)]
+pub(crate) use download_supervisor::manual_overlap_candidate_ids;
+pub(crate) use download_supervisor::{overlap_app_decisions, AppDecision, needs_color_check, overlap_edition_preference, recover_unordered_pairs};
 pub use download_tuning::{DownloadTuningProfile, DownloadTuningStore};
 pub use duplicate_supervisor::{DisabledDuplicateRelationProvider, DuplicateSupervisor};
 pub use error::{ApplicationError, RepositoryError};

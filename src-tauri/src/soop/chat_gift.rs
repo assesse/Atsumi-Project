@@ -28,6 +28,15 @@ pub struct SoopGiftMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "asset_id")]
     pub image_asset_id: Option<String>,
 }
+impl SoopGiftMetadata {
+    pub(crate) fn service(&self) -> u16 {
+        match (&self.kind,self.relay) {
+            (SoopGiftKind::Balloon,false) => 18,
+            (SoopGiftKind::Balloon,true) => 33,
+            (SoopGiftKind::VideoBalloon,_) => 105,
+        }
+    }
+}
 fn asset_id<'de, D: serde::Deserializer<'de>>(deserializer:D)->Result<Option<String>,D::Error> {
     let value=Value::deserialize(deserializer)?;
     Ok(value.as_str().filter(|value|assets::valid_id(value)).map(str::to_owned))

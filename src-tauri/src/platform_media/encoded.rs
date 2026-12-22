@@ -451,6 +451,10 @@ pub struct EncodedArchive {
     writer: Option<Writer>,
 }
 impl OfficialReceiverLease {
+    pub(crate) fn cloud_media_tools(&self) -> crate::streaming::browser_merge::MediaTools {
+        self.service.cloud_media_tools()
+    }
+
     /// Only the exact-document native capture host may supply these bytes.
     /// Provider, output root and live identity always come from this lease.
     pub fn save_screenshot(
@@ -603,6 +607,15 @@ impl OfficialReceiverLease {
         };
         super::relay_chat::RelayChatLease::attach(self.receiver.chat.clone(),Some(self.clone()),
             binding,&self.receiver.download_root)
+    }
+    #[cfg(all(test,windows))]
+    pub(crate) fn replay_retained_gift_for_clock_test(&self, isolated_root: &Path, packet: &[u8]) -> Result<(), String> {
+        let qa_root=Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or(ERROR)?.join(".runtime/soop-event-clock-native-qa");
+        if isolated_root.parent()!=Some(qa_root.as_path()) || self.receiver.download_root!=isolated_root.join("media")
+            || self.receiver.reference.provider!="soop" || self.receiver.reference.external_id!="hinqocorv" || self.is_closed() {
+            return Err("qa_retained_gift_scope".into());
+        }
+        self.receiver.chat.ingest("soop", packet)
     }
     pub fn begin_encoded(
         &self,

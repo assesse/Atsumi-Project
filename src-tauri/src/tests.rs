@@ -767,6 +767,7 @@ fn settings_validation_matches_the_approved_ui_ranges() {
         download_adaptive_max_requests: 8,
         request_start_interval_ms: 5_000,
         auto_find_history_mode: AutoFindHistoryMode::IncludeAllHistory,
+        download_check_mode: Default::default(),
         download_overlap_auto_mode: Default::default(),
         auto_find_grouping: GalleryGroupingMode::All,
         downloads_grouping: GalleryGroupingMode::All,

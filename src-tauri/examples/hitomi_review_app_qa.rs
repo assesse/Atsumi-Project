@@ -289,8 +289,9 @@ mod qa {
 
     pub fn run() -> Result<()> {
         let arguments: Vec<_> = std::env::args().skip(1).collect();
-        let load_mode = arguments.get(1).map(String::as_str) == Some("--load");
-        if arguments.len() > 2 || (arguments.len() == 2 && !load_mode) { return Err("Expected optional Vite port and --load".into()); }
+        let cost_mode = arguments.get(1).map(String::as_str) == Some("--cost");
+        let load_mode = cost_mode || arguments.get(1).map(String::as_str) == Some("--load");
+        if arguments.len() > 2 || (arguments.len() == 2 && !load_mode) { return Err("Expected optional Vite port and --load or --cost".into()); }
         let port: u16 = arguments.first().map(|value| value.parse()).transpose()?.unwrap_or(14200);
         if port < 1024 { return Err("Non-system loopback port required".into()); }
         let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().ok_or("Workspace missing")?.canonicalize()?;
@@ -326,9 +327,34 @@ mod qa {
         service.settings_update(SettingsPatch {
             download_root: Some(media.to_string_lossy().into_owned()), privacy_on_startup: Some(false),
             download_overlap_auto_mode: Some(DownloadOverlapAutoMode::Off),
+            download_check_mode: cost_mode.then_some(atsumi_lib::domain::DownloadCheckMode::LocalAi),
             ..Default::default()
         }, service.settings_get()?.revision)?;
         let mut evidence = prepare(&repository, &service, &media)?;
+        if cost_mode {
+            // This fresh UUID contains exactly two synthetic albums. Model one
+            // unresolved page per side and an expensive usage sample before
+            // launch. Invalid ciphertext prevents any real provider request.
+            let db = rusqlite::Connection::open(data.join("atsumi-next.sqlite3"))?;
+            let count: i64 = db.query_row("SELECT count(*) FROM hitomi_ai_pending", [], |r| r.get(0))?;
+            if count != 1 { return Err("Expected exactly one automatic review".into()); }
+            db.execute_batch("BEGIN;
+                DELETE FROM download_overlap_page_pairs WHERE incoming_source_page=2;
+                UPDATE download_overlap_candidates SET relation='translation_edition',
+                    existing_unique_pages=1,incoming_unique_pages=1,matched_pages=1,exact_pages=1,
+                    longest_aligned_run=1,existing_coverage=0.5,incoming_coverage=0.5;
+                COMMIT;")?;
+            let ai = data.join("overlap-ai");
+            fs::create_dir_all(&ai)?;
+            rusqlite::Connection::open(ai.join("results.sqlite3"))?.execute_batch("
+                CREATE TABLE IF NOT EXISTS credential(id INTEGER PRIMARY KEY CHECK(id=1),ciphertext BLOB NOT NULL) STRICT;
+                INSERT INTO credential VALUES(1,x'00');
+                CREATE TABLE IF NOT EXISTS usage_by_size(model TEXT NOT NULL,reading INTEGER NOT NULL,
+                    edge INTEGER NOT NULL,images INTEGER NOT NULL,calls INTEGER NOT NULL,input INTEGER NOT NULL,
+                    output INTEGER NOT NULL,PRIMARY KEY(model,reading,edge,images)) STRICT;
+                INSERT INTO usage_by_size VALUES('gpt-6.1-terra',0,1024,2,1,1249995,1);")?;
+            evidence["syntheticQuote"] = json!(true);
+        }
         evidence["identity"] = json!(identity);
         evidence["root"] = json!(root);
         evidence["database"] = json!(data.join("atsumi-next.sqlite3"));

@@ -38,6 +38,26 @@ impl OwnedVodLease {
     pub(crate) fn clock(&self)->Result<Option<VodClock>,String>{
         self.valid()?;Ok(self.private.clock(&self.session.token)?.map(|mut c|{c.token.clear();c}))
     }
+    pub(crate) fn archive_rendition_revision(&self, clock: &VodClock) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        self.valid().ok()?;
+        let view = self.app.get_webview(&self.session.label)?;
+        let expected = json!({"video":self.session.video,"epoch":clock.document_epoch,
+            "source":clock.fields.source_id,"generation":clock.fields.source_generation});
+        let value = frames::call(&view, format!("window.__atsumiYouTubeVod?.archiveRenditions({expected})")).ok()?;
+        let mut rows: Vec<(u8, u16, String, String, String)> = serde_json::from_value(value).ok()?;
+        if !(2..=128).contains(&rows.len()) || !rows.iter().any(|r| r.0 == 0) || !rows.iter().any(|r| r.0 == 1) { return None; }
+        if !rows.iter().all(|(kind, itag, stamp, length, duration)| *kind <= 1 && *itag > 0
+            && (10..=20).contains(&stamp.len()) && length.len() <= 15 && duration.len() <= 10
+            && [stamp, length, duration].iter().all(|s| s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u64>().is_ok_and(|v| v > 0))) { return None; }
+        rows.sort_unstable();
+        if rows.windows(2).any(|p| p[0] == p[1]) { return None; }
+        let after = self.clock().ok()??;
+        if !after.fields.valid || after.fields.ad_state != "content" || after.document_epoch != clock.document_epoch
+            || after.fields.video_id != self.session.video || after.fields.source_id != clock.fields.source_id
+            || after.fields.source_generation != clock.fields.source_generation || after.fields.duration != clock.fields.duration { return None; }
+        Some(format!("{:x}", Sha256::digest(serde_json::to_vec(&rows).ok()?)))
+    }
     pub(crate) fn viewport(&self,viewport:NativeViewport)->Result<(),String>{
         self.valid()?;self.private.viewport(&self.app,&self.session.token,viewport,self.host.tray_muted.load(Ordering::Acquire))
     }
@@ -60,6 +80,9 @@ impl OwnedVodLease {
         let mut captures=lock(&self.captures);
         if captures.len()>=24{return Err("remote_frame_capture_bound".into());}
         captures.push(window.clone());Ok(window)
+    }
+    pub(crate) fn release_samples(&self) {
+        lock(&self.captures).clear();
     }
     pub(crate) fn owns_capture(&self,window:&NativeFrameWindow)->bool{
         if self.valid().is_err(){return false;}

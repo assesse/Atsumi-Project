@@ -10,7 +10,7 @@ const initialSettings: SettingsSnapshot = {
   downloadRoot: "",
   folderNameTemplate: "[{artist}] {title} [{group}] {id}",
   autoFindHistoryMode: "include_all_history",
-  downloadOverlapAutoMode: "off",
+  downloadCheckMode: "local", downloadOverlapAutoMode: "off",
   explorePageSize: 50,
   danbooruPageSize: 60,
   maxColumns: 3,

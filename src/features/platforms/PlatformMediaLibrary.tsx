@@ -1,10 +1,11 @@
+import { CloudRecordingDialog } from '../cloudRecording/ArchivePlayback';
 import { GroupCheck, LibraryButton, WorkPanel } from './MediaLibraryControls';
 import { LibraryCover, LibrarySummary, SelectionPanel, SelectionReview } from './LibraryRow';
 import { useMediaGroupSelection } from './useMediaGroupSelection';
 import { useRecordingHover } from './useRecordingHover';
 import { useRecordingRows } from "./RecordingRows";
 import { LoadMoreButton } from "../../components/ListNavigation";
-import { lazy, Suspense, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import { splitGalleryTitle } from '../../components/galleryCardLayout';
@@ -22,7 +23,7 @@ import { emptyMediaGroups, groupPanelPosition, readMediaGroups, readMediaMembers
 import './PlatformMediaLibrary.css';
 
 export interface PlatformMediaLibraryProps { provider: MediaProvider; active: boolean; privacyMode: boolean; api?: PlatformMediaApi; onNotice?: (message: string) => void }
-const CloudRecordingDialog = lazy(() => import('../cloudRecording/CloudRecordingDialog').then(module => ({ default: module.CloudRecordingDialog })));
+
 const message = (error: unknown) => error instanceof Error ? error.message : typeof error === 'string' ? error : '작업을 마치지 못했습니다.';
 const time = (seconds: number) => { const s = Math.max(0, Math.floor(seconds || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const displayTitle = (title: string) => splitGalleryTitle(title).primary;
@@ -410,13 +411,11 @@ export function PlatformMediaLibrary({ provider, active, privacyMode, api = plat
     <span>저장 영상</span><h2>{privacyMode ? '프라이버시 모드' : selectedItem.title}</h2>
     <p>{time(selectedItem.duration)} · {size(selectedItem.bytes)}</p>
     <button className="platform-media-detail-play" disabled={busy || privacyMode} onClick={() => void play(selectedItem)}>재생</button>
-    <button className="recording-library-cloud" disabled={busy || privacyMode} onClick={() => setCloudSource(selectedItem)}>YouTube 보관</button>
+    <button className="recording-library-cloud" disabled={busy || privacyMode} onClick={() => setCloudSource(selectedItem)}>YouTube 보관본 재생</button>
     <button className="danger" disabled={busy} onClick={() => setConfirm(true)}>삭제</button>
   </aside> : null;
   const savedCount = grouped ? groups.entries.reduce((total, entry) => total + (entry.type === 'recordingGroup' ? entry.fileCount : 1), 0) : flatItems.length;
   const cloudId = cloudSource && ('libraryId' in cloudSource ? cloudSource.libraryId : cloudSource.jobId);
-  const cloudJob = jobs.find(job => job.jobId === cloudId);
-  const cloudPending = cloudJob ? mediaJobActive(cloudJob) : !!cloudSource && 'jobId' in cloudSource && mediaJobActive(cloudSource);
   return <section ref={library} className="platform-media-library" data-media-provider={provider} hidden={!active} aria-label="녹화 목록">
     <header className="platform-media-library-heading library-toolbar vault-toolbar">
       <div><h1>녹화 목록</h1><p>저장 영상 {savedCount.toLocaleString('ko-KR')}개</p></div>
@@ -494,7 +493,7 @@ export function PlatformMediaLibrary({ provider, active, privacyMode, api = plat
       <div className="platform-media-group-panel-toolbar"><span>{members?.items.filter(item => !deletedIds.has(item.libraryId)).length ?? 0} / {shownGroup.fileCount}개 파일</span>{groupReading ? <span className="platform-media-spinner" role="status" aria-label="녹화 파일 갱신 중" /> : null}<button className="platform-media-x" aria-label="녹화 묶음 닫기" onClick={() => chooseGroup(null)}>×</button></div>
       <div className="platform-media-group-panel-scroll">{!members && !memberError ? <p role="status">녹화 파일을 불러오는 중</p> : null}{memberError ? <div role="alert" className="platform-media-error">{memberError}<button disabled={groupReading || busy} onClick={() => void groupReadRef.current('members')}>다시 확인</button></div> : null}<div className="platform-media-group-files">{members?.items.filter(item => !deletedIds.has(item.libraryId)).map((item, index) => fileCard(item, index + 1))}</div>{members?.cursor ? <LoadMoreButton label="파일 더 보기" disabled={busy || groupReading} busy={readIntent === 'moreMembers'} onClick={() => void groupReadRef.current('moreMembers')} /> : null}</div>
     </div> : null}</WindowMotion>, document.body) : null}
-    {menu ? <><div className="platform-media-dismiss" onClick={() => setMenu(null)} /><div ref={contextMenu} role="menu" className="platform-media-menu" style={{ left: menu.x, top: menu.y }}><button role="menuitem" disabled={busy} onClick={() => { const item = items.find(item => item.libraryId === menu.id); setMenu(null); if (item) void play(item); }}><ContextMenuLabel icon="play">재생</ContextMenuLabel></button><button role="menuitem" disabled={busy || privacyMode} onClick={() => { const item = items.find(item => item.libraryId === menu.id); setMenu(null); if (item) setCloudSource(item); }}><ContextMenuLabel icon="folder">YouTube 보관</ContextMenuLabel></button><button role="menuitem" disabled={busy} onClick={() => { const id = menu.id; setMenu(null); void run(() => api.openFolder(id)); }}><ContextMenuLabel icon="folder">저장 폴더 열기</ContextMenuLabel></button><button role="menuitem" disabled={busy} onClick={() => { setMenu(null); setConfirm(true); }}><ContextMenuLabel icon="remove">삭제</ContextMenuLabel></button></div></> : null}
+    {menu ? <><div className="platform-media-dismiss" onClick={() => setMenu(null)} /><div ref={contextMenu} role="menu" className="platform-media-menu" style={{ left: menu.x, top: menu.y }}><button role="menuitem" disabled={busy} onClick={() => { const item = items.find(item => item.libraryId === menu.id); setMenu(null); if (item) void play(item); }}><ContextMenuLabel icon="play">재생</ContextMenuLabel></button><button role="menuitem" disabled={busy || privacyMode} onClick={() => { const item = items.find(item => item.libraryId === menu.id); setMenu(null); if (item) setCloudSource(item); }}><ContextMenuLabel icon="folder">YouTube 보관본 재생</ContextMenuLabel></button><button role="menuitem" disabled={busy} onClick={() => { const id = menu.id; setMenu(null); void run(() => api.openFolder(id)); }}><ContextMenuLabel icon="folder">저장 폴더 열기</ContextMenuLabel></button><button role="menuitem" disabled={busy} onClick={() => { setMenu(null); setConfirm(true); }}><ContextMenuLabel icon="remove">삭제</ContextMenuLabel></button></div></> : null}
     <WindowMotion show={confirm}>{confirm ? <div className="platform-media-confirm-backdrop"><div ref={confirmation} role="alertdialog" aria-modal={active} aria-label="영상 삭제" className="platform-media-confirm"><button className="platform-media-x" aria-label="닫기" onClick={() => setConfirm(false)}>×</button><h2>{deletion.length}개 영상을 삭제할까요?</h2><p>저장 파일이 삭제됩니다.</p>
       <ul className="vault-delete-targets">{deletion.map(item => <li key={item.libraryId}>{privacyMode ? "녹화 영상" : partLabel(item) + item.title + " · " + savedDate(item.completedAt)} · {size(item.bytes)}</li>)}</ul><button className="danger" disabled={busy} onClick={() => void remove()}>삭제</button></div></div> : null}</WindowMotion>
     <WindowMotion show={!!playback}>{playback ? <div className={`platform-media-player-backdrop${privacyMode ? ' is-private' : ''}`}><div ref={surface} role="dialog" tabIndex={-1} aria-modal={active} aria-label="저장 영상 재생" className={`platform-media-player${hasChat ? ' has-chat' : ''}${controls || paused || ended || playbackError ? ' show-controls' : ''}`}>
@@ -507,6 +506,6 @@ export function PlatformMediaLibrary({ provider, active, privacyMode, api = plat
         onFullscreen={fullscreen} onRetry={() => void play(playback.item)} onClose={!hasChat ? () => void close() : undefined} />
       {hasChat ? <PlatformReplayChat provider={provider} libraryId={playback.item.libraryId} currentTime={position} paused={paused} ended={ended} seekVersion={seekVersion} active={active} privacyMode={privacyMode} onClose={() => void close()} api={chatApi} /> : null}
     </div></div> : null}</WindowMotion>
-    {cloudSource && cloudId ? <Suspense fallback={null}><CloudRecordingDialog source={{ provider: cloudSource.reference.provider, recordingId: cloudId }} title={cloudSource.title} pendingRecording={cloudPending} allowAutomatic={cloudSource.reference.provider === 'soop' && cloudSource.reference.kind === 'live'} active={active} privacyMode={privacyMode} onClose={() => setCloudSource(null)} /></Suspense> : null}
+    {cloudSource && cloudId ? <CloudRecordingDialog source={{ provider: cloudSource.reference.provider, recordingId: cloudId }} title={cloudSource.title} active={active} privacyMode={privacyMode} onClose={() => setCloudSource(null)} /> : null}
   </section>;
 }

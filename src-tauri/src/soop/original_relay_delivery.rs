@@ -280,7 +280,7 @@ pub(super) fn run_manager(
             }
             let now=Instant::now();
             if begin_replied&&!result.interrupted&&now>=next_probe&&!lock(&shared).stopped {
-                if let Some(nonce)=timing.as_ref().and_then(|t|t.probe(now)){replies.clock_probe(context.run,nonce);}
+                if let Some(nonce)=timing.as_ref().and_then(|t|t.probe(now)){replies.clock_probe(context.run, nonce, false);}
                 next_probe=now+Duration::from_millis(1500);
             }
             if joined.is_none() {

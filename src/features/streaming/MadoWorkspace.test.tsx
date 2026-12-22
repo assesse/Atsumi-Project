@@ -64,6 +64,15 @@ const enter = async (index: number, text: string) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text); input.dispatchEvent(new Event("input", { bubbles: true }));
 });
 describe('single-viewer close ordering', () => {
+  it("waits for the receiver snapshot and adds an Explore live once without closing another channel", async () => {
+    const api = fake(); api.snapshot.mockResolvedValue(success(active()));
+    const officialLive = { id:"once", source:"chzzk" as const, kind:"channel" as const, targetId:B, url:"https://chzzk.naver.com/live/" + B };
+    const render = (privacy: boolean) => act(async () => root.render(<WorkspaceFixture runtime="tauri" privacy={privacy} unifiedLive api={api} onLeave={() => {}} officialLive={officialLive} />));
+    await render(true); expect(api.configure).not.toHaveBeenCalled();
+    await render(false); await render(false);
+    expect(api.configure).toHaveBeenCalledExactlyOnceWith(multiviewEntries([A,B],"paired",0));
+    expect(api.close).not.toHaveBeenCalled();
+  });
   it('stages a linked CHZZK channel in existing controls without replacing playing panes', async () => {
     const api = fake(); api.snapshot.mockResolvedValue(success(active()));
     const onHandled = vi.fn(), supportedLinkRequest = { id: '97ea02a0-b626-40c2-ab6b-5cf601e81ae2', source: 'chzzk' as const, kind: 'channel' as const, targetId: B, url: `https://chzzk.naver.com/live/${B}` };

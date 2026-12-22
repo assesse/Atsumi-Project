@@ -51,9 +51,12 @@ import { savePixivSafeOnly, usePixivSafeOnly } from "../features/pixiv/displayPr
 import { platformIcons } from "../app/platformIcons";
 import atsumiLogo from "../assets/atsumi.svg";
 import { XCollectionSettings } from "../features/x/XCollectionSettings";
+import { OverlapAiSettings } from "./OverlapAiSettings";
 import "./SettingsDialog.css";
 
 type SettingsDialogProps = {
+  desktopAi?: boolean;
+  focusAi?: boolean;
   open: boolean;
   settings: SettingsSnapshot;
   loading: boolean;
@@ -210,6 +213,7 @@ function SettingCopy({ title, summary, detail }: {
 }
 
 export function SettingsDialog({
+  desktopAi, focusAi,
   open,
   settings,
   loading,
@@ -235,6 +239,7 @@ export function SettingsDialog({
   const opener = useRef<HTMLElement | null>(null);
   const closingInternally = useRef(false);
   const wasOpen = useRef(false);
+  const aiJumpPending = useRef(false);
   const [draft, setDraft] = useState<SettingsSnapshot>(settings);
   const draftRef = useRef(draft);
   const inputEdits = useRef<SettingsPatch>({});
@@ -299,7 +304,8 @@ export function SettingsDialog({
       setFolderChoiceError("");
       setMaintenanceMessage("");
       setUpdateMessage("");
-      setActiveTab("general");
+      aiJumpPending.current = Boolean(focusAi);
+      setActiveTab(focusAi ? "hitomi" : "general");
       setDanbooruDraft(loadDanbooruSearchPreferences());
       exclusionRequest.current += 1;
       setExclusionManagerOpen(false);
@@ -313,7 +319,7 @@ export function SettingsDialog({
       setExcludeTagInput(restored.searchExcludeTags.join("\n"));
       onPreviewLayout({ maxColumns: restored.maxColumns, previewWidth: restored.previewWidth });
       if (!dialog.current?.open) dialog.current?.showModal();
-      window.requestAnimationFrame(() => closeButton.current?.focus());
+      if (!focusAi) window.requestAnimationFrame(() => closeButton.current?.focus());
     } else if (!open && wasOpen.current && dialog.current?.open) {
       commitInputsRef.current();
       void autosave.flush();
@@ -328,7 +334,21 @@ export function SettingsDialog({
       });
     }
     wasOpen.current = open;
-  }, [open, onPreviewLayout, settings, autosave.flush, autosave.unsaved]);
+  }, [open, focusAi, onPreviewLayout, settings, autosave.flush, autosave.unsaved]);
+
+  // The first open renders General before Hitomi. Wait for the destination
+  // tab to mount and finish resetting its own scroll position.
+  useEffect(() => {
+    if (!open || activeTab !== "hitomi" || !aiJumpPending.current) return;
+    const target = scrollRoot.current?.querySelector<HTMLElement>("#settings-overlap-ai");
+    if (!target) return;
+    const frame = window.requestAnimationFrame(() => {
+      aiJumpPending.current = false;
+      target.scrollIntoView?.({ block: "center" });
+      (target.querySelector("select") ?? target).focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [open, activeTab]);
 
   useEffect(() => () => { folderChoiceRequest.current++; folderChoiceBusy.current = false; }, []);
   useEffect(() => {
@@ -513,7 +533,7 @@ export function SettingsDialog({
     const previewWidth = 220;
     const defaults: SettingsPatch = {
       autoFindHistoryMode: "newer_than_latest_owned",
-      downloadOverlapAutoMode: "off",
+      downloadCheckMode: "local", downloadOverlapAutoMode: "off",
       explorePageSize: 50,
       danbooruPageSize: 60,
       maxColumns,
@@ -1021,6 +1041,24 @@ export function SettingsDialog({
                   </div>
                   <div className="setting-row" hidden={activeTab !== "hitomi"}>
                     <SettingCopy
+                      title="다운로드 검사"
+                      summary={draft.downloadCheckMode === "download_only" ? "저장한 파일의 무결성만 확인합니다."
+                        : draft.downloadCheckMode === "local_ai" ? "API 비용 발생 · 예상 $1 초과 시 승인"
+                        : "기기에서 중복 판본을 찾습니다."}
+                      detail="다운로드만 선택하면 지각해시와 판본 비교를 건너뜁니다. 로컬+AI는 큐가 비면 설정한 장수 안에서 차이와 가독성 표본을 전송합니다. 앱을 닫으면 다음 실행에서 이어갑니다. 묶음당 예상액이 $1을 넘으면 먼저 묻습니다."
+                    />
+                    <div className="settings-select-control">
+                      <select aria-label="다운로드 검사" value={draft.downloadCheckMode ?? "local"}
+                        onChange={event => patch("downloadCheckMode", event.target.value as SettingsSnapshot["downloadCheckMode"])}>
+                        <option value="download_only">다운로드만</option>
+                        <option value="local">중복 검사(로컬)</option>
+                        <option value="local_ai">중복 검사(로컬+AI)</option>
+                      </select>
+                      <FluentIcon glyph="\uE70D" />
+                    </div>
+                  </div>
+                  <div className="setting-row" hidden={activeTab !== "hitomi"}>
+                    <SettingCopy
                       title="다운로드 판본 자동 판정"
                       summary="확실한 포함·거의 동일 판본만 자동 추천하거나 격리합니다."
                       detail={DOWNLOAD_OVERLAP_AUTO_HELP}
@@ -1038,6 +1076,7 @@ export function SettingsDialog({
                       <FluentIcon glyph="\uE70D" />
                     </div>
                   </div>
+                  {open && desktopAi && activeTab === "hitomi" && <OverlapAiSettings />}
                 </section>
                 <section className="settings-group settings-performance-group" aria-labelledby="settings-performance-title" hidden={activeTab !== "hitomi"}>
                 <h3 id="settings-performance-title">다운로드·처리 속도</h3>

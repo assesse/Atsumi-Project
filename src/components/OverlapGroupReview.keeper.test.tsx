@@ -33,7 +33,7 @@ describe('group-wide surviving edition', () => {
     expect(footer.firstElementChild).toHaveTextContent(/^Ctrl 선택 Shift 범위$/);
     expect(f.container.querySelectorAll('.overlap-group-selection-guide')).toHaveLength(1);
     expect(footer).not.toHaveTextContent(/\d+개 판본/);
-    expect(footer.querySelector('.primary-button')).toHaveTextContent(/^\d+개 적용$/);
+    expect(footer.querySelector('.primary-button')).toHaveTextContent(/^\d+개 적용하기$/);
   });
   it('applies both removals when only the third edition is kept', async () => {
     const f = await mount(); vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -53,6 +53,7 @@ describe('group-wide surviving edition', () => {
   });
   it('shares baseline Ctrl/Shift choices across active peers without losing their separate choices', async () => {
     const f = await mount();
+    await f.click(f.container.querySelector<HTMLButtonElement>('.filter-matched')!);
     await f.select(2776471, 1); await f.select(2776792, 5); await f.mode(3053713, '제거');
     expect(f.container.querySelector('[aria-label="#2776471 page 1"]')).toHaveAttribute('data-selected', 'true');
     expect(f.container.querySelector('[aria-label="#2776471 남길 범위"]')).toHaveAttribute('data-mode', 'partial');
@@ -65,7 +66,7 @@ describe('group-wide surviving edition', () => {
     expect(f.getDraft().keeper?.pages).toEqual([1, 2, 3]);
   });
   it('deselects direct counterparts across peers when choosing a baseline page', async () => {
-    const f = await mount(); await f.select(2776792, 2); await f.select(3053713, 2); await f.select(2776471, 2);
+    const f = await mount(); await f.click(f.container.querySelector<HTMLButtonElement>('.filter-matched')!); await f.select(2776792, 2); await f.select(3053713, 2); await f.select(2776471, 2);
     expect(f.container.querySelector('[aria-label="#2776792 page 2"]')).toHaveAttribute('data-selected', 'false');
     expect(f.container.querySelector('[aria-label="#3053713 page 2"]')).toHaveAttribute('data-selected', 'false');
     expect(f.container.querySelector('[aria-label="#2776471 page 2"]')).toHaveAttribute('data-selected', 'true');
@@ -75,13 +76,12 @@ describe('group-wide surviving edition', () => {
     for (const id of f.ids) await f.mode(id, '제거'); await f.applyClick();
     expect(f.container.textContent).toContain('남길 판본을 하나 이상'); expect(f.apply).not.toHaveBeenCalled(); expect(confirm).not.toHaveBeenCalled();
   });
-  it('keeps the draft after cancelling confirmation and uses actual removed IDs', async () => {
+  it('submits the selected IDs in one click without a browser prompt', async () => {
     const f = await mount(), confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     await f.mode(2776471, '제거'); await f.mode(2776792, '제거'); await f.applyClick();
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('#2776471 제거'));
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('#2776792 제거'));
-    expect(confirm.mock.calls[0]![0]).not.toContain('#3053713 제거'); expect(f.apply).not.toHaveBeenCalled();
-    expect(f.getDraft().keeper?.mode).toBe('remove');
+    expect(confirm).not.toHaveBeenCalled();
+    expect(f.apply).toHaveBeenCalledOnce();
+    expect(f.apply.mock.calls[0]![0].map(item => item.galleryId).sort()).toEqual([2776471, 2776792]);
   });
 
 });

@@ -117,6 +117,42 @@ fn only_a_valid_soop_portrait_png_can_use_the_cdn_jpeg_header() {
     assert!(captured_blob(&AssetSource::SoopPersonalcon(fixture()), bytes, Some("image/jpeg")).is_err());
 }
 
+#[test]
+#[ignore = "Explicit public SOOP portrait read, isolated recording and relay targets"]
+fn actual_broadcaster_portrait_is_saved_and_reopened_with_its_original_pixels() {
+    assert_eq!(std::env::var("ATSUMI_SOOP_PORTRAIT_QA").as_deref(), Ok("hinqocorv"));
+    let audit = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
+        .join(".runtime/requirements-audit/20261203-cloud-owner");
+    let expected = fs::read(audit.join("soak-portrait-response.png")).unwrap();
+    let sha = format!("{:x}", Sha256::digest(&expected));
+    assert_eq!(sha, "7b760ea928d110ecea653769befa8b12e7b9c5f93c66740368482d727cad8e4b");
+    assert!(blob(expected.clone(), Some("image/jpeg")).is_err());
+    let context = crate::soop::chat::personalcon::Context::from_channel(&serde_json::json!({}));
+    let request = context.portrait("hinqocorv", "hinqocorv", "4|0", "0").unwrap();
+    let session = SessionAssets::new();
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let targets = dirs.iter().map(|d| ArchiveAssets::new(d.path()).unwrap()).collect::<Vec<_>>();
+    for target in &targets { session.observe_avatar(request.metadata(), Some(&request), Some(target)); }
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while targets.iter().any(|target| target.pending()) {
+        assert!(Instant::now() < deadline, "portrait capture did not settle");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    session.stop();
+    until(|| session.is_done());
+    for target in &targets { assert!(!target.close(), "official portrait unavailable or rejected"); }
+    drop(targets);
+    for dir in &dirs {
+        let file = dir.path().join("chat-assets").join(request.id());
+        assert_eq!(fs::read(file).unwrap(), expected);
+        let data = replay_asset(dir.path(), request.id()).unwrap().unwrap();
+        assert_eq!(STANDARD.decode(data.strip_prefix("data:image/png;base64,").unwrap()).unwrap(), expected);
+    }
+    let facts = serde_json::json!({"httpFixtureSha256":sha,"storedBytes":expected.len(),"archiveTargets":2,
+        "reopenedTargets":2,"mime":"image/png","oldValidatorRejected":true,"originalBytesMatched":true});
+    fs::write(audit.join("soak-portrait-readback.json"), facts.to_string()).unwrap();
+}
+
 fn png_response_roundtrip(response: Vec<u8>) -> serde_json::Value {
     let sha = format!("{:x}", Sha256::digest(&response));
     let bytes = response.len();

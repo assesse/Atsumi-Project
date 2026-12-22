@@ -47,7 +47,14 @@ impl ChzzkProvider {
     /// decided by the official page and its existing authenticated profile.
     pub(crate) fn inspect_for_browser(&self, input: &str) -> Result<LiveInfo, StreamError> {
         let channel = parse_channel(input)?;
-        let detail = self.detail(&channel)?;
+        let detail = match self.detail(&channel) {
+            // A 200 with explicit null is also returned between broadcasts.
+            // Only accept it as offline if the same channel independently reports it.
+            Err(err) if err.code == "empty_live_detail" => {
+                return offline_if_confirmed(&channel, self.channel_live_status(&channel)?, err);
+            }
+            other => other?,
+        };
         let mut info = live_info(&channel, &detail);
         info.status = match detail.get("status").and_then(Value::as_str) {
             Some("OPEN") => LiveStatus::Live,
@@ -138,6 +145,8 @@ impl ChzzkProvider {
             )
         })?;
         match document.get("code").and_then(Value::as_i64) {
+            Some(200) if url.path().ends_with("/live-detail") && document.get("content") == Some(&Value::Null) =>
+                Err(StreamError::new("empty_live_detail", "방송 상세 정보가 없습니다.", true)),
             Some(200) => document
                 .get("content")
                 .filter(|v| !v.is_null())
@@ -336,6 +345,14 @@ fn parse_channel(input: &str) -> Result<String, StreamError> {
     Ok(channel.to_ascii_lowercase())
 }
 
+fn offline_if_confirmed(channel: &str, open: Option<bool>, cause: StreamError) -> Result<LiveInfo, StreamError> {
+    if open == Some(false) {
+        Ok(live_info(channel, &serde_json::json!({"status":"CLOSE"})))
+    } else {
+        Err(cause)
+    }
+}
+
 fn live_info(channel_id: &str, detail: &Value) -> LiveInfo {
     let restricted = detail.get("adult").and_then(Value::as_bool) == Some(true)
         || ["paidProduct", "watchPartyPaidProductId"]
@@ -524,6 +541,15 @@ fn access_error() -> StreamError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn null_detail_is_offline_only_when_channel_confirms() {
+        let check = |open| offline_if_confirmed("id", open, StreamError::new("empty_live_detail", "?", true));
+        let closed = check(Some(false)).unwrap();
+        assert!(closed.status == LiveStatus::Offline && closed.live_id.is_none());
+        assert!(check(Some(true)).is_err());
+        assert!(check(None).is_err());
+    }
 
     #[test]
     fn broadcast_open_date_uses_kst_and_rejects_unknown_dates() {

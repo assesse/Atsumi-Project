@@ -51,6 +51,33 @@ const click = async (selector: string) => { if (!container.querySelector(selecto
 const inspect = async () => act(async () => vi.advanceTimersByTimeAsync(350));
 
 describe("SOOP workspace", () => {
+  it("plays a live chosen in Explore and preserves earlier receivers without duplicates", async () => {
+    const view = setup();
+    view.api.inspect.mockImplementation(async id => ({ ...LIVE, channelId:id }));
+    const select = (id:string) => view.render({officialLive:{source:"soop",kind:"channel",targetId:id,id:crypto.randomUUID(),url:"https://play.sooplive.com/"+id}});
+    await select("first");
+    const first = container.querySelector('[data-external-id="first"]');
+    expect(first).not.toBeNull();
+    await select("second"); await select("second");
+    expect(container.querySelector('[data-external-id="first"]')).toBe(first);
+    expect(container.querySelectorAll('[data-external-id="second"]')).toHaveLength(1);
+    expect(container.querySelector(".soop-connection-panel")).toBeNull();
+  });
+  it("offers the official channel as a draft without replacing a playing stream", async () => {
+    const view = setup();
+    view.api.inspect.mockImplementation(async id => ({ ...LIVE, channelId: id }));
+    await view.render(); await input("first"); await inspect(); await click(".soop-start");
+    const player = container.querySelector('[data-external-id="first"]');
+    expect(player).not.toBeNull();
+    const officialChannel = { source:"soop", id:"once", kind:"channel", targetId:"second", url:"https://play.sooplive.com/second" } as const;
+    await view.render({ view:"explore", active:false });
+    await view.render({ view:"live", active:true, officialChannel });
+    expect(container.querySelector<HTMLInputElement>('[aria-label="2번 SOOP 채널 링크 또는 ID"]')?.value).toBe("second");
+    await view.render({ officialChannel: { ...officialChannel, id:"twice" } });
+    expect(container.querySelector<HTMLInputElement>('[aria-label="2번 SOOP 채널 링크 또는 ID"]')?.value).toBe("second");
+    expect(container.querySelector('[data-external-id="first"]')).toBe(player);
+    expect(container.querySelector('[data-external-id="second"]')).toBeNull();
+  });
   it("closes only the addressed viewer and never restores a closed channel on reverse callbacks", async () => {
     const view=setup();view.api.inspect.mockImplementation(async id=>({...LIVE,channelId:id,name:id}));
     await view.render();await input('one');await click('[aria-label="방송 추가"]');await input('two',2);await inspect();await click('.soop-start');

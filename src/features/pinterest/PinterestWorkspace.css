@@ -1,6 +1,7 @@
 .pinterest-workspace { min-width: 0; height: 100%; overflow: auto; padding: var(--search-top) var(--search-inset) 64px; color: var(--text-primary, #ebe9ec); box-sizing: border-box; }
+.pinterest-workspace .pinterest-input { flex: 1 1 auto; min-width: 0; width: auto; }
 .pinterest-workspace[hidden] { display: none; }
-.pinterest-toolbar { display: flex; align-items: center; gap: 16px; min-height: 42px; margin-bottom: 14px; }
+.pinterest-toolbar { display: flex; align-items: center; gap: var(--tool-gap); min-height: 42px; margin-bottom: 14px; }
 .pinterest-toolbar h1 { font-size: 24px; margin: 0; }
 .pinterest-input { display: flex; gap: 8px; width: min(100%, 720px); }
 .pinterest-search-field { position: relative; flex: 1; min-width: 0; display: flex; }

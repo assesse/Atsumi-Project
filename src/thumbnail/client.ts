@@ -4,6 +4,7 @@ import {
   type ThumbnailPriority,
   type ThumbnailRequest,
 } from "./model";
+import { ReviewPageCache, type ReviewImage } from "./reviewPageCache";
 import { thumbnailMemoryCost } from "./memoryCost";
 
 export type ThumbnailImageAsset = {
@@ -13,6 +14,7 @@ export type ThumbnailImageAsset = {
   readonly height: number;
   /** Exact compressed delivery size when supplied by the backend adapter. */
   readonly byteLength?: number;
+  readonly blob?: Blob;
 };
 
 export type ThumbnailSpriteAsset = {
@@ -38,6 +40,7 @@ export interface ThumbnailCoordinatorAdapter {
    * belong to the backend implementation of this adapter.
    */
   resolve(request: ThumbnailRequest): ThumbnailAsset | Promise<ThumbnailAsset>;
+  restoreReviewImage?(key: ThumbnailKey, image: ReviewImage): ThumbnailImageAsset;
   /** Optional best-effort promotion when a later subscriber needs the same key sooner. */
   reprioritize?(request: ThumbnailRequest): void | Promise<void>;
   /** Cancels unresolved work after the final frontend subscriber leaves. */
@@ -150,6 +153,25 @@ const thumbnailErrorCode = (error: unknown): string | undefined =>
 export class ThumbnailClient {
   private readonly entries = new Map<string, Entry>();
   private nextRetainedSequence = 0;
+  private reviewPages?: ReviewPageCache;
+
+  hasReviewPage(key: ThumbnailKey) {
+    return Boolean(this.reviewPages?.has(key));
+  }
+
+  beginComparison() {
+    const pages = new ReviewPageCache();
+    this.reviewPages = pages;
+    return () => { if (this.reviewPages === pages) this.reviewPages = undefined; };
+  }
+
+  private rememberReviewPage(entry: Entry) {
+    if (!this.reviewPages || entry.request.consumer !== "review" || entry.snapshot.status !== "resolved") return;
+    const asset = entry.snapshot.asset;
+    if (asset.kind === "image" && asset.blob) {
+      this.reviewPages.put(entry.request.key, { blob: asset.blob, width: asset.width, height: asset.height });
+    }
+  }
 
   constructor(private readonly adapter: ThumbnailCoordinatorAdapter) {}
 
@@ -180,6 +202,8 @@ export class ThumbnailClient {
     } else {
       this.clearOrphanTimer(entry);
       this.clearRetainedTimer(entry);
+      // Includes the handoff from the next comparison's prefetch.
+      this.rememberReviewPage(entry);
       if (entry.retained) {
         entry.retained = false;
         // There is no in-flight work to promote; keep the latest consumer for
@@ -215,12 +239,14 @@ export class ThumbnailClient {
   }
 
   dispose(): void {
+    this.reviewPages = undefined;
     for (const entry of this.entries.values()) this.cleanup(entry);
     this.entries.clear();
   }
 
   /** Clears only inactive, recreatable display handles; visible subscribers stay intact. */
   clearRetainedCache(): number {
+    this.reviewPages?.invalidate(() => true);
     const recreatable = [...this.entries.values()].filter(
       (entry) => entry.active
         && entry.listeners.size === 0
@@ -238,6 +264,7 @@ export class ThumbnailClient {
    * Returns the number of matching registered keys, including inactive handles.
    */
   invalidate(predicate: (key: ThumbnailKey) => boolean): number {
+    this.reviewPages?.invalidate(predicate);
     const matches = [...this.entries.values()].filter(
       (entry) => entry.active && predicate(entry.request.key),
     );
@@ -274,6 +301,7 @@ export class ThumbnailClient {
   }
 
   reportDisplayFailure(request: ThumbnailRequest, reason: string): void {
+    this.reviewPages?.remove(thumbnailKeyIdentity(request.key));
     const entry = this.entries.get(thumbnailKeyIdentity(request.key));
     if (!entry || entry.snapshot.status === "error") return;
     if (entry.snapshot.status === "resolved") this.release(entry, entry.snapshot.asset);
@@ -298,6 +326,7 @@ export class ThumbnailClient {
   private publish(entry: Entry, snapshot: ThumbnailSnapshot): void {
     if (!entry.active || this.entries.get(entry.identity) !== entry) return;
     entry.snapshot = snapshot;
+    if (snapshot.status === "resolved") this.rememberReviewPage(entry);
     for (const listener of entry.listeners) listener();
   }
 
@@ -471,7 +500,10 @@ export class ThumbnailClient {
   private resolve(entry: Entry): void {
     const resolutionVersion = ++entry.resolutionVersion;
     try {
-      const resolution = this.adapter.resolve(entry.request);
+      const { key, consumer } = entry.request;
+      const image = consumer === "review" && this.reviewPages?.get(key);
+      const resolution = image && this.adapter.restoreReviewImage
+        ? this.adapter.restoreReviewImage(key, image) : this.adapter.resolve(entry.request);
       if (resolution instanceof Promise) {
         void resolution.then(
           (asset) => {

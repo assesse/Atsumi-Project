@@ -81,19 +81,21 @@ export function QueueSummary({ snapshot, scoped = false, error }: { snapshot: Qu
         {snapshot ? p.total ? <><strong ref={completionCount}>{p.completed.toLocaleString()}</strong><span> / {p.total.toLocaleString()} 완료</span></> : "작업 없음" : "확인 중…"}
       </span>
     </div>
-    <div className="queue-progress-track" role="group" aria-label={snapshot ? "자동 처리 종료 " + p.percent + "% (완료·검토 대기·중단 포함)" : "큐 확인 중"} aria-busy={!snapshot}>
-      {segments.map(([tone, label, n, detail]) => <span key={tone} className={"queue-progress-segment tone-" + tone}
-        style={{ width: `${p.total ? n / p.total * 100 : 0}%` }} title={`${label} ${n}개${detail}`}
-        aria-label={`${label} ${n}개${detail}`} aria-hidden={n === 0} role="img">
-        {tone === "complete" ? <span ref={completionEdge} className="queue-completion-edge" aria-hidden="true" /> : null}
-      </span>)}
-    </div>
-    <div className="queue-summary-legend">
-      {segments.filter(([tone, , n]) => n > 0 || ["complete", "active", "waiting"].includes(tone)).map(([tone, label, n, detail]) =>
-        <span key={tone} className={"tone-" + tone} title={`${label} ${n}개${detail}`}>
-          <i className="queue-legend-dot" aria-hidden="true" />{label} <b>{snapshot ? n.toLocaleString() : "—"}</b>
+    {(!snapshot || p.total > 0) && <>
+      <div className="queue-progress-track" role="group" aria-label={snapshot ? "자동 처리 종료 " + p.percent + "% (완료·검토 대기·중단 포함)" : "큐 확인 중"} aria-busy={!snapshot}>
+        {segments.map(([tone, label, n, detail]) => <span key={tone} className={"queue-progress-segment tone-" + tone}
+          style={{ width: `${p.total ? n / p.total * 100 : 0}%` }} title={`${label} ${n}개${detail}`}
+          aria-label={`${label} ${n}개${detail}`} aria-hidden={n === 0} role="img">
+          {tone === "complete" ? <span ref={completionEdge} className="queue-completion-edge" aria-hidden="true" /> : null}
         </span>)}
-    </div>
+      </div>
+      <div className="queue-summary-legend">
+        {segments.filter(([tone, , n]) => n > 0 || ["complete", "active", "waiting"].includes(tone)).map(([tone, label, n, detail]) =>
+          <span key={tone} className={"tone-" + tone} title={`${label} ${n}개${detail}`}>
+            <i className="queue-legend-dot" aria-hidden="true" />{label} <b>{snapshot ? n.toLocaleString() : "—"}</b>
+          </span>)}
+      </div>
+    </>}
     {error ? <p className="queue-error" role="alert">큐 갱신 지연 · 마지막 확인값입니다.</p> : null}
   </section>;
 }
@@ -101,10 +103,11 @@ export function QueueSummary({ snapshot, scoped = false, error }: { snapshot: Qu
 const ROW_HEIGHT = 62;
 type Props = { snapshot: QueueSnapshot | null; query: QueueQuery; error: string | null; onQuery: (query: QueueQuery) => void; onRefresh: () => void;
   previewWidth?: number;
+  previewEnabled?: boolean;
   galleries?: ReadonlyMap<GalleryId, Gallery>;
   onCancelEntries: (ids: string[]) => Promise<string>; onOpen: (id: GalleryId, options?: { background?: boolean }) => void };
 
-export function WorkQueuePanel({ snapshot, query, error, onQuery, onRefresh, onCancelEntries, onOpen, galleries, previewWidth = DEFAULT_GALLERY_PREVIEW_WIDTH }: Props) {
+export function WorkQueuePanel({ snapshot, query, error, onQuery, onRefresh, onCancelEntries, onOpen, galleries, previewEnabled = true, previewWidth = DEFAULT_GALLERY_PREVIEW_WIDTH }: Props) {
   const [selected, setSelected] = useState(new Set<string>());
   const anchor = useRef<string | null>(null);
   const selectionIntent = useRef(0);
@@ -123,9 +126,10 @@ export function WorkQueuePanel({ snapshot, query, error, onQuery, onRefresh, onC
   const rows = snapshot?.items.filter((row) => runningDownloadStates.has(row.state)) ?? [];
   const titleOf = (row: QueueRow) => [row.title, galleries?.get(row.galleryId)?.title, resolved.get(row.galleryId)?.title]
     .find(title => title?.trim() && title !== "#" + row.galleryId && title !== "앨범 #" + row.galleryId) ?? "";
-  const previewRow = preview && rows.find(row => row.entryId === preview.id);
+  const previewRow = previewEnabled && preview && rows.find(row => row.entryId === preview.id);
   const missingTitleId = previewRow && !titleOf(previewRow) ? previewRow.galleryId : null;
   useEffect(() => {
+    if (!previewEnabled) { setPreview(null); return; }
     if (!missingTitleId) return;
     let current = true;
     const timer = window.setTimeout(() => {
@@ -146,7 +150,7 @@ export function WorkQueuePanel({ snapshot, query, error, onQuery, onRefresh, onC
       }).catch(() => {});
     }, 180);
     return () => { current = false; window.clearTimeout(timer); };
-  }, [missingTitleId]);
+  }, [missingTitleId, previewEnabled]);
 
   useEffect(() => {
     anchor.current = null;
@@ -205,6 +209,7 @@ export function WorkQueuePanel({ snapshot, query, error, onQuery, onRefresh, onC
   };
 
   function previewAtPointer(id: string, event: ReactMouseEvent<HTMLButtonElement>) {
+    if (!previewEnabled) return;
     const pointer = hoverPointer.current;
     // Chromium can send mouseenter when a new row scrolls beneath a stationary pointer.
     if (pointer.scrolled && pointer.x === event.clientX && pointer.y === event.clientY) return;
@@ -256,7 +261,7 @@ export function WorkQueuePanel({ snapshot, query, error, onQuery, onRefresh, onC
           <button type="button" className="queue-item-title" aria-describedby={preview?.id === row.entryId ? previewId : undefined}
             onMouseEnter={event => previewAtPointer(row.entryId, event)} onMouseMove={event => previewAtPointer(row.entryId, event)}
             onMouseLeave={() => setPreview(null)}
-            onFocus={event => setPreview({ id: row.entryId, element: event.currentTarget })} onBlur={() => setPreview(null)}
+            onFocus={event => previewEnabled && setPreview({ id: row.entryId, element: event.currentTarget })} onBlur={() => setPreview(null)}
             onClick={event => {
               event.stopPropagation();
               if (event.shiftKey || event.ctrlKey || event.metaKey) void selectRow(row, event);

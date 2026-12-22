@@ -7,7 +7,7 @@ export type AutoRecordingEntry = {
   lastFailure?: { occurredAt: number; liveKey: string; stage: string; message: string } | null;
 };
 export type AutoRecordingSnapshot = { channels: AutoRecordingEntry[]; captureChat: boolean; error: string | null };
-export type AutoRecordingChange = { action: "enabled"; enabled: boolean } | { action: "remove" | "stop" };
+export type AutoRecordingChange = { action: "enabled"; enabled: boolean } | { action: "remove" | "stop" | "resume" };
 export interface AutoRecordingApi {
   snapshot(): Promise<ApiResult<AutoRecordingSnapshot>>;
   add(input: string): Promise<ApiResult<AutoRecordingSnapshot>>;

@@ -24,6 +24,15 @@ pub(crate) struct Destination {
     url: String,
 }
 
+impl Destination {
+    pub(crate) fn youtube_video_id(&self) -> Option<&str> {
+        (self.source == "youtube" && self.kind == "video").then_some(&self.target_id)
+    }
+    pub(crate) fn canonical_url(&self) -> &str {
+        &self.url
+    }
+}
+
 static PENDING: OnceLock<Mutex<Option<Destination>>> = OnceLock::new();
 fn pending() -> &'static Mutex<Option<Destination>> {
     PENDING.get_or_init(|| Mutex::new(None))
@@ -86,6 +95,15 @@ fn query_id(url: &Url, key: &str) -> Option<String> {
         .map(|(_, value)| value.into_owned())
         .collect::<Vec<_>>();
     (ids.len() == 1 && decimal(&ids[0])).then(|| ids[0].clone())
+}
+
+/// Only called on the provider child WebView's current native URL. Do not
+/// expose a general address input or forward queries from account pages.
+pub(crate) fn official_destination(url: &Url) -> Option<Destination> {
+    let (source, kind, target_id, url) = classify(url)?;
+    matches!(source, "youtube" | "soop" | "chzzk").then(|| Destination {
+        id: uuid::Uuid::new_v4().to_string(), source, kind, target_id, url,
+    })
 }
 
 fn classify(url: &Url) -> Option<(&'static str, &'static str, String, String)> {

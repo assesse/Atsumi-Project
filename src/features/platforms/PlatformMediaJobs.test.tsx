@@ -11,7 +11,7 @@ it('opens archive selection only for the exact SOOP live recording and respects 
   const live: MediaJob = { jobId: 'soop-current', requestId: 'capture-request', reference: { provider: 'soop', kind: 'live', externalId: 'streamer/123' }, revision: 4, state: 'recording', title: 'Current recording', channelName: '', createdAt: 1, receivedBytes: 300 };
   const jobs: MediaJob[] = [live, { ...live, jobId: 'soop-vod', reference: { ...live.reference, kind: 'video' } }, { ...live, jobId: 'youtube-live', reference: { ...live.reference, provider: 'youtube' } }];
   const render = async (privacyMode = false, stale = false, busy = false) => act(async () => root.render(<PlatformMediaJobs jobs={jobs} privacyMode={privacyMode} stale={stale} busy={busy} onCancel={onCancel} onRetry={onRetry} onArchive={onArchive} />));
-  const archiveButtons = () => Array.from(host.querySelectorAll('button')).filter(button => button.textContent === 'YouTube 보관');
+  const archiveButtons = () => Array.from(host.querySelectorAll('button')).filter(button => button.textContent === 'YouTube 보관본 재생');
   try {
     await render();
     expect(onArchive).not.toHaveBeenCalled();

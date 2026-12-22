@@ -1,6 +1,6 @@
 import type { CSSProperties, KeyboardEvent } from "react";
 
-type Choice<T> = { value: T; label: string; count?: number; disabled?: boolean };
+type Choice<T> = { value: T; label: string; count?: number; disabled?: boolean; tour?: string };
 
 type RoseSwitchProps<T extends string> = {
   label: string;
@@ -8,9 +8,10 @@ type RoseSwitchProps<T extends string> = {
   value: T;
   options: readonly Choice<T>[];
   onChange: (value: T) => void;
+  onReselect?: (value: T) => void;
 };
 
-export function RoseSwitch<T extends string>({ label, className, value, options, onChange }: RoseSwitchProps<T>) {
+export function RoseSwitch<T extends string>({ label, className, value, options, onChange, onReselect }: RoseSwitchProps<T>) {
   const selected = options.findIndex(option => option.value === value);
   const tabStop = selected >= 0 && !options[selected]?.disabled ? selected : options.findIndex(option => !option.disabled);
 
@@ -32,14 +33,14 @@ export function RoseSwitch<T extends string>({ label, className, value, options,
   }
 
   return (
-    <div className={`rose-switch ${className}`} role="group" aria-label={label}
+    <div className={`rose-switch ${className}`} role="group" aria-label={label} data-mode={value}
       style={{ "--segments": options.length, "--selected": selected } as CSSProperties}>
       {options.map((option, index) => (
-        <button key={option.value} type="button" disabled={option.disabled} aria-pressed={selected === index}
+        <button key={option.value} type="button" data-tour={option.tour} disabled={option.disabled} aria-pressed={selected === index}
           aria-label={option.count === undefined ? undefined : `${option.label} ${option.count.toLocaleString("ko-KR")}`}
           tabIndex={index === tabStop ? 0 : -1}
           onKeyDown={event => move(event, index)}
-          onClick={() => { if (index !== selected) onChange(option.value); }}>
+          onClick={() => index === selected ? onReselect?.(option.value) : onChange(option.value)}>
           {option.label}{option.count !== undefined && <span className="rose-switch-count"> {option.count.toLocaleString("ko-KR")}</span>}
         </button>
       ))}

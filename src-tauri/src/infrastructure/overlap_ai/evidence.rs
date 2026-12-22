@@ -3,7 +3,10 @@ use std::io::Cursor;
 
 use super::{catalog::Pair, OverlapAi};
 use crate::{
-    application::{image_work_budget, recover_unordered_pairs, DownloadOverlapRepository},
+    application::{
+        image_work_budget, rank_scene_candidates, recover_unordered_pairs,
+        DownloadOverlapRepository,
+    },
     domain::{
         DuplicatePageHash, DOWNLOAD_OVERLAP_MAX_STORED_PAGE_PAIRS, DUPLICATE_HASH_PROFILE_VERSION,
     },
@@ -24,9 +27,82 @@ struct Page {
     descriptor: ReviewPage,
 }
 
+// Even so a proposed pair can never straddle two requests.
+pub(super) const BATCH_IMAGES: usize = 12;
+const _: () = assert!(BATCH_IMAGES > 0 && BATCH_IMAGES % 2 == 0);
+
 pub(super) struct Evidence {
     pages: Vec<Page>,
+    order: Vec<usize>,
+    hints: usize,
+    reading: bool,
+}
+
+pub(super) struct Batch<'a> {
+    pub evidence: &'a Evidence,
+    pub index: usize,
     pub images: Vec<Image>,
+}
+
+impl Evidence {
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+    pub fn count(&self) -> usize {
+        if self.reading {
+            1
+        } else {
+            self.len().div_ceil(BATCH_IMAGES)
+        }
+    }
+    pub fn hints(&self, index: usize) -> usize {
+        self.hints
+            .saturating_sub(index * (BATCH_IMAGES / 2))
+            .min(BATCH_IMAGES / 2)
+    }
+    fn span(&self, index: usize) -> &[usize] {
+        if self.reading {
+            return &self.order;
+        }
+        let start = index * BATCH_IMAGES;
+        &self.order[start..self.len().min(start + BATCH_IMAGES)]
+    }
+    pub fn positions(&self, index: usize) -> Vec<(char, u32)> {
+        self.span(index)
+            .iter()
+            .map(|&i| {
+                let p = &self.pages[i];
+                (if p.side == Side::Existing { 'A' } else { 'B' }, p.number)
+            })
+            .collect()
+    }
+}
+
+// Keep both halves of each hint together. Alternate the remaining A/B pages
+// in source order so the model can still find a different correspondence.
+fn transmission_order(
+    pages: impl Iterator<Item = (usize, bool, u32)>,
+    hints: &[(u32, u32)],
+) -> Option<Vec<usize>> {
+    use std::collections::BTreeMap;
+    let (mut a, mut b) = (BTreeMap::new(), BTreeMap::new());
+    for (index, existing, number) in pages {
+        let side = if existing { &mut a } else { &mut b };
+        if side.insert(number, index).is_some() {
+            return None;
+        }
+    }
+    let mut order = Vec::with_capacity(a.len() + b.len());
+    for &(x, y) in hints {
+        order.push(a.remove(&x)?);
+        order.push(b.remove(&y)?);
+    }
+    let (mut a, mut b) = (a.into_values(), b.into_values());
+    while a.len() + b.len() > 0 {
+        order.extend(a.next());
+        order.extend(b.next());
+    }
+    Some(order)
 }
 
 // Never infer a difference from abs(A.len - B.len), or sample an oversized
@@ -71,15 +147,19 @@ pub(super) fn edge(reading: bool) -> u32 {
     }
 }
 
-fn thumbnail(bytes: &[u8], reading: bool) -> Option<Vec<u8>> {
-    let limit = edge(reading);
+pub(super) fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::WebP);
     let mut limits = Limits::default();
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
     limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().ok()?;
+    reader.decode().ok()
+}
+
+fn thumbnail(bytes: &[u8], reading: bool) -> Option<Vec<u8>> {
+    let limit = edge(reading);
+    let image = decode(bytes)?;
     let image = if image.width().max(image.height()) > limit {
         image.thumbnail(limit, limit)
     } else {
@@ -188,6 +268,7 @@ impl OverlapAi {
         // check on the handful of unmatched hashes, never on the entire album.
         let candidates = &pages[..differences];
         let mut common = vec![];
+        let mut hints = Vec::new();
         if !reading && pair.a_unique > 0 && pair.b_unique > 0 {
             if pair.profile != DUPLICATE_HASH_PROFILE_VERSION {
                 return None;
@@ -220,30 +301,111 @@ impl OverlapAi {
                     common.push((Side::Incoming, right.source_page_number.get()));
                 }
             }
-        }
-        let mut images = Vec::new();
-        for p in candidates {
-            if common.contains(&(p.side, p.number)) {
-                continue;
-            }
+            let remaining_a: Vec<_> = a
+                .iter()
+                .filter(|h| !common.contains(&(Side::Existing, h.source_page_number.get())))
+                .collect();
+            let remaining_b: Vec<_> = b
+                .iter()
+                .filter(|h| !common.contains(&(Side::Incoming, h.source_page_number.get())))
+                .collect();
             let _permit = image_work_budget::acquire(Some(cancel))?;
-            let bytes = self
-                .store
-                .read_integrity_checked_page_bytes(&p.descriptor.root, &p.descriptor.page)
-                .ok()?;
-            images.push(Image {
-                side: if p.side == Side::Existing { 'A' } else { 'B' },
-                number: p.number,
-                jpeg: thumbnail(&bytes, reading)?,
-            });
+            hints = rank_scene_candidates(&remaining_a, &remaining_b, &anchors, || {
+                cancel.is_cancelled()
+            })?;
         }
-        Some(Evidence { pages, images })
+        let order = if reading {
+            (0..differences).collect()
+        } else {
+            transmission_order(
+                candidates
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| !common.contains(&(p.side, p.number)))
+                    .map(|(i, p)| (i, p.side == Side::Existing, p.number)),
+                &hints,
+            )?
+        };
+        Some(Evidence {
+            pages,
+            order,
+            hints: hints.len(),
+            reading,
+        })
+    }
+
+    pub(super) fn batch_unchanged(&self, batch: &Batch<'_>) -> bool {
+        batch.evidence.span(batch.index).iter().all(|&i| {
+            let p = &batch.evidence.pages[i];
+            load_review_page(&self.repository, &p.key).is_ok_and(|d| d == p.descriptor)
+        })
+    }
+
+    pub(super) fn read_slot(
+        &self,
+        evidence: &Evidence,
+        index: usize,
+        slot: usize,
+        cancel: &CancellationToken,
+    ) -> Option<Image> {
+        let p = &evidence.pages[*evidence.span(index).get(slot)?];
+        let _permit = image_work_budget::acquire(Some(cancel))?;
+        let bytes = self
+            .store
+            .read_integrity_checked_page_bytes(&p.descriptor.root, &p.descriptor.page)
+            .ok()?;
+        Some(Image {
+            side: if p.side == Side::Existing { 'A' } else { 'B' },
+            number: p.number,
+            jpeg: thumbnail(&bytes, evidence.reading)?,
+        })
+    }
+
+    pub(super) fn load_batch<'a>(
+        &self,
+        evidence: &'a Evidence,
+        index: usize,
+        cancel: &CancellationToken,
+    ) -> Option<Batch<'a>> {
+        let mut images = Vec::new();
+        for slot in 0..evidence.span(index).len() {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            images.push(self.read_slot(evidence, index, slot, cancel)?);
+        }
+        Some(Batch {
+            evidence,
+            index,
+            images,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hints_precede_leftovers_without_repeating_images_across_batches() {
+        let mut pages = (0..8).map(|i| (i, true, i as u32 + 1)).collect::<Vec<_>>();
+        pages.extend((8..17).map(|i| (i, false, i as u32 + 1)));
+        let hints = [
+            (1, 13),
+            (3, 10),
+            (4, 11),
+            (5, 12),
+            (6, 15),
+            (7, 16),
+            (8, 17),
+        ];
+        let order = transmission_order(pages.iter().copied(), &hints).unwrap();
+        assert_eq!(
+            order,
+            [0, 12, 2, 9, 3, 10, 4, 11, 5, 14, 6, 15, 7, 16, 1, 8, 13]
+        );
+        assert!(transmission_order(pages.into_iter(), &[(1, 9), (1, 10)]).is_none());
+    }
+
     #[test]
     fn jpeg_sizes_preserve_small_pages_and_shrink_the_long_edge_only() {
         use image::{codecs::webp::WebPEncoder, ExtendedColorType, ImageEncoder};

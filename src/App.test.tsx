@@ -832,7 +832,8 @@ describe("App Phase 3A backend flow", () => {
       await vi.waitFor(()=>expect(host.querySelector('[aria-label="합본 우선 검토"] button')).not.toBeNull());
       await act(async()=>{host.querySelector<HTMLButtonElement>('[aria-label="합본 우선 검토"] button')!.click();await settle();});
       for(const ref of fixture.refs.slice(1)){
-        await act(async()=>host.querySelector<HTMLButtonElement>('[aria-label="#'+ref.galleryId+' 비교"]')!.click());
+        const toggle = host.querySelector<HTMLButtonElement>('[aria-label="#'+ref.galleryId+' 비교"]')!;
+        if (toggle.getAttribute("aria-pressed") !== "true") await act(async () => toggle.click());
         const row=host.querySelector('[data-edition-row="'+ref.galleryId+'"]')!;
         await act(async()=>[...row.querySelectorAll<HTMLButtonElement>('.overlap-edition-modes button')].find(b=>b.textContent==='제거')!.click());
       }
@@ -852,7 +853,7 @@ describe("App Phase 3A backend flow", () => {
         expect(host).toHaveTextContent('Fixture destination is occupied');
         const remaining=host.querySelector('[data-edition-row="'+fixture.refs[2]!.galleryId+'"] .overlap-edition-modes');
         expect(remaining).toHaveAttribute('data-mode','remove');
-        expect(host.querySelector('.overlap-group-actions .primary-button')).toHaveTextContent('2개 적용');
+        expect(host.querySelector('.overlap-group-actions .primary-button')).toHaveTextContent('2개 적용하기');
       }else{
         expect(fixture.appliedIds).toHaveLength(3);
         expect(host.querySelector('.download-overlap-dialog[open]')).toBeNull();
@@ -1403,6 +1404,27 @@ describe("App Phase 3A backend flow", () => {
     container.remove();
   });
 
+  it("keeps random Explore within the selected languages and rejects an unrelated response", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const search = vi.spyOn(backend, "searchSubmit").mockResolvedValue({
+      ok: true, data: { queryId: "random-language", firstPage: { page: 1, totalPages: 1, items: [{
+        ...mockGalleries[1]!, language: "chinese", publishedRank: 1, popularity: 1, thumbnailWidth: 512, thumbnailHeight: 768,
+      }] } },
+    });
+    try {
+      await act(async () => { root.render(<TestApp />); await settle(60); });
+      await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="언어 필터"]')!.click());
+      const japanese = [...host.querySelectorAll<HTMLLabelElement>(".language-popover label")].find(label => label.textContent?.includes("일본어"))!;
+      await act(async () => japanese.querySelector("input")!.click());
+      await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="랜덤 열기"]')!.click(); await settle(); });
+      expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ sort: "random", languages: ["korean", "japanese"] }));
+      expect(host.querySelector(".detail-workspace")).toBeNull();
+      expect(host.textContent).toContain("선택한 언어의 랜덤 갤러리를 찾지 못했습니다.");
+    } finally { await act(async () => root.unmount()); host.remove(); }
+  });
+
   it("opens a random gallery from the source, visible Auto Find candidates, and completed downloads", async () => {
     const asSummary = (index: number) => {
       const { download: _download, subtitle: _subtitle, coverIndex: _coverIndex, favorite: _favorite, ...gallery } = mockGalleries[index]!;
@@ -1414,7 +1436,7 @@ describe("App Phase 3A backend flow", () => {
         thumbnailHeight: gallery.thumbnailHeight ?? 768,
       };
     };
-    const randomSummary = asSummary(3);
+    const randomSummary = { ...asSummary(3), language: "korean" as const };
     const autoFindSummary = asSummary(4);
     const filteredAutoFindSummary = {
       ...autoFindSummary,
@@ -1486,7 +1508,7 @@ describe("App Phase 3A backend flow", () => {
         text: "",
         includeTags: [],
         excludeTags: [],
-        languages: ["korean", "japanese", "chinese", "english"],
+        languages: ["korean"],
         sort: "random",
         pageSize: 1,
       });
@@ -2480,7 +2502,7 @@ describe("App Phase 3A backend flow", () => {
       await settle();
     });
     await act(async () => {
-      clickButtonContaining(container, "작가·그룹별");
+      clickButtonContaining(container, "작가별");
       await settle();
     });
     expect(container.querySelectorAll(".gallery-group").length).toBeGreaterThanOrEqual(1);
@@ -2713,9 +2735,8 @@ describe("App Phase 3A backend flow", () => {
         clickButtonContaining(container, "전체 탐색");
         await settle(180);
       });
-      expect(container).toHaveTextContent("기간별");
-      expect(container).toHaveTextContent("작가·그룹별");
-      expect(container).toHaveTextContent("전체");
+      expect(Array.from(container.querySelectorAll(".gallery-grouping-control button"), button => button.textContent))
+        .toEqual(["전체", "기간별", "작가별"]);
       const autoFindGroupingToolbar = container.querySelector(".context-left > .gallery-grouping-toolbar");
       expect(autoFindGroupingToolbar).not.toBeNull();
       expect(container.querySelector(".heading-actions .gallery-grouping-toolbar")).toBeNull();
@@ -2728,7 +2749,7 @@ describe("App Phase 3A backend flow", () => {
       expect(container.querySelector(".gallery-viewport > .gallery-grid")).not.toBeNull();
       expect(autoFindGroupingToolbar?.querySelector<HTMLButtonElement>(".gallery-groups-toggle-all")).toBeDisabled();
       await act(async () => {
-        clickButtonContaining(container, "작가·그룹별");
+        clickButtonContaining(container, "작가별");
         await settle();
       });
       await vi.waitFor(() => expect(settingsUpdate).toHaveBeenCalledWith(
@@ -2809,7 +2830,7 @@ describe("App Phase 3A backend flow", () => {
         clickButtonContaining(container, "Auto Find");
         await settle();
       });
-      expect(container.querySelector(".gallery-grouping-control button[aria-pressed='true']")).toHaveTextContent("작가·그룹별");
+      expect(container.querySelector(".gallery-grouping-control button[aria-pressed='true']")).toHaveTextContent("작가별");
       await act(async () => {
         clickButtonContaining(container, "Downloads");
         await settle();
@@ -3278,16 +3299,21 @@ describe("App Phase 3A backend flow", () => {
       });
       const dialog = container.querySelector<HTMLDialogElement>(".download-overlap-dialog")!;
       expect(dialog).toHaveAttribute("open");
+      // Other editions can be expanded initially. Keep this fixture a one-edition merge.
+      for (const button of dialog.querySelectorAll<HTMLButtonElement>('button[aria-label$=" 비교"][aria-pressed="true"]')) {
+        if (button.getAttribute("aria-label") !== "#" + source.galleryId + " 비교") await act(async () => button.click());
+      }
       const compare = dialog.querySelector<HTMLButtonElement>(`[aria-label="#${source.galleryId} 비교"]`);
       if (compare && compare.getAttribute("aria-pressed") !== "true") await act(async () => compare.click());
+      await act(async () => dialog.querySelector<HTMLButtonElement>(".filter-matched")!.click());
       const sourceCell = (page: number) => dialog.querySelector<HTMLElement>(`.download-overlap-page-cell[aria-label^="#${source.galleryId} ${page}페이지"], .download-overlap-page-cell[aria-label^="기존 A ${page}페이지"]`)!;
       for (const page of [3, 1]) await act(async () => {
         sourceCell(page).dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true, button: 0 }));
       });
       expect(dialog.querySelectorAll(".is-merge-source")).toHaveLength(2);
       expect(dialog.querySelectorAll(".is-merge-target")).toHaveLength(2);
-      const apply = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === `#${fixture.keeper.galleryId}에 병합` || button.textContent === "B에 병합" || button.textContent === "1개 적용")!;
-      expect(apply).toHaveTextContent("1개 적용");
+      const apply = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === `#${fixture.keeper.galleryId}에 병합` || button.textContent === "B에 병합" || button.textContent === "1개 적용하기")!;
+      expect(apply).toHaveTextContent("1개 적용하기");
       await act(async () => { apply.click(); await settle(); });
       expect(merge).toHaveBeenCalledExactlyOnceWith({
         reviewId: review.reviewId, expectedRevision: review.revision,
@@ -3839,7 +3865,7 @@ describe("App Phase 3A backend flow", () => {
       await vi.waitFor(() => expect(historyList).toHaveBeenCalledWith({ page: 1, pageSize: 50 }));
       await act(async () => {
         [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-          .find((button) => button.textContent?.includes("자동분류 검토"))?.click();
+          .find((button) => button.textContent?.includes("판본 분석"))?.click();
       });
       expect(container.querySelector("#activity-automation-panel")).toHaveTextContent("새로고침 뒤 자동분류 기록");
       expect(container.querySelector("#activity-automation-panel")).toHaveTextContent("격리 파일은 복원되지 않습니다");
@@ -3959,7 +3985,7 @@ describe("App Phase 3A backend flow", () => {
       await settle();
     });
     await act(async () => {
-      clickButtonContaining(container, "자동분류 검토");
+      clickButtonContaining(container, "판본 분석");
     });
     await act(async () => {
       clickButtonContaining(container.querySelector<HTMLElement>("#activity-automation-panel")!, "근거");
@@ -4210,7 +4236,7 @@ describe("App Phase 3A backend flow", () => {
       await settle();
     });
     expect(container).not.toHaveTextContent("검토 필요 목록");
-    await act(async () => { clickButtonContaining(container, "자동분류 검토"); await settle(); });
+    await act(async () => { clickButtonContaining(container, "판본 분석"); await settle(); });
     await act(async () => { clickButtonContaining(container, "검토 필요 목록"); await settle(); });
     return document.querySelector<HTMLDialogElement>(".download-overlap-dialog")!;
   };
@@ -4255,7 +4281,7 @@ describe("App Phase 3A backend flow", () => {
         // is still locked by the previous decision. Wait for the actual action.
         const button = await vi.waitFor(() => {
           const current = dialog().querySelector<HTMLButtonElement>(".overlap-group-actions .primary-button");
-          expect(current).toHaveTextContent("1개 적용");
+          expect(current).toHaveTextContent("1개 적용하기");
           expect(current).toBeEnabled();
           return current!;
         });
@@ -4659,7 +4685,7 @@ describe("App Phase 3A backend flow", () => {
       const row = container.querySelector<HTMLElement>('[data-edition-row="' + removedCandidateEntry.galleryId + '"]')!;
       clickButtonContaining(row, "제거");
       await settle();
-      clickButtonContaining(container.querySelector<HTMLElement>(".overlap-group-actions")!, "적용");
+      clickButtonContaining(container.querySelector<HTMLElement>(".overlap-group-actions")!, "적용하기");
       await settle();
     });
     expect(container.textContent).toContain("다른 창에서 판정이 변경되어 최신 근거를 다시 불러왔습니다.");
@@ -4668,7 +4694,7 @@ describe("App Phase 3A backend flow", () => {
       const row = container.querySelector<HTMLElement>('[data-edition-row="' + removedCandidateEntry.galleryId + '"]')!;
       clickButtonContaining(row, "제거");
       await settle();
-      clickButtonContaining(container.querySelector<HTMLElement>(".overlap-group-actions")!, "적용");
+      clickButtonContaining(container.querySelector<HTMLElement>(".overlap-group-actions")!, "적용하기");
       await settle();
     });
     expect(container.querySelector(".review-dialog[open]")).toBeNull();

@@ -1,7 +1,24 @@
+import type { GalleryId } from "../core/types";
 import type { DownloadOverlapReview, DuplicateReview } from "../api/contracts";
 
 export const completedPairReviewId = (candidateId: string) => `duplicate:${candidateId}`;
 export const isCompletedPairReview = (id: string) => id.startsWith("duplicate:") || id.startsWith("completed-pair:");
+
+export function followingCompletedPairs(pairs: readonly DuplicateReview["candidate"][], visible: readonly GalleryId[],
+  selected: GalleryId, current: string) {
+  const start = visible.indexOf(selected);
+  if (start < 0) return [];
+  const ids = new Map<GalleryId, string[]>();
+  for (const pair of pairs) {
+    if (pair.candidateId === current) continue;
+    for (const album of [pair.parent, pair.candidate]) {
+      const list = ids.get(album.galleryId) ?? [];
+      list.push(pair.candidateId);
+      ids.set(album.galleryId, list);
+    }
+  }
+  return [...new Set(visible.slice(start + 1).flatMap(id => ids.get(id) ?? []))];
+}
 
 /** A = saved parent, B = saved candidate; preserve source page coordinates. */
 export function completedPairReview(review: DuplicateReview): DownloadOverlapReview {

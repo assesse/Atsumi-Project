@@ -19,6 +19,12 @@ describe("Pinterest official document metadata projection", () => {
   it("does not mistake an anonymous homepage shell for an empty successful feed", () => {
     expect(run({ kind: "home" }, { session: { isAuthenticated: false } })).toMatchObject({ nonce: "fixture-nonce", state: "pending", authenticated: false });
   });
+  it("names only an unambiguous authenticated session, never a recommended creator", () => {
+    const user = { username: "viewer_1", email: "private@example.com" };
+    const status = (isAuthenticated: boolean) => run({ kind: "status" }, { session: { isAuthenticated, user }, users: { other: { username: "creator" } } });
+    expect(status(true)).toEqual({ state: "ready", nonce: "fixture-nonce", authenticated: true, accountName: "viewer_1" });
+    expect(status(false)).not.toHaveProperty("accountName");
+  });
   it("returns boolean authentication proof without account identity or secrets", () => {
     const value = run({ kind: "status" }, { session: { isAuthenticated: true, accessToken: "private-value", user: { id: "private-account" } } });
     expect(value).toEqual({ nonce: "fixture-nonce", state: "ready", authenticated: true });

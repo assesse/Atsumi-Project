@@ -7,7 +7,7 @@ import type { SettingsPatch, SettingsSnapshot } from "../api/contracts";
 
 const initial: SettingsSnapshot = {
   revision: 1, downloadRoot: "D:\\Albums", folderNameTemplate: "{id}",
-  autoFindHistoryMode: "newer_than_latest_owned", downloadOverlapAutoMode: "off",
+  autoFindHistoryMode: "newer_than_latest_owned", downloadCheckMode: "local", downloadOverlapAutoMode: "off",
   explorePageSize: 50, danbooruPageSize: 60, maxColumns: 3, previewWidth: 220,
   danbooruPreviewWidth: 190, relatedPreviewWidth: 240, privacyMode: true, privacyOnStartup: true,
   cacheLimitGb: 10, concurrentImageRequests: 5, downloadAdaptiveConcurrency: true,
@@ -53,6 +53,21 @@ afterEach(async () => {
 });
 
 describe("settings automatic application", () => {
+  it("persists each Hitomi check mode independently of the cleanup policy", async () => {
+    await render(); await tab("Hitomi");
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="다운로드 검사"]')!;
+    expect([...select.options].map(item => item.textContent)).toEqual(["다운로드만", "중복 검사(로컬)", "중복 검사(로컬+AI)"]);
+    expect(select.value).toBe("local");
+    for (const value of ["download_only", "local_ai", "local"]) {
+      await act(async () => {
+        select.value = value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(props.onSave).toHaveBeenLastCalledWith({ downloadCheckMode: value });
+      expect(container.textContent?.includes("API 비용 발생")).toBe(value === "local_ai");
+      expect(container.textContent?.includes("예상 $1 초과 시 승인")).toBe(value === "local_ai");
+    }
+  });
   it("saves switches immediately, input on blur, and the last edits when closed externally", async () => {
     await render();
     expect(props.onSave).not.toHaveBeenCalled();

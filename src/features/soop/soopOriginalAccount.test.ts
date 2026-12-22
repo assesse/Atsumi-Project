@@ -2,6 +2,28 @@ import { describe, expect, it, vi } from 'vitest';
 import source from '../../../src-tauri/src/soop/original_account.js?raw';
 const vmName='node:vm';
 const {runInNewContext}=await import(vmName) as {runInNewContext(source:string,context:Record<string,unknown>):unknown};
+it.each([[1, true], [-1, false]])("exposes only the home proof %s in Explore", async (code, expected) => {
+  const window: Record<string, unknown> = {addEventListener: vi.fn()};
+  window.top = window;
+  const fetch = vi.fn(async (url: string) => ({
+    ok: true, url, headers: { get: () => null },
+    body: { getReader() {
+      let done = false;
+      return { read: async () => {
+        if (done) return {done};
+        done = true;
+        return {done: false, value: new TextEncoder().encode(JSON.stringify({CHANNEL: {IS_LOGIN: code}}))};
+      }, releaseLock() {} };
+    } },
+  }));
+  runInNewContext(source.replace('__ATSUMI_SOOP_ACCOUNT_NONCE__', 'null'), {
+    window, location: new URL("https://www.sooplive.com/"), performance, fetch,
+    AbortController, TextDecoder, setTimeout, clearTimeout,
+  });
+  await vi.waitFor(() => expect(window.__atsumiSoopExploreStatus).toBe(expected));
+  expect(window.__atsumiSoopAccount).toBeUndefined();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
 function fixture(origin='https://login.sooplive.com',nested=false,firstSucceeds=true){
   const sent:string[]=[];
   let ready=()=>{};

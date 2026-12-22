@@ -91,7 +91,7 @@ export function ViewHeader({
   const visibleSuggestions = suggestions;
   const suggestionsId = searchFormId === "gallery-search-form" ? "search-suggestions" : `${searchFormId}-suggestions`;
   const randomOpenDescription = view === "explore"
-    ? "Hitomi 전체 범위에서 랜덤 갤러리 열기"
+    ? "선택한 언어에서 랜덤 갤러리 열기"
     : view === "auto-find"
       ? "현재 로드된 Auto Find 후보에서 랜덤 열기"
       : view === "personal-library" ? "현재 불러온 즐겨찾기에서 랜덤 열기" : "다운로드 완료 앨범에서 랜덤 열기";

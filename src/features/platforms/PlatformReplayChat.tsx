@@ -12,11 +12,11 @@ export type ReplayChatItem = MediaReplayChatItem;
 export type ReplayChatPage = MediaReplayChatPage;
 export interface ReplayChatApi { page(libraryId: string, positionMs: number, cursor: string | null, limit: number): Promise<ReplayChatPage>; asset?(libraryId: string, assetId: string): Promise<MediaChatAsset> }
 const nativeApi: ReplayChatApi = { page: (libraryId, positionMs, cursor, limit) => platformMediaApi.replayChat!(libraryId, positionMs, cursor ?? undefined, limit), asset: platformMediaApi.replayChatAsset };
-export interface PlatformReplayChatProps { provider?: MediaProvider; libraryId: string; currentTime: number; paused?: boolean; ended?: boolean; seekVersion?: number; active: boolean; privacyMode: boolean; onClose?: () => void; api?: ReplayChatApi }
+export interface PlatformReplayChatProps { provider?: MediaProvider; libraryId: string; currentTime: number; paused?: boolean; ended?: boolean; seekVersion?: number; followIndexedEvents?: boolean; active: boolean; privacyMode: boolean; onClose?: () => void; api?: ReplayChatApi }
 const time = (ms: number) => { const seconds = Math.max(0, Math.floor(ms / 1000)); const minutes = Math.floor(seconds / 60); return `${minutes}:${String(seconds % 60).padStart(2, '0')}`; };
 
 /** Video position is a prop, never a second media clock or network receiver. */
-export function PlatformReplayChat({ provider, libraryId, currentTime, paused = false, ended = false, seekVersion = 0, active, privacyMode, onClose, api = nativeApi }: PlatformReplayChatProps) {
+export function PlatformReplayChat({ provider, libraryId, currentTime, paused = false, ended = false, seekVersion = 0, followIndexedEvents = false, active, privacyMode, onClose, api = nativeApi }: PlatformReplayChatProps) {
   const [page, setPage] = useState<ReplayChatPage | null>(null), [error, setError] = useState(false), [loading, setLoading] = useState(false);
   const pageOwner = useRef<string | null>(null);
   const [following, setFollowing] = useState(true), [cursor, setCursor] = useState<string | null>(null), [retry, setRetry] = useState(0);
@@ -53,6 +53,14 @@ export function PlatformReplayChat({ provider, libraryId, currentTime, paused = 
   // verified recording origin. Keep that independent appearance clock alive.
   const hasClock = page?.state === 'ready' || (provider === 'soop' && (page?.state === 'empty' || page?.state === 'unmapped') && page.soopDisplay?.timingQuality === 'receive-time-approximate');
   const querySecond = page?.state === 'indexing' ? preparingSecond.current : page && !hasClock ? 0 : paused || ended ? positionMs : second;
+  const [crossedAt, setCrossedAt] = useState<number | null>(null);
+  useEffect(() => { setCrossedAt(null); }, [libraryId, seekVersion, followIndexedEvents]);
+  useEffect(() => {
+    const due = page?.nextAtMs;
+    if (followIndexedEvents && active && !privacyMode && !paused && !ended && following && !error &&
+        pageOwner.current === libraryId && page?.state === 'ready' && typeof due === 'number' &&
+        Number.isSafeInteger(due) && due >= 0 && positionMs >= due) setCrossedAt(due);
+  }, [followIndexedEvents, active, privacyMode, paused, ended, following, error, libraryId, page, positionMs]);
   const boundary = useRef(`${Number(paused)}:${Number(ended)}:${seekVersion}`);
   // Index preparation owns its timer; missing/unmapped pages do not start new
   // reads merely because a video pauses or the first response changes state.
@@ -89,7 +97,7 @@ export function PlatformReplayChat({ provider, libraryId, currentTime, paused = 
       }
     };
     void drain();
-  }, [active, privacyMode, libraryId, api, following, cursor, retry, querySecond, clockBoundary]);
+  }, [active, privacyMode, libraryId, api, following, cursor, retry, querySecond, clockBoundary, crossedAt]);
   useEffect(() => {
     if (!active || privacyMode || error || loading || (!following && cursor === null) || page?.state !== 'indexing') return;
     const timer = window.setTimeout(() => setRetry(value => value + 1), 100);

@@ -236,6 +236,7 @@ pub(crate) struct ActualHistoryReport {
     pub source_reference_verified: bool,
     pub source_reference_windows: usize,
     pub source_event_identity_matches: usize,
+    pub native_gift_player_reads: usize,
     pub source_positions: usize,
     pub source_unmapped: std::collections::BTreeMap<String, usize>,
     pub source_timing: serde_json::Value,
@@ -257,6 +258,7 @@ pub(crate) fn verify_actual_joined_history(temp_owned_root: &Path, source: Sourc
     let mut pages = 0;
     let mut events = 0;
     let mut source_event_identity_matches = 0;
+    let mut native_gift_player_reads = 0;
     let mut source_positions = 0;
     let mut source_unmapped = std::collections::BTreeMap::<String, usize>::new();
     let indexing_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -274,9 +276,16 @@ pub(crate) fn verify_actual_joined_history(temp_owned_root: &Path, source: Sourc
                     || !positions.page.items.iter().zip(&page.items).all(|(a,b)|a.id==b.id) { return Err(unavailable()); }
                 for item in positions.positions {
                     if let Some(point) = item.position {
-                        if point.numeric_uncertainty_ticks90k != 2 || point.presentation_uncertainty != "unknown"
-                            || point.segment_sha256.len() != 64 { return Err(unavailable()); }
-                        source_event_identity_matches += 1; source_positions += 1;
+                        if point.presentation_uncertainty != "unknown" || point.segment_sha256.len() != 64 { return Err(unavailable()); }
+                        if let Some(delay) = point.player_read_delay_ns {
+                            if point.observation_sequence.is_some() || point.native_receipt_sequence.is_none() || delay > 150_000_000
+                                || point.numeric_uncertainty_ticks90k != 2 + (delay*90_000).div_ceil(1_000_000_000) as u32 {return Err(unavailable());}
+                            native_gift_player_reads += 1;
+                        } else {
+                            if point.observation_sequence.is_none() || point.numeric_uncertainty_ticks90k != 2 { return Err(unavailable()); }
+                            source_event_identity_matches += 1;
+                        }
+                        source_positions += 1;
                     } else {
                         let reason = item.unmapped_reason.ok_or_else(unavailable)?;
                         // These outcomes prove one exact UUID match but do NOT prove usable timing.
@@ -317,25 +326,25 @@ pub(crate) fn verify_actual_joined_history(temp_owned_root: &Path, source: Sourc
     Ok(ActualHistoryReport { provider: facts.provider, files: facts.files, pages, events, assets: assets.len(), assets_read,
         reopened: true, native_source: true, archive_ready, remote_anchor: facts.remote_anchor, local_media_jobs,
         source_reference: facts.source_reference, source_reference_reason: facts.source_reference_reason,
-        source_reference_verified, source_reference_windows, source_event_identity_matches, source_positions, source_unmapped, source_timing })
+        source_reference_verified, source_reference_windows, source_event_identity_matches, native_gift_player_reads, source_positions, source_unmapped, source_timing })
 }
 
-fn reference_fixture(service: &CloudService, root: &Path) -> (String, LiveRelaySnapshot, std::path::PathBuf, super::super::live_fingerprint::ReferenceSet) {
+fn reference_fixture(service: &CloudService, root: &Path, count: u64) -> (String, LiveRelaySnapshot, std::path::PathBuf, super::super::live_fingerprint::ReferenceSet) {
     use super::super::live_fingerprint::{FrameFeature, FrameReference, ReferenceSet, ReferenceWindow};
     let (id, mut observed, directory) = fixture(service, root);
     let relay = observed.relay.as_mut().unwrap();
     let Some(NativeSidecarOwner::Chzzk { run_id, source_id, .. }) = &relay.sidecar_owner else { panic!() };
     let stream = uuid::Uuid::new_v4();
-    let reference = ReferenceSet { version: 1, run_id: uuid::Uuid::parse_str(run_id).unwrap(),
+    let reference = ReferenceSet { version: if count > 3 { 2 } else { 1 }, run_id: uuid::Uuid::parse_str(run_id).unwrap(),
         source_id: uuid::Uuid::parse_str(source_id).unwrap(), stream_id: Some(stream),
-        windows: (0..3).map(|n| ReferenceWindow { ordinal: n, segment_sha256: format!("{:064x}", n + 1),
+        windows: (0..count).map(|n| ReferenceWindow { ordinal: n, segment_sha256: format!("{:064x}", n + 1),
             source_origin_ticks: 48000, source_origin_timescale: 48000, source_video_timescale: 90000,
             frames: (0..12).map(|i| FrameReference { pts90k: n * 180000 + i * 7500,
                 feature: FrameFeature { gradient: [(n * 100 + i) as u32, 1, 2, 3], mean: 100, spread: 20 } }).collect() }).collect(),
-        acknowledged_segments: 3, sampled_segments: 3, queue_dropped: 0, decode_failures: 0, static_windows: 0,
+        acknowledged_segments: count, sampled_segments: count, queue_dropped: 0, decode_failures: 0, static_windows: 0,
         cancelled: false, incomplete: false, remote_anchor: "unknown".into() };
     let mut rows = Vec::new();
-    for n in 0..3u64 {
+    for n in 0..count {
         let v = 90000 + n * 180000; let a = 48000 + n * 96000;
         rows.push(json!({"version":1,"kind":"segment_ack","streamId":stream,"ordinal":n,
             "sha256":format!("{:064x}",n+1),"nativeBeforeNs":100+n*100,"nativeAfterNs":110+n*100,
@@ -345,34 +354,39 @@ fn reference_fixture(service: &CloudService, root: &Path) -> (String, LiveRelayS
                 "audio":{"timescale":48000,"firstDts":a,"lastDtsEnd":a+96000,"minPts":a,"maxPtsEnd":a+96000,"samples":94,
                     "firstDts90k":n*180000,"lastDtsEnd90k":(n+1)*180000,"minPts90k":n*180000,"maxPtsEnd90k":(n+1)*180000}}}));
     }
-    rows.push(json!({"version":1,"kind":"end_ack","streamId":stream,"segments":3,"nativeBeforeNs":1000,"nativeAfterNs":1010,
+    rows.push(json!({"version":1,"kind":"end_ack","streamId":stream,"segments":count,"nativeBeforeNs":1000,"nativeAfterNs":1010,
         "origin":{"ticks":48000,"timescale":48000,"videoBase":90000,"audioBase":48000,"videoRemainder":0,"audioRemainder":0},
         "preroll":{"videoSamples":0,"audioSamples":0,"bytes":0}}));
     fs::write(directory.join("relay-timing.jsonl"), rows.iter().map(|r|format!("{r}\n")).collect::<String>()).unwrap();
     let path = directory.join("relay-summary.json");
     let mut summary: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    summary["summary"]["timingRecords"] = json!(4);
+    summary["summary"]["timingRecords"] = json!(count + 1);
     fs::write(path, serde_json::to_vec(&summary).unwrap()).unwrap();
     fs::write(directory.join(super::super::live_fingerprint::FILE_NAME), serde_json::to_vec(&reference).unwrap()).unwrap();
     relay.frame_reference = Some(crate::streaming::relay_status::FrameReferenceInspection::settled(&reference));
-    let delivery = relay.delivery.as_mut().unwrap(); delivery.segment_acks = 3; delivery.end_list_acked = true;
+    let delivery = relay.delivery.as_mut().unwrap(); delivery.segment_acks = count; delivery.end_list_acked = true;
     let mut inner = service.lock().unwrap(); let mut candidate = inner.catalog.clone();
     let receipt = candidate.live_receipts.iter_mut().find(|r| r.view.selection_id == id).unwrap();
-    receipt.view.segment_acks = 3; receipt.view.end_list_acked = true;
+    receipt.view.segment_acks = count; receipt.view.end_list_acked = true;
     service.publish(&mut inner, candidate).unwrap();
     (id, observed, directory, reference)
 }
 #[test]
 fn native_reference_reader_reuses_borrowed_admission_and_reopens_after_restart() {
+    for count in [3, 5] {
+        verify_reopened_references(count);
+    }
+}
+fn verify_reopened_references(count: u64) {
     let temp = tempfile::tempdir().unwrap(); let service = make_service(temp.path());
-    let (id, observed, directory, source) = reference_fixture(&service, temp.path());
+    let (id, observed, directory, source) = reference_fixture(&service, temp.path(), count);
     let original = fs::read(directory.join("chat.jsonl")).unwrap();
     service.finish_live_sidecar(&id, &observed).unwrap();
     let lease = service.open_live_history(&id).unwrap();
     let first = lease.references().unwrap().unwrap();
     assert_eq!(first.references().run_id, source.run_id);
     assert_eq!(first.references().source_id, source.source_id);
-    assert_eq!(first.references().windows.len(), 3);
+    assert_eq!(first.references().windows.len(), count as usize);
     assert_eq!(first.timing().stream_id, source.stream_id);
     assert_eq!(first.timing().remote_anchor, timing::RemoteAnchor::Unknown);
     assert!(std::ptr::eq(first, lease.references().unwrap().unwrap()));
@@ -380,7 +394,7 @@ fn native_reference_reader_reuses_borrowed_admission_and_reopens_after_restart()
     assert!(lease.references().is_err());
     drop(lease); drop(service);
     let reloaded = make_service(temp.path()); let lease = reloaded.open_live_history(&id).unwrap();
-    assert_eq!(lease.references().unwrap().unwrap().references().windows.len(), 3);
+    assert_eq!(lease.references().unwrap().unwrap().references().windows.len(), count as usize);
     assert_eq!(fs::read(directory.join("chat.jsonl")).unwrap(), original);
     assert!(!reloaded.vault.load().unwrap().live_receipts[0].view.archive_ready);
     assert!(reloaded.vault.load().unwrap().jobs.is_empty());
@@ -388,7 +402,7 @@ fn native_reference_reader_reuses_borrowed_admission_and_reopens_after_restart()
 #[test]
 fn direct_source_chat_projection_preserves_rich_rows_and_rejects_foreign_unknown_or_outside_times() {
     let temp=tempfile::tempdir().unwrap();let service=make_service(temp.path());
-    let (id,observed,directory,reference)=reference_fixture(&service,temp.path());
+    let (id,observed,directory,reference)=reference_fixture(&service,temp.path(),3);
     let mut first:serde_json::Value=serde_json::from_slice(&fs::read(directory.join("chat.jsonl")).unwrap()).unwrap();
     first["offsetSeconds"]=json!(999.);
     first["replayClock"]=json!({"version":1,"receivedAtMs":1000,"observedMonotonicMs":20.,"sourceGeneration":3,
@@ -434,7 +448,7 @@ fn direct_source_chat_keeps_legacy_rows_and_stops_after_shutdown() {
 fn sealed_json_does_not_mint_native_reference_ownership_or_ack_proof() {
     for fault in ["run", "source", "stream", "hash", "ordinal", "origin", "pts", "count", "readiness"] {
         let temp = tempfile::tempdir().unwrap(); let service = make_service(temp.path());
-        let (id, observed, directory, mut reference) = reference_fixture(&service, temp.path());
+        let (id, observed, directory, mut reference) = reference_fixture(&service, temp.path(), 3);
         match fault {
             "run" => reference.run_id = uuid::Uuid::new_v4(),
             "source" => reference.source_id = uuid::Uuid::new_v4(),

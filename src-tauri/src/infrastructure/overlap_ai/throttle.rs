@@ -1,7 +1,7 @@
 //! Retry only explicit, temporary 429 rejections, never ambiguous transport errors.
 use super::{
     audit::Exchange,
-    evidence::Evidence,
+    evidence::Batch,
     models::{Preset, Provider},
     Cache, Error, OverlapAi, Pair, Scope,
 };
@@ -165,32 +165,67 @@ impl OverlapAi {
         &self,
         model: &Preset,
         pair: &Pair,
-        evidence: &Evidence,
+        batch: &Batch<'_>,
         cache: &Cache,
         stop: &impl Fn() -> bool,
         send: &mut impl FnMut(Value, &mut Exchange) -> Result<Value, Failure>,
     ) -> Result<Option<(Exchange, Value)>, Error> {
-        let images = &evidence.images;
+        let images = &batch.images;
         let reading = !pair.samples.is_empty();
         let scope = if reading {
             Scope::Readability
         } else {
             Scope::Manual
         };
+        self.send_checked(
+            model,
+            pair,
+            images,
+            1,
+            cache,
+            stop,
+            send,
+            || {
+                Ok(self.current(scope, pair)?
+                    && self.batch_unchanged(batch)
+                    && (reading || !cache.finished(pair)?))
+            },
+            || {
+                super::provider::batch_body(
+                    model,
+                    pair,
+                    images,
+                    batch.index,
+                    batch.evidence.count(),
+                    batch.evidence.hints(batch.index),
+                )
+            },
+        )
+    }
+
+    pub(super) fn send_checked(
+        &self,
+        model: &Preset,
+        pair: &Pair,
+        images: &[super::evidence::Image],
+        count: usize,
+        cache: &Cache,
+        stop: &impl Fn() -> bool,
+        send: &mut impl FnMut(Value, &mut Exchange) -> Result<Value, Failure>,
+        current: impl Fn() -> Result<bool, Error>,
+        body: impl Fn() -> Value,
+    ) -> Result<Option<(Exchange, Value)>, Error> {
+        let reading = !pair.samples.is_empty();
         let mut retries = 0;
         loop {
             if stop() {
                 return Ok(None);
             }
-            if retries > 0
-                && (!self.current(scope, pair)?
-                    || !self.unchanged(evidence)
-                    || (!reading && cache.finished(pair)?))
-            {
-                self.lock()?.progress.skipped += 1;
+            if (retries > 0 || !reading) && !current()? {
+                self.lock()?.progress.skipped += count;
                 return Ok(None);
             }
-            let request = super::provider::body(model, pair, images);
+            let request = body();
             if stop() {
                 return Ok(None);
             }

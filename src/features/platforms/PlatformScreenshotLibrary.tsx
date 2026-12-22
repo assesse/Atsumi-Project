@@ -1,3 +1,6 @@
+import { LibraryButton } from "./MediaLibraryControls";
+import { screenshotSize } from "./screenshotSize";
+import { useScreenshotFolders } from "./ScreenshotFolders";
 import { LoadMoreButton } from "../../components/ListNavigation";
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -65,7 +68,7 @@ export function PlatformScreenshotLibrary(props: PlatformScreenshotLibraryProps)
   return <ScreenshotScope key={props.provider} {...props} />;
 }
 function ScreenshotScope({ provider, active, privacyMode, api = platformScreenshotsApi, onNotice }: PlatformScreenshotLibraryProps) {
-  const [items, setItems] = useState<PlatformScreenshotItem[]>([]), [cursor, setCursor] = useState<string | null>(null);
+  const [allItems, setItems] = useState<PlatformScreenshotItem[]>([]), [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false), [loaded, setLoaded] = useState(false), [error, setError] = useState('');
   const [selection, setSelection] = useState(emptyMediaSelection), [viewing, setViewing] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null), [confirm, setConfirm] = useState<string[] | null>(null);
@@ -74,7 +77,13 @@ function ScreenshotScope({ provider, active, privacyMode, api = platformScreensh
   const alive = useRef(false), epoch = useRef(0), reading = useRef(false), mutation = useRef(false), folderFlight = useRef(false);
   const enabled = useRef(active && !privacyMode); enabled.current = active && !privacyMode;
   const pages = useRef(1), pendingRead = useRef(false), readRef = useRef<(append?: boolean) => Promise<void>>(async () => undefined);
-  const state = useRef({ items, cursor }); state.current = { items, cursor };
+  const [limit, setLimit] = useState(24);
+  const folders = useScreenshotFolders(allItems, privacyMode, loading || deleting, () => {
+    setLimit(24); setSelection(emptyMediaSelection()); setViewing(null); setConfirm(null); setMenu(null);
+    if (root.current) root.current.scrollTop = 0;
+  });
+  const items = useMemo(() => folders.items.slice(0,limit), [folders.items, limit]);
+  const state = useRef({ items: allItems, cursor }); state.current = { items: allItems, cursor };
   const visibleIds = useMemo(() => items.map(item => item.id), [items]);
   const selected = selection.ids, multi = selected.length > 1;
   const viewed = items.find(item => item.id === viewing);
@@ -93,7 +102,8 @@ function ScreenshotScope({ provider, active, privacyMode, api = platformScreensh
       let nextCursor: string | null = append ? previous.cursor : null;
       const nextItems = append ? previous.items.slice() : [];
       const known = new Set(nextItems.map(item => item.id)), visited = new Set<string>();
-      const count = append ? 1 : pages.current;
+      // Group the full metadata collection, keeping actual image requests lazy.
+      const count = folders.mode !== 'latest' ? Infinity : append ? 1 : Math.min(pages.current, Math.ceil(limit / 24));
       let fetched = 0;
       for (let page = 0; page < count; page++) {
         const next = await api.list(provider, nextCursor, 24);
@@ -109,6 +119,7 @@ function ScreenshotScope({ provider, active, privacyMode, api = platformScreensh
       state.current = { items: nextItems, cursor: nextCursor ?? null };
       setItems(nextItems); setCursor(nextCursor ?? null); setLoaded(true);
       pages.current = append ? pages.current + fetched : Math.max(1, fetched);
+      if (append) setLimit(previous => previous + 24);
       setSelection(previousSelection => retainMediaSelection(previousSelection, nextItems.map(item => item.id)));
       setViewing(previousId => nextItems.some(item => item.id === previousId) ? previousId : null);
     } catch (cause) { if (current()) { setError(failure(cause)); setLoaded(true); } }
@@ -124,7 +135,7 @@ function ScreenshotScope({ provider, active, privacyMode, api = platformScreensh
     if (privacyMode) setSelection(emptyMediaSelection());
     if (active && !privacyMode) void readRef.current();
     return () => { epoch.current++; pendingRead.current = false; };
-  }, [active, privacyMode, api]);
+  }, [active, privacyMode, api, folders.mode]);
   const open = (id: string) => { if (canAct) { setMenu(null); setViewing(id); } };
   const folder = async (id?: string) => {
     if (!id || !canAct || folderFlight.current) return;
@@ -193,7 +204,13 @@ function ScreenshotScope({ provider, active, privacyMode, api = platformScreensh
     </div></div> : null}</WindowMotion>
   </> : null;
   return <section ref={root} className="platform-screenshot-library" data-media-provider={provider} hidden={!active} aria-label="스크린샷 목록" tabIndex={-1}>
-    <header className="library-toolbar"><div className="platform-shot-heading-copy"><h1>스크린샷</h1><p>{items.length.toLocaleString('ko-KR')}개{selected.length !== 1 && !privacyMode && <span className="platform-shot-hint"> · 파일 위치는 한 장만 선택하면 열 수 있습니다</span>}</p></div><div className="library-actions"><button disabled={!canAct || loading} aria-busy={loading} onClick={() => void readRef.current()}>{loading ? <span className="platform-shot-spinner" aria-label="불러오는 중" /> : '새로고침'}</button><button title={selected.length === 1 ? undefined : "스크린샷 1개를 선택하세요"} disabled={!canAct || folderBusy || selected.length !== 1} aria-busy={folderBusy} onClick={() => void folder(selected[0])}>선택한 파일 위치 열기</button></div></header>
+    <header className="library-toolbar"><div className="platform-shot-heading-copy"><h1>스크린샷</h1><p>{folders.count.toLocaleString('ko-KR')}개</p></div>
+      <div className="library-tools">{folders.switcher}
+        <LibraryButton icon="refresh" label="새로고침" disabled={!canAct || loading} aria-busy={loading} onClick={() => void readRef.current()} />
+        <LibraryButton icon="locate" label="선택한 파일 위치 열기" title={selected.length === 1 ? undefined : "스크린샷 1개를 선택하세요"}
+          disabled={!canAct || folderBusy || selected.length !== 1} aria-busy={folderBusy} onClick={() => void folder(selected[0])} />
+      </div></header>
+    {folders.bar}
     {error && !privacyMode ? <p className="platform-shot-error" role="alert">{error}</p> : null}
     {multi && !privacyMode ? <div className="platform-shot-selection"><span>{selected.length}개 선택</span><button disabled={deleting} onClick={clear}>선택 해제</button><button className="danger" disabled={deleting} onClick={() => setConfirm(selected.slice())}>삭제</button></div> : null}
     <div className="platform-shot-grid">{items.map(item => <article key={item.id} data-screenshot-id={item.id} tabIndex={0} aria-label={privacyMode ? '스크린샷' : `${item.channelName} · ${title(item)}`} className={selected.includes(item.id) ? 'is-focused' : ''}
@@ -202,10 +219,11 @@ function ScreenshotScope({ provider, active, privacyMode, api = platformScreensh
       onDoubleClick={event => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey) open(item.id); }}
       onContextMenu={event => { event.preventDefault(); if (!canAct) return; if (!selected.includes(item.id)) setSelection({ ids: [item.id], anchorId: item.id }); setMenu({ id: item.id, x: Math.max(8, Math.min(event.clientX, window.innerWidth - 208)), y: Math.max(8, Math.min(event.clientY, window.innerHeight - 144)) }); }}>
       <SavedImage item={item} api={api} enabled={active && !privacyMode} />{multi && !privacyMode ? <span className="platform-shot-check" aria-hidden="true">{selected.includes(item.id) ? '✓' : ''}</span> : null}
-      <div className="platform-shot-card-caption"><strong title={privacyMode ? undefined : title(item)}>{privacyMode ? '프라이버시 모드' : item.channelName || title(item)}</strong><time>{privacyMode ? '' : date(item.createdAt)}</time><small>{privacyMode ? '' : `${item.width}×${item.height} · ${(item.bytes / 1_000_000).toFixed(1)} MB`}</small></div>
+      <div className="platform-shot-card-caption"><strong title={privacyMode ? undefined : title(item)}>{privacyMode ? '프라이버시 모드' : item.channelName || title(item)}{!privacyMode && item.channelName && item.title.trim() && title(item) !== item.channelName && <span>{title(item)}</span>}</strong><time>{privacyMode ? '' : date(item.createdAt)}</time><small>{privacyMode ? '' : `${item.width}×${item.height} · ${screenshotSize(item.bytes)}`}</small></div>
     </article>)}</div>
-    {!items.length && !loading && loaded && !error && !privacyMode ? <div className="platform-shot-empty"><strong>저장된 스크린샷이 없습니다.</strong><p>라이브 플레이어의 카메라 버튼으로 저장할 수 있습니다.</p></div> : null}
-    {cursor ? <LoadMoreButton disabled={!canAct} busy={loading} onClick={() => void readRef.current(true)} /> : null}
+    {!allItems.length && !loading && loaded && !error && !privacyMode ? <div className="platform-shot-empty"><strong>저장된 스크린샷이 없습니다.</strong><p>라이브 플레이어의 카메라 버튼으로 저장할 수 있습니다.</p></div> : null}
+    {folders.items.length > limit ? <LoadMoreButton disabled={!canAct} busy={loading} onClick={() => setLimit(n => n + 24)} /> : null}
+    {cursor && folders.mode === 'latest' ? <LoadMoreButton disabled={!canAct} busy={loading} onClick={() => void readRef.current(true)} /> : null}
     {overlays ? createPortal(overlays, document.body) : null}
   </section>;
 }

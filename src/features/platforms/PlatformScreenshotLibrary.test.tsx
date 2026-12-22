@@ -27,6 +27,21 @@ const render = async (options: { active?: boolean; privacyMode?: boolean; provid
   await act(async () => root.render(<PlatformScreenshotLibrary provider={options.provider ?? 'youtube'} active={options.active ?? true} privacyMode={options.privacyMode ?? false} api={api} />));
 };
 const cards = () => [...container.querySelectorAll<HTMLElement>('article')];
+it.each(['youtube','soop'] as const)('groups all metadata pages before rendering %s folders',async provider=>{
+  const pages = vi.mocked(api.list);
+  pages.mockImplementation(async(_,cursor)=>cursor?{items:[item('b',provider)],cursor:null}:{items:[item('a',provider)],cursor:'page-2'});
+  await render({provider});
+  expect(cards()).toHaveLength(1);
+  await click(button('방송인별'));
+  expect(container).toHaveTextContent('2장');
+  expect(cards()).toHaveLength(0);
+  await click(container.querySelector('.shot-folders button')!);
+  expect(cards()).toHaveLength(2);
+  await click(button('상위 폴더'));
+  expect(cards()).toHaveLength(0);
+  await render({provider,privacyMode:true});
+  expect(container).not.toHaveTextContent('보관된 채널');
+});
 const button = (label: string, scope: ParentNode = document) => [...scope.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === label || node.getAttribute('aria-label') === label)!;
 const click = async (node: Element, options: MouseEventInit = {}) => { await act(async () => node.dispatchEvent(new MouseEvent('click', { bubbles: true, ...options }))); };
 const double = async (node: Element) => { await act(async () => node.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))); };
@@ -113,7 +128,7 @@ it('refreshes all loaded pages atomically and keeps the old visible list on late
 });
 it('does not overlap list calls and discards late responses after provider change', async () => {
   const old = deferred<PlatformScreenshotPage>(); api.list = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValueOnce({ items: [item('soop', 'soop')], cursor: null });
-  await render(); expect(container.querySelector('[aria-label="불러오는 중"]')).not.toBeNull();
+  await render(); expect(container.querySelector('[aria-label="새로고침"][aria-busy="true"]')).not.toBeNull();
   await render({ provider: 'soop' }); await act(async () => old.resolve({ items: [item('late')], cursor: null }));
   expect(cards().map(card => card.dataset.screenshotId)).toEqual(['soop']);
 });

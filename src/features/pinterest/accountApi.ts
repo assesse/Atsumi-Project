@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 export type PinterestAccountStatus = "signedIn" | "signedOut" | "unknown";
 export type PinterestAccountSnapshot = {
   status: PinterestAccountStatus;
+  accountName?: string | null;
   busy: boolean;
   open: boolean;
   generation: number;

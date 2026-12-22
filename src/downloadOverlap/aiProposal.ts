@@ -10,11 +10,17 @@ const opposite = (side: MergeSide) => side === "existing" ? "incoming" : "existi
 const name = (side: MergeSide) => side === "existing" ? "A" : "B";
 const both = (reason: string): Proposal => ({ modes: keepEditions(), pages: emptyMergeSelection(), reason });
 
-export function cachedFocus(review: DownloadOverlapReview): AiRow | undefined {
+export function cachedFocus(review: DownloadOverlapReview, candidateId?: string): AiRow | undefined {
   if (review.state !== "pending") return;
   const saved = review.candidates.filter(c => !c.decision && c.aiFinding?.ai);
-  const candidate = saved.find(c => c.aiFinding?.category === "review") ?? saved[0];
-  if (!candidate?.aiFinding) return;
+  const candidate = candidateId ? saved.find(c => c.candidateId === candidateId)
+    : saved.find(c => c.aiFinding?.category === "review") ?? saved[0];
+  return candidate && savedFinding(review, candidate);
+}
+
+/** Historical evidence can label columns, but cannot supply an editable proposal. */
+export function savedFinding(review: DownloadOverlapReview, candidate: DownloadOverlapCandidate): AiRow | undefined {
+  if (review.state === "stale" || candidate.personalCategory || candidate.personalScene || !candidate.aiFinding?.ai) return;
   return {
     ...candidate.aiFinding, reviewId: review.reviewId, revision: review.revision,
     candidateId: candidate.candidateId, a: candidate.existing.galleryId, b: review.incoming.galleryId,
@@ -29,6 +35,7 @@ export function proposeEditions(
   row: AiRow, review: DownloadOverlapReview, candidate: DownloadOverlapCandidate,
   pairs: readonly DownloadOverlapPagePair[], canMerge: boolean,
 ): Proposal | undefined {
+  if (candidate.colorIncoming !== undefined || candidate.colorPending) return;
   if (!row.ai || row.originalCategory || !row.pages.length || review.state !== "pending" || candidate.decision
     || review.reviewId !== row.reviewId || review.revision !== row.revision
     || candidate.candidateId !== row.candidateId || candidate.existing.galleryId !== row.a

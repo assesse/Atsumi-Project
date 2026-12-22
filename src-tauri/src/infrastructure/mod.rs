@@ -28,7 +28,7 @@ pub use migrations::{MigrationReport, MigrationRunner, MIGRATIONS};
 pub(crate) use overlap_merge::composition::automatic_source as automatic_uncensored_merge_source;
 pub use overlap_merge::{
     DownloadOverlapMergeRequest, DownloadOverlapMergeResult, DownloadOverlapMergeSide,
-    OverlapMergeService,
+    MergeHistoryItem, OverlapMergeService,
 };
 pub use sqlite_repository::SqliteRepository;
 pub use thumbnail_disk_cache::ThumbnailDiskCache;

@@ -23,6 +23,24 @@
 .overlap-group-completed-grid { padding:0 10px 10px; }
 .overlap-group-batch { display:flex; justify-content:space-between; align-items:center; gap:10px; font-size:var(--font-size-min); }
 .overlap-group-batch>span { color:var(--muted); display:flex; align-items:center; gap:8px; }
+/* The comparison rows are primary. Keep three editions visible together
+   on a regular window without reducing the two-edition preview size. */
+.overlap-group.is-multiple { padding:10px 12px 4px; gap:8px; }
+.overlap-group.is-multiple .overlap-group-overview {
+  grid-template-columns:none; grid-auto-flow:column; grid-auto-columns:minmax(288px,1fr);
+  overflow-x:auto; gap:8px;
+}
+.is-multiple .overlap-group-overview > article { grid-template-columns:60px minmax(0,1fr); column-gap:10px; padding:8px; }
+.is-multiple .overlap-group-overview .overlap-group-cover { width:60px; height:86px; }
+.is-multiple .overlap-group-overview .overlap-group-edition-info,
+.is-multiple .overlap-group-overview .overlap-group-keeper>div:not(.gallery-thumbnail) {gap:3px;}
+.is-multiple .overlap-group-overview strong { white-space:nowrap; text-overflow:ellipsis; display:block; }
+.is-multiple .overlap-group-edition-actions { gap:2px 5px; }
+.is-multiple .overlap-group-grid-row .overlap-group-row-head { padding:7px 10px; gap:4px; }
+.is-multiple .overlap-group-row-title { gap:3px; min-height:0; overflow:hidden; }
+.is-multiple .overlap-group-row-title strong { -webkit-line-clamp:2; }
+.is-multiple .overlap-group-grid-cell .download-overlap-page-cell { height:calc(var(--comparison-row-height) - 14px); }
+.overlap-group .download-overlap-page-cell[data-page-verdict="color"] .download-overlap-page-status { background:#84470c; color:#fff; }
 .overlap-group-comparison { min-width:0; border:1px solid var(--line); border-radius:7px; overflow:hidden; }
 .overlap-comparison-header { display:flex; align-items:center; gap:10px; padding:10px 12px; background:var(--surface-soft); }
 .overlap-comparison-summary { display:flex; flex:1; min-width:0; flex-wrap:wrap; align-items:center; gap:10px; }
@@ -34,7 +52,6 @@
 .overlap-comparison-header small { font-size:var(--font-size-min); color:var(--muted); font-weight:400; margin-left:8px; }
 .overlap-group-selection-count { color:var(--success); font-size:var(--font-size-min); white-space:nowrap; }
 .overlap-group-selection-guide { white-space:nowrap; color:var(--muted); font-size:var(--font-size-min); line-height:1.5; }
-.overlap-group .difference-filters > button { width:76px; flex:0 0 76px; }
 .overlap-group-selection-guide kbd { font:inherit; color:var(--text); padding:1px 5px; background:var(--surface); border:1px solid var(--line); border-radius:4px; }
 .overlap-group-grid-scroll { height:min(var(--comparison-height),64vh); min-height:min(230px,calc(100vh - 220px)); max-height:calc(100vh - 180px); resize:none; overflow:auto; overscroll-behavior-x:contain; overscroll-behavior-y:auto; position:relative; background:var(--surface); outline:none; }
 .overlap-group-grid-scroll:focus-visible { box-shadow:inset 0 0 0 2px var(--primary); }
@@ -66,7 +83,7 @@
 .overlap-group-actions > :first-child { margin-right:auto; }
 .overlap-group-actions > strong { font-size:var(--font-size-min); }
 .overlap-group-actions > span:not(.overlap-group-selection-guide) { font-size:var(--font-size-min); color:var(--success); }
-.overlap-group-empty { padding:20px; color:var(--muted); font-size:var(--font-size-min); }
+.overlap-group-empty { position:absolute; inset:0 0 0 auto; z-index:2; pointer-events:none; background:var(--surface); display:grid; min-width:0; place-items:center; padding:12px; text-align:center; color:var(--muted); font-size:var(--font-size-min); }
 .overlap-group .inline-error { margin:0; font-size:var(--font-size-min); padding:8px 10px; }
 .download-overlap-dialog.is-group-review { width:min(1360px,calc(100vw - 36px)); min-width:min(640px,calc(100vw - 24px)); max-width:calc(100vw - 24px); min-height:min(420px,calc(100vh - 24px)); max-height:calc(100vh - 24px); resize:both; }
 .download-overlap-dialog.is-group-review.is-expanded { width:calc(100vw - 24px) !important; height:calc(100vh - 24px) !important; resize:none; }
@@ -86,17 +103,27 @@
 .overlap-group :is(.overlap-group-edition-actions, .overlap-comparison-header, .overlap-group-actions) > button:enabled:hover {
   border-color:var(--accent-rose); background:var(--surface-hover); color:var(--ink-text);
 }
-.overlap-group .difference-filters > button[aria-pressed=true] {
-  color:var(--accent-rose-strong); border-color:color-mix(in srgb,var(--accent-rose) 54%,var(--line));
-  background:var(--surface-selected);
+.overlap-group .difference-filters { gap:7px; }
+.overlap-group .difference-filters > button {
+  position:relative; flex:0 0 78px; width:78px; padding:0; border-radius:5px;
+  color:var(--muted); background:transparent;
 }
-.overlap-group .difference-filters > button[aria-pressed=false] { color:var(--muted); }
+/* Keep the centered label and the whole button's hit area independent of the check. */
+.overlap-filter-corner {
+  position:absolute; top:-1px; right:-1px; width:20px; height:20px; pointer-events:none;
+}
+.overlap-group .difference-filters > button[aria-pressed=true] {
+  color:var(--accent-rose-strong); border-color:currentColor;
+  background:color-mix(in srgb,var(--accent-rose-strong) 14%,var(--ink-rail));
+}
 .overlap-group .difference-filters > button[aria-pressed=true]:enabled:hover {
-  background:color-mix(in srgb,var(--accent-rose) 12%,var(--surface-selected));
-  border-color:var(--accent-rose-strong);
+  background:color-mix(in srgb,var(--accent-rose-strong) 23%,var(--ink-rail));
 }
 .overlap-group .difference-filters > button[aria-pressed=false]:enabled:hover {
-  background:var(--surface-hover); border-color:var(--muted); color:var(--ink-text-soft);
+  background:var(--surface-hover); border-color:var(--muted); color:var(--ink-text);
+}
+@media (forced-colors: active) {
+  .overlap-filter-corner { forced-color-adjust:none; color:ButtonText; --check-ink:ButtonFace; }
 }
 .overlap-group .overlap-group-actions > button.primary-button {
   background:var(--primary); color:var(--on-primary,#201b20); border-color:var(--primary);
@@ -111,3 +138,75 @@
 
 .overlap-group .download-overlap-page-cell.is-unverified { border:1px dashed var(--line-strong); }
 .overlap-group .download-overlap-page-cell.is-unverified .download-overlap-page-status { color:var(--muted); background:var(--surface); }
+
+/* A recorded edge uses the same two covers and horizontal page grid as a live review. */
+.overlap-group-overview.is-pair {
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));
+}
+.overlap-group-overview.is-pair > article {
+  grid-template-columns:72px minmax(0,1fr);
+  column-gap:12px;
+  row-gap:6px;
+  padding:10px;
+}
+.overlap-group-overview.is-pair .overlap-group-cover { width:72px; height:102px; }
+.overlap-group-overview.is-pair .overlap-group-edition-info { gap:4px; }
+.overlap-group-overview.is-pair .overlap-group-edition-info > span { overflow-wrap:anywhere; }
+.overlap-group-overview.is-pair .overlap-group-edition-info strong { -webkit-line-clamp:2; }
+.overlap-group-overview.is-pair .overlap-group-edition-actions { gap:6px; }
+.download-overlap-dialog.is-group-review .dialog-header { padding-block:10px; }
+.download-overlap-dialog.is-group-review .download-overlap-readonly-actions { padding-block:8px; }
+.download-overlap-readonly-actions > div > span { line-height:1.4; }
+.download-overlap-dialog.is-group-review .download-overlap-readonly-actions > div > span {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:baseline;
+  gap:4px 12px;
+}
+.download-overlap-readonly-actions strong { white-space:nowrap; }
+.overlap-comparison-summary:has(.overlap-record-evidence) { align-items:baseline; }
+.overlap-comparison-summary:has(.overlap-record-evidence) .overlap-group-selection-count:empty { display:none; }
+/* Keep the privacy mask on every thumbnail. Only labels sit above it. */
+[data-privacy-mode="on"] .download-overlap-page-cell > :is(.download-overlap-page-number,.download-overlap-page-status,.download-overlap-page-merge-state) { z-index:4; }
+.overlap-record-edition {
+  --outcome:var(--warning);
+  box-shadow:inset 3px 0 var(--outcome);
+  border-color:color-mix(in srgb,var(--outcome) 35%,var(--line));
+}
+.overlap-record-edition.is-kept { --outcome:var(--success); }
+.overlap-record-edition.is-excluded { --outcome:var(--danger,#f39199); }
+.overlap-record-edition .overlap-group-edition-info b { color:var(--text); }
+.overlap-record-decision {
+  grid-column:2;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:baseline;
+  gap:4px 10px;
+  font-size:var(--font-size-min);
+  color:var(--text-soft);
+  overflow-wrap:anywhere;
+}
+.overlap-record-decision b { color:var(--outcome); }
+.overlap-group-grid-row.is-record .overlap-group-row-title { cursor:default; }
+.overlap-record-row-outcome { margin-top:auto; font-size:var(--font-size-min); color:var(--text-soft); }
+.download-overlap-dialog .dialog-header > div:first-child { min-width:0; }
+.download-overlap-dialog .dialog-header h2:has(+ .overlap-record-mode) { display:inline; }
+.overlap-record-mode {
+  margin-left:10px;
+  font-size:var(--font-size-min);
+  color:var(--text-soft);
+  white-space:nowrap;
+}
+.overlap-record-evidence { flex:1 1 260px; min-width:0; color:var(--text-soft); font-size:var(--font-size-min); }
+.overlap-record-evidence summary { cursor:pointer; line-height:1.5; }
+.overlap-record-evidence summary::marker { color:var(--primary-strong); }
+.overlap-record-evidence > div {
+  display:grid;
+  margin-top:8px;
+  gap:4px;
+  padding:10px 12px;
+  border-radius:7px;
+  background:var(--surface);
+  overflow-wrap:anywhere;
+}
+.overlap-record-evidence strong { color:var(--text); margin-top:4px; }

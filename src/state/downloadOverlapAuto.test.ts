@@ -52,6 +52,27 @@ const review = (candidates: DownloadOverlapCandidate[]): DownloadOverlapReview =
 });
 
 describe("buildStrictOverlapPlan", () => {
+  it("reserves both sides of a color difference even if a sibling could remove the incoming edition", () => {
+    for (const flags of [{colorPending:true},{colorIncoming:true},{colorIncoming:false}]) {
+      const color=candidate({...flags, existing:{...candidate().existing,title:"uncensored"}});
+      const r=review([color,candidate({candidateId:"another"})]);
+      expect(buildStrictOverlapPlan(r)).toBeNull();
+      expect(automaticUncensoredMerge(r,color)).toBeNull();
+    }
+  });
+  it("preserves the native one-way decision even if review page counts favor the other side", () => {
+    const c = candidate({ existingUniquePages: 1, incomingUniquePages: 6, matchedPages: 19,
+      relation: "partial_overlap", existing: { ...candidate().existing, language: "korean" },
+      trustedMatch: true, editionChoice: { reason: "ai_containment", incoming: false, matchedBodyPages: 19,
+        existingExtras: 1, incomingExtras: 6 } });
+    const r = review([c]);
+    r.incoming.language = "korean";
+    const step = buildStrictOverlapPlan(r)!.steps[0]!;
+    expect(step.action).toBe("remove_incoming");
+    expect(JSON.parse(step.featureSnapshotJson).preferenceReason).toBe("ai_containment");
+    c.trustedMatch = false;
+    expect(buildStrictOverlapPlan(r)).toBeNull();
+  });
   it("uses the validated native edition choice and counts afterwords separately", () => {
     const c = candidate({ existingUniquePages: 1, incomingUniquePages: 2, matchedPages: 19,
       relation: "translation_edition", existing: { ...candidate().existing, language: "korean" },

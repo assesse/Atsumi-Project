@@ -10,7 +10,7 @@ const fallback: SettingsSnapshot = {
   downloadRoot: "",
   folderNameTemplate: "[{artist}] {title} [{group}] {id}",
   autoFindHistoryMode: "newer_than_latest_owned",
-  downloadOverlapAutoMode: "off",
+  downloadCheckMode: "local", downloadOverlapAutoMode: "off",
   explorePageSize: 50,
   danbooruPageSize: 60,
   maxColumns: 3,

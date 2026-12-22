@@ -60,6 +60,7 @@ describe('cloud replay source separation', () => {
     expect(selectedVideo()).toBe(selected.videoId);
     expect(document.querySelector('.cloud-recording-capture-warning')).toHaveTextContent(captureWarning);
     await observe(clock({ currentTime: 41.805, duration: 108.229 })); expect(chatTime()).toBe('41.805');
+    expect(mocks.platformChat.followIndexedEvents).toBe(true);
     await observe(clock({ sequence: 2, currentTime: 41.805, duration: 108.229, paused: true }));
     expect(mocks.platformChat.paused).toBe(true);
     await observe(clock({ sequence: 3, currentTime: 4.995, duration: 108.229, paused: true, seekGeneration: 2 }));

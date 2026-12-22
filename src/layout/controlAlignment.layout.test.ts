@@ -24,7 +24,7 @@ const scenes = [
     name: "desktop",
     html: `<div class="community-feed-actions">${action(38, "icon-button", icon)}${action(38, "text-button", "내 글")}</div>
       <div class="danbooru-filter-popover"><header>${action(28, "icon-button", icon)}</header>
-        <footer>${action(38, "icon-button", icon)}${action(38, "text-button primary", "적용")}</footer></div>
+        <footer>${action(40, "icon-button", icon)}${action(40, "text-button primary", "적용")}</footer></div>
       <div class="download-overlap-action-with-help">${action(38, "primary-button", icon + "승인")}</div>
       <div class="page-preview-toolbar">${action(38, "text-button", "좌 → 우")}
         ${action(38, "text-button page-preview-spread-toggle", '<span class="page-preview-spread-icon"><i></i><i></i></span>두쪽 보기')}</div>`,
@@ -32,12 +32,12 @@ const scenes = [
   {
     name: "pinterest",
     html: `<div class="pinterest-workspace"><div class="pinterest-official-tools">
-        ${action(38, "", "↻")}${action(38, "secondary-button", "설정")}</div></div>
+        ${action(40, "", "↻")}${action(40, "secondary-button", "설정")}</div></div>
     `,
   },
   {
     name: "youtube-detail-actions",
-    html: `<div class="youtube-detail-actions">${action(38, "", vector)}${action(38, "", "다운로드")}</div>
+    html: `<div class="youtube-detail-actions">${action(40, "", vector)}${action(40, "", "다운로드")}</div>
       <div class="youtube-connection-heading">${action(32, "youtube-connection-help", "?")}
         ${action(32, "youtube-connection-close", vector)}</div>
     `,
@@ -56,7 +56,7 @@ const scenes = [
     name: "recordings",
     html: `<div class="platform-media-library">
         <div class="platform-media-jobs"><div><div>녹화</div><div class="platform-media-job-state">
-          ${action(32, "", "YouTube 보관")}${action(32, "", "병합 재시도")}</div></div></div>
+          ${action(32, "", "YouTube 보관본 재생")}${action(32, "", "병합 재시도")}</div></div></div>
         <div class="platform-media-library-detail">${action(28, "platform-media-x", icon)}</div>
         <div class="platform-media-group-panel-toolbar">${action(34, "platform-media-x", "×")}</div>
       </div>`,

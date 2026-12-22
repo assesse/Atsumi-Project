@@ -69,13 +69,7 @@
     if(!pageAlive||!epoch||observedEpoch!==epoch||!bound())return false;
     try{window.chrome.webview.postMessage("ATSUMI_SOOP_V1:"+JSON.stringify({id:crypto.randomUUID(),epoch,type:"appearance",...fields}));return true;}catch{return false;}
   }});
-  // Independent optional metadata lane; never sends chat text or drives playback.
-  const relayClockObserver = window.__atsumiSoopChatClockObserver?.create({
-    current: ({socket,runId,sourceId,epoch:observedEpoch}) => pageAlive && epoch===observedEpoch && bound()
-      && relaySession?.runId===runId && !relaySession.cancelled && window.livePlayer?.chatSocket===socket
-      && window.__atsumiSoopEncodedCapture?.getRelayClock?.(runId)?.sourceId===sourceId,
-    readClock: runId => window.__atsumiSoopEncodedCapture?.getRelayClock?.(runId),
-    readVisibility: () => {
+  const visibleRelayPlayer = () => {
       try {
         const player=window.livePlayer, video=document.getElementById('livePlayer');
         const ad=player?.externalInterface?.getAdInfo?.();
@@ -87,7 +81,14 @@
         if(modal){const box=modal.getBoundingClientRect(),css=getComputedStyle(modal);if(box.width>0&&box.height>0&&css.display!=='none'&&css.visibility!=='hidden')return false;}
         return !ad.isAdViewing && player.getMainMedia()===video && player.getLiveMainMedia()===video;
       } catch { return null; }
-    },
+  };
+  // Independent optional metadata lane; never sends chat text or drives playback.
+  const relayClockObserver = window.__atsumiSoopChatClockObserver?.create({
+    current: ({socket,runId,sourceId,epoch:observedEpoch}) => pageAlive && epoch===observedEpoch && bound()
+      && relaySession?.runId===runId && !relaySession.cancelled && window.livePlayer?.chatSocket===socket
+      && window.__atsumiSoopEncodedCapture?.getRelayClock?.(runId)?.sourceId===sourceId,
+    readClock: runId => window.__atsumiSoopEncodedCapture?.getRelayClock?.(runId),
+    readVisibility: visibleRelayPlayer,
     emit: event => {
       if(!pageAlive||!bound()||event.documentEpoch!==epoch||relaySession?.runId!==event.runId||relaySession.cancelled)return false;
       try { window.chrome.webview.postMessage('ATSUMI_SOOP_V1:'+JSON.stringify({id:crypto.randomUUID(),epoch,type:'relay_chat_clock',
@@ -179,11 +180,11 @@
     fullscreen(enabled){nativeFullscreen=enabled===true;const button=document.querySelector?.(".btn_fullScreen_mode");if(button){button.setAttribute("aria-pressed",String(nativeFullscreen));button.setAttribute("title",nativeFullscreen?"전체화면 종료 (F)":"전체화면 (F)");}},
     reply(id,result){const item=pending.get(id);if(!item)return;pending.delete(id);clearTimeout(item.timer);if(result?.ok)item.resolve(result.value);else item.reject(Object.assign(new Error(result?.error||"native_rejected"),{code:result?.code||"NATIVE_REJECTED"}));},
     relayReply(id,result,replyEpoch){const item=relayPending.get(id);if(!item||replyEpoch!==epoch||replyEpoch!==item.session.epoch)return false;relayPending.delete(id);clearTimeout(item.timer);if(result?.ok)item.resolve(result.value);else item.reject(Object.assign(new Error(result?.error||"relay_rejected"),{code:result?.code||"NATIVE_REJECTED"}));return true;},
-    relayClockProbe(nonce,runId,commandEpoch){
+    relayClockProbe(nonce,runId,commandEpoch,gift=false){
       if(!pageAlive||!epoch||commandEpoch!==epoch||!bound()||relaySession?.runId!==runId||relaySession.cancelled||
           typeof nonce!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(nonce))return false;
       const clock=window.__atsumiSoopEncodedCapture?.getRelayClock?.(runId);if(!clock)return false;
-      notify("relay_clock",{nonce,runId,...clock,...binding()});return true;
+      notify("relay_clock",{nonce,runId,...clock,...binding(),...(gift===true?{giftVisible:visibleRelayPlayer()===true}:{})});return true;
     },
     relayStart(requestId,commandEpoch){
       if(!pageAlive||!epoch||commandEpoch!==epoch||!bound()||relaySession)return Promise.reject(new Error("relay_unavailable"));

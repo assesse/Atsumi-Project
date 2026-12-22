@@ -560,6 +560,7 @@ pub trait DownloadOverlapRepository: DownloadPipelineRepository {
         &self,
         descriptor: &DownloadJobDescriptor,
         draft: &DownloadOverlapReviewDraft,
+        auto_ai: bool,
     ) -> Result<DownloadJobProjection, RepositoryError>;
 
     fn overlap_review_get(

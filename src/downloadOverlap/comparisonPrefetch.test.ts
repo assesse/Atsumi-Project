@@ -4,6 +4,7 @@ import { DownloadOverlapReviewCache } from "../state/downloadOverlapReviewCache"
 import { ThumbnailClient, type ThumbnailRequest, type ThumbnailAsset } from "../thumbnail";
 import { buildOverlapReviewGroup } from "./groupReview";
 import { comparisonKeys, ComparisonPrefetch } from "./comparisonPrefetch";
+import { warmMatchedPages } from "./useMatchedPagePrefetch";
 import { cachedFocus } from "./aiProposal";
 import type { PageEvidenceLoader } from "./useGroupPageEvidence";
 
@@ -79,6 +80,34 @@ describe("next comparison", () => {
     await g.finish(0); await g.finish(1);
     expect(g.pending).toHaveLength(2);
     f.client.dispose(); g.client.dispose();
+  });
+
+  it("prioritizes a remote addition, then warms the hidden first columns within the same budget", () => {
+    const review = pairFixture("sparse");
+    const peer = review.candidates[0]!;
+    peer.existing.pageCount = 80;
+    review.incoming.pageCount = 81;
+    peer.pagePairs = Array.from({length: 80}, (_, i) => ({
+      ...peer.pagePairs[0]!, incomingSourcePage: i + 1, existingSourcePage: i + 1,
+    }));
+    const group = buildOverlapReviewGroup(review)!;
+    const keys = comparisonKeys(group, group.editions, undefined, 1100, {});
+    const pages = keys.filter(k => k.side === "incoming").map(k => k.page);
+    expect(pages.slice(0, 3)).toEqual([1, 81, 2]);
+    expect(keys.length).toBeLessThanOrEqual(40);
+  });
+
+  it("stops both hidden readers and does not enqueue the next pair after closing", async () => {
+    const f = fixture();
+    const group = buildOverlapReviewGroup(pairFixture())!;
+    const keys = comparisonKeys(group, group.editions, undefined, 1100, {});
+    const stop = warmMatchedPages(f.client, keys);
+    expect(f.pending).toHaveLength(2);
+    stop();
+    expect(f.cancel).toHaveBeenCalledTimes(2);
+    await f.finish(0); await f.finish(1);
+    expect(f.pending).toHaveLength(2);
+    f.job.dispose(); f.client.dispose();
   });
 
   it("centres the bounded warm window on the AI observation rather than the beginning of a long album", () => {

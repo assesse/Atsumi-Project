@@ -32,7 +32,7 @@ use crate::{
         AutoFindSnapshot, AutoFindTruncation, DownloadArtifact, DownloadArtifactState,
         DownloadChangedEvent, DownloadEntry, DownloadEntryId, DownloadJobDescriptor,
         DownloadJobProjection, DownloadLibraryGallery, DownloadLibraryItem, DownloadLibraryPage,
-        DownloadListRequest, DownloadOverlapAutoMode, DownloadOverlapAutomationHistoryItem,
+        DownloadListRequest, DownloadCheckMode, DownloadOverlapAutoMode, DownloadOverlapAutomationHistoryItem,
         DownloadOverlapAutomationHistoryListRequest, DownloadOverlapAutomationHistoryPage,
         DownloadOverlapCandidate, DownloadOverlapCandidateIdentity, DownloadOverlapDecisionAction,
         DownloadOverlapDecisionActor, DownloadOverlapDecisionApplied,
@@ -122,6 +122,9 @@ impl SqliteRepository {
             .filter(|database| database.existing_database)
             .map(|database| database.path);
         let report = run_migrations_with_backup(&mut connection, backup_path)?;
+        // Disposable, SHA-addressed data. Older clients and page-merge backups
+        // keep the original table layout and hash profile.
+        connection.execute_batch(super::overlap_ai::color::CACHE_DDL).map_err(map_sqlite_error)?;
         if file_database.is_some() {
             let journal_mode: String = connection
                 .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
@@ -380,6 +383,26 @@ impl StateRepository for SqliteRepository {
                 ],
             )
             .map_err(map_sqlite_error)?;
+        // Keep the database readable by older clients. A settings write by
+        // one of them revokes automatic transmission until it is opted into again.
+        if changed == 1 && next.download_check_mode != DownloadCheckMode::Local {
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS hitomi_download_checks (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    revision INTEGER NOT NULL,
+                    mode TEXT NOT NULL CHECK (mode IN ('download_only', 'local_ai'))
+                ) STRICT;"
+            ).map_err(map_sqlite_error)?;
+            transaction.execute(
+                "INSERT INTO hitomi_download_checks (singleton, revision, mode)
+                 VALUES (1, ?1, ?2) ON CONFLICT(singleton) DO UPDATE SET
+                 revision = excluded.revision, mode = excluded.mode",
+                params![next.revision, next.download_check_mode.as_str()],
+            ).map_err(map_sqlite_error)?;
+        }
+        if changed == 1 && next.download_check_mode != DownloadCheckMode::LocalAi {
+            super::overlap_ai::revoke_reviews(&transaction).map_err(map_sqlite_error)?;
+        }
         // Schema 55 and earlier constrain these two columns. Keep the library
         // readable by the installed app. A write by that app changes the revision
         // and invalidates the extension, including when the user lowers a size.
@@ -4375,6 +4398,7 @@ impl DownloadOverlapRepository for SqliteRepository {
         &self,
         descriptor: &DownloadJobDescriptor,
         draft: &DownloadOverlapReviewDraft,
+        auto_ai: bool,
     ) -> Result<DownloadJobProjection, RepositoryError> {
         if draft.entry_id.as_str() != descriptor.entry_id
             || draft.incoming.entry_id != descriptor.entry_id
@@ -4417,6 +4441,11 @@ impl DownloadOverlapRepository for SqliteRepository {
                 ],
             )
             .map_err(map_sqlite_error)?;
+        // Commit eligibility with the new review. A historical review list can
+        // never distinguish explicit local-only downloads from interrupted AI.
+        if auto_ai && read_settings(&transaction)?.download_check_mode == DownloadCheckMode::LocalAi {
+            super::overlap_ai::enqueue_review(&transaction, &draft.review_id).map_err(map_sqlite_error)?;
+        }
         for candidate in &draft.candidates {
             if candidate.rank == 0
                 || candidate.existing_fingerprint.len() != 64
@@ -5250,7 +5279,8 @@ impl DuplicateRepository for SqliteRepository {
                     SELECT entry_id, gallery_id, source_page_number, profile_version,
                            artifact_sha256, coarse_d_hash_hex, detail_d_hash_hex,
                            p_hash_hex, mean_luma, std_dev, non_uniform_ratio,
-                           edge_density, width, height, low_information
+                           edge_density, width, height, low_information,
+                           (SELECT score FROM overlap_color_v1 WHERE digest = artifact_sha256) AS color_score
                     FROM duplicate_page_hashes
                     WHERE entry_id = ?1 AND source_page_number = ?2
                       AND profile_version = ?3 AND artifact_sha256 = ?4
@@ -5271,7 +5301,8 @@ impl DuplicateRepository for SqliteRepository {
 
     fn duplicate_page_hash_upsert(&self, hash: &DuplicatePageHash) -> Result<(), RepositoryError> {
         validate_detail_hash(&hash.detail_d_hash_hex)?;
-        let connection = self.connection()?;
+        let guard = self.connection()?;
+        let connection = guard.unchecked_transaction().map_err(map_sqlite_error)?;
         connection
             .execute(
                 r#"
@@ -5319,7 +5350,11 @@ impl DuplicateRepository for SqliteRepository {
                 ],
             )
             .map_err(map_sqlite_error)?;
-        Ok(())
+        if let Some(score) = hash.color_score {
+            connection.execute(super::overlap_ai::color::INSERT, params![hash.artifact_sha256.as_str(),score])
+                .map_err(map_sqlite_error)?;
+        }
+        connection.commit().map_err(map_sqlite_error)
     }
 
     fn duplicate_recover_interrupted(&self) -> Result<usize, RepositoryError> {
@@ -5826,6 +5861,7 @@ fn parse_u64_hex(value: &str, label: &str) -> Result<u64, RepositoryError> {
 }
 
 struct StoredDuplicatePageHash {
+    color_score: Option<u8>,
     entry_id: String,
     gallery_id: i64,
     source_page_number: i64,
@@ -5848,6 +5884,7 @@ impl StoredDuplicatePageHash {
         validate_detail_hash(&self.detail_d_hash_hex)
             .map_err(|error| RepositoryError::Corrupt(error.to_string()))?;
         Ok(DuplicatePageHash {
+            color_score: self.color_score,
             entry_id: self.entry_id,
             gallery_id: GalleryId::new(self.gallery_id).map_err(domain_corruption)?,
             source_page_number: SourcePageNumber::new(stored_u32(
@@ -5874,6 +5911,7 @@ impl StoredDuplicatePageHash {
 
 fn stored_duplicate_page_hash(row: &Row<'_>) -> rusqlite::Result<StoredDuplicatePageHash> {
     Ok(StoredDuplicatePageHash {
+        color_score: row.get("color_score").ok(),
         entry_id: row.get(0)?,
         gallery_id: row.get(1)?,
         source_page_number: row.get(2)?,
@@ -8549,9 +8587,11 @@ pub(super) fn read_download_overlap_review(
         candidates.push(DownloadOverlapCandidate {
             ai_pairs: Vec::new(),
             ai_finding: None,
+            color_pending: false, color_incoming: None, color_pages: vec![],
             trusted_match: false,
             edition_choice: None,
             personal_scene: false,
+            personal_category: None,
             readability_sample: vec![],
             candidate_id: candidate.0,
             existing: DownloadOverlapGalleryRef {
@@ -8625,6 +8665,7 @@ pub(super) fn read_download_overlap_review(
         resolved_at,
     };
     super::overlap_ai::enrich(connection, &mut review);
+    super::overlap_ai::color::annotate(connection, &mut review);
     Ok(Some(review))
 }
 
@@ -8658,7 +8699,7 @@ fn read_download_overlap_decision_audits(
         .prepare(
             r#"
                 SELECT candidate_id, action, actor, reason_code,
-                       rule_version, feature_snapshot_json, created_at
+                       rule_version, feature_snapshot_json, created_at, review_revision
                 FROM download_overlap_decisions
                 WHERE review_id = ?1
                 ORDER BY created_at ASC, decision_id ASC
@@ -8675,6 +8716,7 @@ fn read_download_overlap_decision_audits(
                 row.get::<_, Option<i64>>(4)?,
                 row.get::<_, Option<String>>(5)?,
                 row.get::<_, String>(6)?,
+                row.get::<_, i64>(7)?,
             ))
         })
         .map_err(map_sqlite_error)?;
@@ -8688,8 +8730,10 @@ fn read_download_overlap_decision_audits(
             rule_version,
             feature_snapshot_json,
             created_at,
+            review_revision,
         ) = row.map_err(map_sqlite_error)?;
         decisions.push(DownloadOverlapDecisionAudit {
+            review_revision: stored_u64(review_revision, "overlap decision revision")?,
             candidate_id,
             action: DownloadOverlapDecisionAction::from_database(&action).ok_or_else(|| {
                 RepositoryError::Corrupt(format!(
@@ -9876,7 +9920,21 @@ fn read_settings(connection: &Connection) -> Result<SettingsSnapshot, Repository
         }
     }
 
+    let mut download_check_mode = DownloadCheckMode::default();
+    if connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+                       WHERE type = 'table' AND name = 'hitomi_download_checks')",
+        [], |row| row.get::<_, bool>(0),
+    ).map_err(map_sqlite_error)? {
+        if let Some(mode) = connection.query_row(
+            "SELECT mode FROM hitomi_download_checks WHERE singleton = 1 AND revision = ?1",
+            [values.0], |row| row.get::<_, String>(0),
+        ).optional().map_err(map_sqlite_error)? {
+            download_check_mode = DownloadCheckMode::from_database(&mode).unwrap_or_default();
+        }
+    }
     Ok(SettingsSnapshot {
+        download_check_mode,
         revision: stored_u64(values.0, "settings revision")?,
         download_root: values.1,
         chzzk_ssd_staging: values.25,
@@ -12277,6 +12335,7 @@ mod duplicate_repository_tests {
         assert_eq!(bundles.len(), 2);
 
         let page_hash = DuplicatePageHash {
+            color_score: None,
             entry_id: "entry-1".into(),
             gallery_id: GalleryId::new(1).unwrap(),
             source_page_number: SourcePageNumber::new(1).unwrap(),
@@ -12602,6 +12661,7 @@ mod duplicate_repository_tests {
         for (gallery_id, entry_id) in [(1_i64, "entry-1"), (2_i64, "entry-2")] {
             for source_page in 1..=PAGES_PER_ARTIFACT {
                 let page_hash = DuplicatePageHash {
+                    color_score: None,
                     entry_id: entry_id.into(),
                     gallery_id: GalleryId::new(gallery_id).unwrap(),
                     source_page_number: SourcePageNumber::new(source_page).unwrap(),

@@ -49,7 +49,8 @@ fn distinguishes_spending_caps_from_retryable_limits() {
 fn retry_reuses_approval_and_records_only_reported_usage() {
     let (_temp, s) = fixture();
     let preview = json!(s.preview(options(), None, 1, false).unwrap());
-    assert_eq!(preview["waitingGroups"], json!({"1":1}));
+    assert_eq!(preview["batch"][0]["images"], 1);
+    assert_eq!(preview["batch"][0]["readingImages"], 0);
     assert_eq!(preview["usage"], json!([]));
     assert!(preview["models"][0].get("outputBase").is_none());
     let (plan, cancel) = start(&s);

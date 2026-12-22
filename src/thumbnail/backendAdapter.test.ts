@@ -3,7 +3,8 @@ import { backend, type BackendClient } from "../api/backend";
 import type { ApiResult, ThumbnailCompletionEvent, ThumbnailRequestToken } from "../api/contracts";
 import { galleryId } from "../core/types";
 import { BackendThumbnailAdapter } from "./backendAdapter";
-import type { ThumbnailRequest } from "./model";
+import { overlapReviewPageThumbnailKey, type ThumbnailRequest } from "./model";
+import { ThumbnailClient } from "./client";
 
 const request: ThumbnailRequest = {
   key: { kind: "gallery-cover", galleryId: galleryId(4_051_038) },
@@ -79,6 +80,31 @@ describe("BackendThumbnailAdapter", () => {
     await vi.waitFor(()=>expect(h.transport.thumbnailRequest).toHaveBeenCalledOnce()); h.emit(); await rejected;
     expect(h.transport.thumbnailRelease).toHaveBeenCalledOnce(); h.emit();
     expect(h.transport.thumbnailRelease).toHaveBeenCalledTimes(2); h.adapter.dispose();
+  });
+  it("reuses encoded bytes only inside one comparison, including invalidation of offscreen pages", async () => {
+    Object.defineProperty(URL,"createObjectURL",{configurable:true,value:vi.fn(()=>"blob:review")});
+    Object.defineProperty(URL,"revokeObjectURL",{configurable:true,value:vi.fn()});
+    const submitted = vi.spyOn(backend, "thumbnailRequest");
+    const adapter = new BackendThumbnailAdapter(backend);
+    const client = new ThumbnailClient(adapter);
+    const key = overlapReviewPageThumbnailKey("review-10","c1",1,"existing",11);
+    const show = async () => {
+      const unsubscribe = client.subscribe({key,consumer:"review",priority:"visible"}, () => {});
+      await vi.waitFor(() => expect(client.getSnapshot(key).status).toBe("resolved"));
+      unsubscribe();
+      expect(client.getSnapshot(key).status).toBe("idle");
+    };
+    try {
+      const close = client.beginComparison();
+      await show(); await show();
+      expect(submitted).toHaveBeenCalledOnce();
+      expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+      client.invalidate(k => k.kind === "overlap-review-page");
+      await show(); expect(submitted).toHaveBeenCalledTimes(2);
+      client.clearRetainedCache();
+      await show(); expect(submitted).toHaveBeenCalledTimes(3);
+      close(); await show(); expect(submitted).toHaveBeenCalledTimes(4);
+    } finally { client.dispose(); adapter.dispose(); }
   });
   it("keeps the saved review, candidate, revision and side in the image transport", async () => {
     Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:review") });

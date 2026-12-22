@@ -655,7 +655,7 @@ export function DanbooruWorkspace({
                 onClick={() => setFiltersOpen((current) => !current)}
               >
                 <FluentIcon glyph="\uE71C" /> 상세 조건
-                {activeFilterCount ? <span>{activeFilterCount}</span> : null}
+                {activeFilterCount ? <span className="danbooru-filter-count">{activeFilterCount}</span> : null}
               </button>
               <DropdownSelect
                 ariaLabel="Danbooru 정렬 기준"
@@ -672,7 +672,7 @@ export function DanbooruWorkspace({
               />
               <span className={`danbooru-tag-budget${limitedTermCount > 2 ? " is-over" : ""}`}>
                 {sortDescription ? <>인기순: {sortDescription}<br /></> : null}
-                제한 대상 {limitedTermCount}/2 · rating/date/score 등은 제외 · 정렬은 1개 사용
+                제한 대상 {limitedTermCount}/2 · rating/date/score 등 제외 · 정렬 1개
               </span>
             {filtersOpen ? (
               <DanbooruSearchFilterPanel

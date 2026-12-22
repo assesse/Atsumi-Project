@@ -8,6 +8,7 @@
   let endedCancelled = false, observedPlayer = null, endscreenObserver = null, pageGone = false;
   let media = null, mediaSource = '', sourceId = crypto.randomUUID(), sourceGeneration = 1, sequence = 0, seekGeneration = 1;
   let lastSeeking = false, waiting = false, phase = 'unknown', stableSince = 0, closeEnabled = false, closeFrame = 0, closeUntil = 0;
+  let contentTail = null;
   const notify = (type, fields = {}) => {
     if (!epoch) return;
     try { window.chrome.webview.postMessage('ATSUMI_YOUTUBE_VOD_V1:' + JSON.stringify({ id: crypto.randomUUID(), epoch, type, ...fields })); } catch {}
@@ -56,32 +57,117 @@
     const declared = Number(response?.videoDetails?.lengthSeconds);
     // The selected response ID can remain unchanged during ads. Duration is an
     // extra reject condition, never a substitute for the official ad signals.
-    const candidate = !pageGone && selectedDocument() && response?.videoDetails?.videoId === videoId
-      && response?.playabilityStatus?.status === 'OK'
+    const selected = !pageGone && selectedDocument() && response?.videoDetails?.videoId === videoId
+      && response?.playabilityStatus?.status === 'OK';
+    const candidate = selected
       && !!media && media.readyState >= 1 && Number.isFinite(time) && time >= 0
       && Number.isFinite(duration) && duration > 0 && duration <= 604800 && time <= duration + 2
       && Number.isFinite(declared) && declared > 0 && Math.abs(duration-declared) <= 2
       && Number.isFinite(rate) && rate >= .1 && rate <= 16;
-    const nextPhase = ad ? 'ad' : candidate ? 'candidate' : 'unknown';
+    if (contentTail && (contentTail.player !== player || pageGone || !selectedDocument() ||
+        (!ad && (!selected || media?.seeking)))) contentTail = null;
+    // After a post-roll the official player can report ENDED after releasing
+    // the HTML media source. Only the selected content can supply its endpoint.
+    let releasedEnd = false;
+    if (!ad && selected && contentTail && !candidate && (!media || media.readyState === 0)) {
+      try {
+        releasedEnd = player.getPlayerState?.() === 0 && player.getVideoData?.()?.video_id === videoId;
+      } catch {}
+    }
+    const nextPhase = ad ? 'ad' : releasedEnd ? 'ended' : candidate ? 'candidate' : 'unknown';
     if (nextPhase !== phase) { phase = nextPhase; renewSource(); }
     if (candidate && !ad && !stableSince) stableSince = Date.now();
     const valid = candidate && !ad && Date.now()-stableSince >= 200;
     const seeking = !!media?.seeking;
     if (seeking && !lastSeeking) seekGeneration++;
     lastSeeking = seeking;
+    if (valid && !seeking) {
+      contentTail = time > 0 && Math.abs(duration-time) <= .75 ? {player, duration, rate} : null;
+    }
+    if (releasedEnd) return {videoId,sourceId,sourceGeneration,sequence:++sequence,seekGeneration,
+      currentTime:contentTail.duration,duration:contentTail.duration,paused:true,seeking:false,
+      playbackRate:contentTail.rate,buffering:false,ended:true,adState:'content',valid:true};
     return {videoId,sourceId,sourceGeneration,sequence:++sequence,seekGeneration,currentTime:valid?time:null,duration:valid?duration:null,
       paused:!media||media.paused===true,seeking,playbackRate:Number.isFinite(rate)&&rate>=.1&&rate<=16?rate:1,
       buffering:!!media&&!media.paused&&!media.ended&&(waiting||media.readyState<3),ended:valid&&media.ended===true,
       adState:ad?'ad':valid?'content':'unknown',valid};
   }
   function publishClock() { if (!pageGone && epoch) { const clock=sampleClock();notify('clock',clock);renderRestart(clock); } }
+  // Read on an owned replay's explicit synchronization request. Only rendition
+  // numbers leave the document, never signed URLs, player responses or account fields.
+  function archiveRenditions(expected) {
+    const clock = sampleClock();
+    if (!clock.valid || clock.adState !== 'content' || clock.seeking || clock.buffering ||
+        expected?.video !== videoId || expected.epoch !== epoch || expected.source !== clock.sourceId ||
+        expected.generation !== clock.sourceGeneration) return null;
+    const player = document.getElementById('movie_player');
+    let response;
+    try { response = player?.getPlayerResponse?.() ?? window.ytInitialPlayerResponse; } catch { return null; }
+    const formats = response?.streamingData?.adaptiveFormats;
+    if (response?.videoDetails?.videoId !== videoId || !Array.isArray(formats) || formats.length > 128) return null;
+    const rows = [];
+    for (const f of formats) {
+      const track = typeof f?.mimeType === 'string' ? f.mimeType.split('/')[0] : '';
+      if (track !== 'video' && track !== 'audio') continue;
+      if (!Number.isInteger(f.itag) || f.itag <= 0 || f.itag > 65535 ||
+          !/^[1-9]\d{9,19}$/.test(f.lastModified) || !/^[1-9]\d{0,14}$/.test(f.contentLength) ||
+          !/^[1-9]\d{0,9}$/.test(f.approxDurationMs)) return null;
+      rows.push([track === 'audio' ? 0 : 1, f.itag, String(f.lastModified), String(f.contentLength), String(f.approxDurationMs)]);
+    }
+    return rows.some(r=>r[0]===0) && rows.some(r=>r[0]===1) ? rows : null;
+  }
   // Native archival verification only. No automatic capture and no playback
   // controls: each tiny RAM image and media timestamp come from the same frame.
   let frameSample = null;
+  // The relay reference is an area-scaled 32x18 luma plane. Sampling one
+  // texture pixel per cell lets fine text and outlines dominate a quiet scene.
+  function areaLuma(bytes, width, height, stride, offset, limited) {
+    const gray = [];
+    for (let y = 0; y < 18; y++) {
+      const top = Math.floor(y * height / 18), bottom = Math.floor((y + 1) * height / 18);
+      for (let x = 0; x < 32; x++) {
+        const left = Math.floor(x * width / 32), right = Math.floor((x + 1) * width / 32);
+        let sum = 0;
+        for (let row = top; row < bottom; row++) {
+          const start = offset + row * stride + left;
+          for (let i = start, end = start + right - left; i < end; i++) sum += bytes[i];
+        }
+        const mean = sum / ((right - left) * (bottom - top));
+        gray.push(Math.max(0, Math.min(255, Math.round(limited ? (mean - 16) * 255 / 219 : mean))));
+      }
+    }
+    return gray;
+  }
+  function canvasLuma(frame, context, width, height) {
+    context.drawImage(frame, 0, 0, width, height);
+    const rgba = context.getImageData(0, 0, width, height).data;
+    if (rgba.length !== width * height * 4) throw new Error('frame_pixels_unavailable');
+    const luma = new Uint8Array(width * height);
+    const matrix = frame.colorSpace?.matrix;
+    const [red, green, blue] = matrix === 'bt709' ? [213, 715, 72] :
+      matrix?.startsWith('bt2020') ? [263, 678, 59] : [299, 587, 114];
+    for (let i = 0; i < luma.length; i++) {
+      const p = i * 4;
+      luma[i] = Math.round((red * rgba[p] + green * rgba[p + 1] + blue * rgba[p + 2]) / 1000);
+    }
+    return areaLuma(luma, width, height, width, 0, false);
+  }
+  async function decodedLuma(frame, sample) {
+    const rect = frame.visibleRect;
+    if (!rect || frame.rotation || frame.flip || !['NV12','I420','I420A','I422','I422A','I444','I444A'].includes(frame.format)
+      || rect.width < 32 || rect.height < 18 || rect.width * rect.height > 1920 * 1080) return null;
+    const size = frame.allocationSize();
+    if (!Number.isSafeInteger(size) || size <= 0 || size > 8 * 1024 * 1024) return null;
+    if (sample.planeBytes?.length !== size) sample.planeBytes = new Uint8Array(size);
+    const [plane] = await frame.copyTo(sample.planeBytes);
+    if (frameSample !== sample || sample.done) return null;
+    if (!plane || plane.stride < rect.width || plane.offset + (rect.height - 1) * plane.stride + rect.width > size) return null;
+    return areaLuma(sample.planeBytes, rect.width, rect.height, plane.stride, plane.offset, frame.colorSpace?.fullRange === false);
+  }
   function stopFrameSample(code) {
     const sample=frameSample;if(!sample)return;
     if(sample.callback)sample.video.cancelVideoFrameCallback?.(sample.callback);
-    sample.callback=0;clearTimeout(sample.timer);
+    sample.callback=0;clearTimeout(sample.timer);sample.planeBytes=null;
     if(code){sample.error=code;sample.frames=[];}
     sample.done=true;
     sample.expires=Date.now()+2000;
@@ -99,13 +185,14 @@
       ||v.readyState<2||!v.videoWidth||!v.videoHeight)return false;
     const sample={requestId:value.requestId,video:v,documentEpoch:epoch,sourceId:first.sourceId,
       sourceGeneration:first.sourceGeneration,seekGeneration:first.seekGeneration,videoId,frames:[],done:false,error:null,callback:0,timer:0,expires:0};
-    const canvas=document.createElement('canvas');canvas.width=32;canvas.height=18;
+    const scale=Math.max(1,Math.min(12,Math.ceil(Math.min(v.videoWidth/32,v.videoHeight/18))));
+    const canvas=document.createElement('canvas');canvas.width=32*scale;canvas.height=18*scale;
     const context=canvas.getContext('2d',{willReadFrequently:true});if(!context)return false;
     // Reduce aliasing when comparing these tiny frames with the area-scaled source.
     context.imageSmoothingQuality = 'high';
     frameSample=sample;sample.timer=setTimeout(()=>stopFrameSample('frame_timeout'),6000);
     let lastPresented=0, lastCallbackPts=-1;
-    const frame=(now,metadata)=>{
+    const frame=async (now,metadata)=>{
       sample.callback=0;
       if(frameSample!==sample||sample.done)return;
       const before=sampleClock();
@@ -122,19 +209,33 @@
       lastPresented=shown;lastCallbackPts=pts;
       const last=sample.frames.at(-1);
       if(!last||pts-last.pts90k>=7500){
+        let decoded=null;
         try{
-          context.drawImage(v,0,0,32,18);
-          const rgba=context.getImageData(0,0,32,18).data,gray=[];
-          for(let i=0;i<rgba.length;i+=4)gray.push(Math.round((299*rgba[i]+587*rgba[i+1]+114*rgba[i+2])/1000));
+          // A VideoFrame constructed from the element owns both the pixels
+          // and their presentation timestamp. Never override that timestamp.
+          if(typeof window.VideoFrame==='function'){
+            try {decoded=new window.VideoFrame(v);}
+            catch(error){if(error?.name==='SecurityError')throw error;}
+          }
+          const stamp=decoded?.timestamp;
+          const paired=Number.isSafeInteger(stamp)&&stamp>=0&&Math.abs(stamp/1e6-time)<=.002;
+          let gray=null;
+          if(paired && typeof decoded.copyTo==='function' && typeof decoded.allocationSize==='function'){
+            try {gray=await decodedLuma(decoded,sample);}
+            catch(error){if(error?.name==='SecurityError')throw error;}
+            if(frameSample!==sample||sample.done)return;
+          }
+          if(!gray)gray=canvasLuma(paired?decoded:v,context,canvas.width,canvas.height);
           const after=sampleClock();
-          if(media!==v||epoch!==sample.documentEpoch||!acceptable(after)){stopFrameSample('frame_source_changed');return;}
-          // rVFC/canvas synchronization is best effort, not microsecond proof.
-          // Include compositor lateness, observed media advance and a 50ms
-          // scheduling allowance. Broad uncertainty is rejected by the matcher.
-          const uncertaintyTicks=Math.ceil(90000*(.05*after.playbackRate+Math.max(Math.abs(time-before.currentTime),Math.abs(time-after.currentTime))+Math.abs(now-display)*after.playbackRate/1000));
+          if(media!==v||v.mediaKeys||epoch!==sample.documentEpoch||!acceptable(after)){stopFrameSample('frame_source_changed');return;}
+          // Keep a 5 ms floor even when both frame timestamps agree. A direct
+          // canvas draw has no independent PTS and retains the larger bound.
+          const uncertaintyTicks=paired?Math.ceil(90000*(.005+Math.abs(stamp/1e6-time))):
+            Math.ceil(90000*(.05*after.playbackRate+Math.max(Math.abs(time-before.currentTime),Math.abs(time-after.currentTime))+Math.abs(now-display)*after.playbackRate/1000));
           if(uncertaintyTicks>22500){stopFrameSample('frame_clock');return;}
           sample.frames.push({pts90k:pts,uncertaintyTicks,gray});
-        }catch{stopFrameSample('frame_pixels_unavailable');return;}
+        }catch{if(frameSample===sample&&!sample.done)stopFrameSample('frame_pixels_unavailable');return;}
+        finally{decoded?.close();}
       }
       if(sample.frames.length>=48||sample.frames.length>=16&&pts-sample.frames[0].pts90k>=180000){stopFrameSample(null);return;}
       sample.callback=v.requestVideoFrameCallback(frame);
@@ -159,8 +260,11 @@
     const player = document.getElementById('movie_player');
     try {
       if (value.action === 'pause' && value.seconds == null && value.rate == null && typeof player?.pauseVideo === 'function') player.pauseVideo();
-      else if (value.action === 'resume' && value.seconds == null && value.rate == null && clock.valid && typeof player?.playVideo === 'function') player.playVideo();
-      else if (value.action === 'seek' && value.rate == null && clock.valid && Number.isFinite(value.seconds) && value.seconds >= 0 && value.seconds <= clock.duration && typeof player?.seekTo === 'function') player.seekTo(value.seconds,true);
+      else if (value.action === 'resume' && value.seconds == null && value.rate == null && clock.valid && typeof player?.playVideo === 'function') {
+        player.playVideo(); if (clock.ended) contentTail = null;
+      } else if (value.action === 'seek' && value.rate == null && clock.valid && Number.isFinite(value.seconds) && value.seconds >= 0 && value.seconds <= clock.duration && typeof player?.seekTo === 'function') {
+        player.seekTo(value.seconds,true); contentTail = null;
+      }
       else if (value.action === 'rate' && value.seconds == null && clock.valid && Number.isFinite(value.rate) && value.rate >= .1 && value.rate <= 16
         && typeof player?.getAvailablePlaybackRates === 'function' && typeof player?.setPlaybackRate === 'function') {
         const supported = player.getAvailablePlaybackRates();
@@ -250,7 +354,7 @@
         if(button.hidden || !restartPlayerVisible(player) || document.getElementById('movie_player')!==player || restartLayer(player)===null) return;
         const current=sampleClock();
         if(!current.valid||!current.ended||current.seeking) { renderRestart(current);return; }
-        try { player.seekTo(0,true);player.playVideo(); } catch { /* Keep actual clock/state authoritative. */ }
+        try { player.seekTo(0,true);player.playVideo();contentTail=null; } catch { /* Keep actual clock/state authoritative. */ }
         publishClock();
       });
       player.appendChild(button);
@@ -291,9 +395,9 @@
     const frame=()=>{closeFrame=0;renderClose();if(!pageGone&&Date.now()<closeUntil)closeFrame=requestAnimationFrame(frame);};
     closeFrame=requestAnimationFrame(frame);
   }
-  function retainSelectedEndscreen(player, video, response) {
+  function retainSelectedEndscreen(player, video, response, ended) {
     if (pageGone || !epoch || !selectedDocument() || response?.videoDetails?.videoId !== videoId || !video) return;
-    if (!video.ended) { endedCancelled = false; return; }
+    if (!ended) { endedCancelled = false; return; }
     if (endedCancelled || player.classList?.contains('ad-showing') || player.classList?.contains('ad-interrupting')) return;
     const cancel = player.querySelector('.ytp-autonav-endscreen-upnext-cancel-button');
     if (!cancel || cancel.disabled || cancel.getAttribute('aria-disabled') === 'true'
@@ -320,13 +424,15 @@
     try { response = player?.getPlayerResponse?.() ?? window.ytInitialPlayerResponse; } catch {}
     try { const known = window.ytcfg?.get?.('LOGGED_IN'); if (typeof known === 'boolean') authenticated = known; } catch {}
     observeEndscreen(player);
-    retainSelectedEndscreen(player, video, response);
-    renderRestart();
+    const clock = sampleClock();
+    const ended = clock.ended || video?.ended === true;
+    retainSelectedEndscreen(player, video, response, ended);
+    renderRestart(clock);
     const correct = selectedDocument() && response?.videoDetails?.videoId === videoId;
     const unavailable = ['ERROR', 'UNPLAYABLE', 'LOGIN_REQUIRED', 'LIVE_STREAM_OFFLINE'].includes(response?.playabilityStatus?.status);
     const ready = correct && video?.readyState >= 2 && video.videoWidth > 0;
     // End is a presentation state, not teardown. The official replay and seek controls remain active.
-    return { state: ready ? video.ended ? 'ended' : 'playing' : unavailable ? 'error' : 'loading', authenticated, unavailable,
+    return { state: correct && clock.ended ? 'ended' : ready ? video.ended ? 'ended' : 'playing' : unavailable ? 'error' : 'loading', authenticated, unavailable,
       playability: unavailable ? response?.playabilityStatus?.status === 'LOGIN_REQUIRED' ? 'LOGIN_REQUIRED' : 'UNAVAILABLE' : null };
   }
   const timer = setInterval(() => notify('status', status()), 1500);
@@ -352,10 +458,11 @@
   }, true);
   window.addEventListener('pagehide', () => { pageGone = true;stopFrameSample('frame_page_closed');frameSample=null;renderRestart(); clearInterval(timer);clearInterval(clockTimer);if(closeFrame&&typeof cancelAnimationFrame==='function')cancelAnimationFrame(closeFrame);for(const name of mediaEvents)media?.removeEventListener?.(name,onMedia); endscreenObserver?.disconnect(); endscreenObserver = null; observedPlayer = null; }, { once: true });
   Object.defineProperty(window, '__atsumiYouTubeVod', { value: Object.freeze({
-    configure(value) { if (!value || !Number.isSafeInteger(value.epoch) || value.epoch < 1 || value.videoId !== videoId) return false; if(epoch!==value.epoch){epoch=value.epoch;sequence=0;renewSource();} fullscreen = value.fullscreen === true; notify('status', status());publishClock(); return true; },
+    configure(value) { if (!value || !Number.isSafeInteger(value.epoch) || value.epoch < 1 || value.videoId !== videoId) return false; if(epoch!==value.epoch){epoch=value.epoch;sequence=0;contentTail=null;renewSource();} fullscreen = value.fullscreen === true; notify('status', status());publishClock(); return true; },
     layout(value) { layout = value; apply();renderClose();renderRestart(); },
     controls(value) {if(value?.epoch!==epoch||pageGone)return false;closeEnabled=value.canClose===true;renderClose();return true;},
     control,
+    archiveRenditions,
     beginFrameSample,
     takeFrameSample,
     fullscreen(enabled) { fullscreen = enabled === true; const button = document.querySelector('.ytp-fullscreen-button'); if (button) { button.setAttribute('aria-label', fullscreen ? '전체화면 종료 (f)' : '전체화면 (f)'); button.setAttribute('aria-pressed', String(fullscreen)); } },

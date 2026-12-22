@@ -230,7 +230,12 @@ impl Exchange {
         let err = &body["error"];
         for name in ["code", "type", "status"] {
             if let Some(value) = code(&err[name]).filter(|v| !v.contains(key)) {
-                self.http[name] = json!(value);
+                let field = if name == "status" {
+                    "provider_status"
+                } else {
+                    name
+                };
+                self.http[field] = json!(value);
             }
         }
     }

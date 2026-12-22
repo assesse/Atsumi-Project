@@ -23,8 +23,7 @@
 .official-browser-channel-row { display: flex; gap: 8px; }
 .official-browser-channel-row input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; color: var(--text); background: var(--workspace); }
 .official-browser-channel-row button { flex-shrink: 0; }
-.official-browser-account { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 8px 0 10px; }
-.streaming-workspace .official-browser-account button { padding: 5px 8px; font-size: var(--font-size-min); }
+.official-browser-account { display: flex; align-items: center; flex-wrap: wrap; gap: var(--tool-gap); margin: 8px 0 10px; }
 .official-browser-account > span:not(.official-browser-help) { flex: 1; min-width: 120px; color: var(--muted); font-size: var(--font-size-min); padding-left: 4px; }
 .official-browser-settings { padding: 8px 0 8px 12px; }
 .official-browser-settings[open] { grid-column: 1 / -1; padding: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
@@ -113,8 +112,6 @@
 .official-browser-dialog > div { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 .connection-setup-heading { display:flex; align-items:center; gap:8px; margin-bottom:16px; }
 .connection-setup-heading .streaming-watch-modes { margin:0 auto 0 0; }
-.connection-setup .streaming-watch-modes { display:flex; gap:6px; }
-.connection-setup .streaming-watch-modes [aria-pressed=true] { color:var(--primary); border-color:var(--primary); }
 .connection-setup-heading > .connection-help { display:grid; place-items:center; box-sizing:border-box; flex:0 0 32px; width:32px; min-width:32px; height:32px; min-height:32px; margin:0; padding:0; border:1px solid var(--line); border-radius:8px; background:var(--surface-soft); color:var(--text); font:inherit; font-size:16px; line-height:1; text-align:center; cursor:pointer; }
 .connection-help-popover { position:fixed; z-index:1200; width:min(400px,calc(100vw - 24px)); color:var(--text); }
 .connection-help-content { box-sizing:border-box; max-height:calc(100dvh - 24px); overflow:auto; padding:12px 14px; border:1px solid var(--line-strong); border-radius:8px; background:var(--surface); box-shadow:0 8px 28px #0005; color:var(--text-soft); font-size:var(--font-size-min); }

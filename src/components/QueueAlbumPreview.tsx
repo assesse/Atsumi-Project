@@ -3,16 +3,22 @@ import { createPortal } from "react-dom";
 import type { QueueRow } from "../api/workConsole";
 import type { Gallery } from "../core/types";
 import { GALLERY_PREVIEW_PRESETS, galleryPreviewPreset, galleryPreviewPresetStyle } from "../layout/galleryPreviewPresets";
-import { galleryCoverThumbnailKey } from "../thumbnail";
+import { artifactPageThumbnailKey, sourcePageThumbnailKey, type ThumbnailClient, type ThumbnailKey } from "../thumbnail";
 import { GalleryThumbnail } from "./GalleryThumbnail";
 
 const EDGE = 8;
 const COVER_RATIO = 2 / 3;
 
-export function QueueAlbumPreview({ id, element, row, title, gallery, width }: {
-  id: string; element: HTMLElement; row: QueueRow; title: string; gallery?: Gallery; width: number;
+export function QueueAlbumPreview({ id, element, row, title, gallery, width, client, reviewKey }: {
+  id: string; element: HTMLElement; row: Pick<QueueRow, "galleryId">; title: string; gallery?: Gallery; width: number;
+  client?: ThumbnailClient; reviewKey?: ThumbnailKey;
 }) {
   const preset = galleryPreviewPreset(width);
+  const [fallback, setFallback] = useState(false);
+  const source = sourcePageThumbnailKey(gallery ?? { id: row.galleryId, coverIndex: row.galleryId % 6 }, 1);
+  const local = reviewKey ?? (gallery?.download?.state === "completed" && gallery.download.entryId
+    ? artifactPageThumbnailKey(gallery.download.entryId, 1, gallery.coverIndex) : undefined);
+  const thumbnailKey = fallback || !local ? source : local;
   const [position, setPosition] = useState<CSSProperties>({ visibility: "hidden" });
   useLayoutEffect(() => {
     const panel = element.closest(".activity-panel");
@@ -40,8 +46,10 @@ export function QueueAlbumPreview({ id, element, row, title, gallery, width }: {
     return () => { observer?.disconnect(); window.removeEventListener("resize", place); };
   }, [element, preset.width]);
   return createPortal(<aside id={id} role="tooltip" className="queue-album-preview" style={{ ...galleryPreviewPresetStyle(preset), ...position }}>
-    <GalleryThumbnail className="queue-album-cover" fit="cover" thumbnailKey={galleryCoverThumbnailKey(gallery ?? { id: row.galleryId, coverIndex: row.galleryId % 6 })}
-      consumer="detail" priority="visible" alt="" />
+    <GalleryThumbnail className="queue-album-cover" fit="contain" thumbnailKey={thumbnailKey}
+      client={client} consumer={thumbnailKey.kind === "overlap-review-page" ? "review" : "detail"}
+      onTerminalSnapshot={result => { if (result.status === "error" && thumbnailKey !== source) setFallback(true); }}
+      priority="visible" alt="" />
     <div className="queue-album-caption"><strong>{title || "#" + row.galleryId}</strong></div>
   </aside>, document.body);
 }

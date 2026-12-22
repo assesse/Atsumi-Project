@@ -1,9 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SupportedLinkRequest } from "../../app/supportedLinkNavigation";
 import { useAppShell } from "../../app/AppShell";
 import type { ContentSource, WorkspaceViewId } from "../../app/workspaceRegistry";
 import { SideRail } from "../../components/SideRail";
 import { LiveEdgePanel } from "../streaming/LiveEdgePanel";
+import { useExploreTabs } from "./ExploreTabs";
+import type { YouTubeMetadata } from "../youtube/model";
+import { useExploreRail } from "./useExploreRail";
+import { OfficialExplore } from "./OfficialExplore";
 import { ReloadableView } from "./ReloadableView";
 import { useVideoPreviewWidth } from "./previewPreferences";
 import { useImagePreviewWidth } from "./imagePreviewPreferences";
@@ -34,29 +38,67 @@ export function PlatformWorkspace({ source, active, runtime, onSourceChange, sup
   const [xView, setXView] = useState<WorkspaceViewId<"x">>("explore");
   const [xAccountTarget, setXAccountTarget] = useState<HTMLDivElement | null>(null);
   const [watching, setWatching] = useState(false);
+  const [localExplore, setLocalExplore] = useState(false);
+  const [videoTarget, setVideoTarget] = useState<SupportedLinkRequest | null>(null);
+  const [officialChannel, setOfficialChannel] = useState<SupportedLinkRequest | null>(null);
+  const [youtubeLive, setYoutubeLive] = useState<YouTubeMetadata>();
+  const tabs = useExploreTabs(source === "soop" ? "soop" : "youtube", shell.showToast, item => {
+    setYoutubeLive(item);
+    setVideoView("live");
+  });
+  const delivered = useRef<string | null>(null);
+  const openLocal = (target: SupportedLinkRequest) => {
+    setVideoTarget(target);
+    setLocalExplore(true);
+    setVideoView("explore");
+  };
+  const openOfficial = (target: SupportedLinkRequest) => {
+    if (target.source !== "soop" || target.kind !== "channel") return;
+    setOfficialChannel(target);
+    setVideoView("live");
+  };
+  const fromPlayer = (next: typeof videoView) => {
+    if (next === "explore" || next === "favorites") setLocalExplore(next === "favorites");
+    setVideoView(source === "youtube" && next === "favorites" ? "explore" : next);
+  };
   useEffect(() => {
     if (!active || supportedLinkRequest?.source !== source) return;
-    if (source === "youtube" || source === "soop") setVideoView("explore");
+    if (source === "youtube" || source === "soop") {
+      if (delivered.current === supportedLinkRequest.id) return;
+      delivered.current = supportedLinkRequest.id;
+      if (runtime === "tauri" && (source === "youtube" || supportedLinkRequest.kind === "video")) {
+        tabs.open(supportedLinkRequest.url);
+        setLocalExplore(false);
+        setVideoView("explore");
+      } else openLocal(supportedLinkRequest);
+    }
     else if (source === "x") setXView("explore");
     else setImageView("explore");
   }, [active, source, supportedLinkRequest]);
   const videoSource = source === "youtube" || source === "soop";
+  const exploring = videoSource && videoView === "explore" && runtime === "tauri" && !shell.tutorialOpen;
+  const savedOnly = localExplore;
   const immersive = videoSource && watching && videoView === "live" && !shell.tutorialOpen;
   const common = { active, runtime, privacyMode: shell.privacyMode, onNotice: shell.showToast };
+  const videoProps = { ...common, active: active && (!exploring || localExplore), previewWidth, view: videoView,
+    onViewChange: fromPlayer, onWatchingChange: setWatching, supportedLinkRequest: videoTarget };
+  const menu = useExploreRail(active && exploring && !savedOnly, shell.railCollapsed, shell.toggleRail);
   const rail = {
-    collapsed: immersive ? false : shell.railCollapsed, autoFindCount: 0, attentionCount: 0,
-    onSourceChange, onToggle: shell.toggleRail, onSettings: () => shell.setSettingsOpen(true),
+    collapsed: immersive ? false : menu.collapsed, autoFindCount: 0, attentionCount: 0,
+    onSourceChange, onToggle: menu.toggle, onSettings: () => shell.setSettingsOpen(true),
     privacyMode: shell.privacyMode, privacyModePending: shell.privacyModePending,
     onPrivacyModeToggle: () => void shell.togglePrivacyMode(),
   };
-  return <div className={`app-shell platform-shell${shell.railCollapsed && !immersive ? " sidebar-collapsed" : ""}${immersive ? " is-live-immersive" : ""}`} hidden={!active} inert={!active} style={active ? undefined : { display: "none" }}>
+  return <div className={`app-shell platform-shell${menu.className}${menu.collapsed && !immersive ? " sidebar-collapsed" : ""}${immersive ? " is-live-immersive" : ""}`} hidden={!active} inert={!active} style={active ? undefined : { display: "none" }}>
     <LiveEdgePanel edge="left" enabled={immersive} label="메뉴" closeKey={`${videoView}:${active}`} runtime={runtime}>
-      {source === "x" ? <SideRail {...rail} source="x" view={xView} onNavigate={setXView} footer={<div className="x-sidebar-slot" ref={setXAccountTarget}/>} /> : source === "youtube" || source === "soop" ? <SideRail {...rail} source={source} view={videoView === "favorites" ? "explore" : videoView} onNavigate={setVideoView} /> : <SideRail {...rail} source={source} view={imageView} onNavigate={setImageView} />}
+      {source === "x" ? <SideRail {...rail} source="x" view={xView} onNavigate={setXView} footer={<div className="x-sidebar-slot" ref={setXAccountTarget}/>} /> : source === "youtube" || source === "soop" ? <SideRail {...rail} source={source} view={videoView === "favorites" ? "explore" : videoView} onNavigate={next => { if (next === "explore") setLocalExplore(false); setVideoView(next); }} /> : <SideRail {...rail} source={source} view={imageView} onNavigate={setImageView} />}
     </LiveEdgePanel>
-    <main className="platform-main">
-      {source === "youtube" ? <ReloadableView load={loadYouTube} viewProps={{ ...common, previewWidth, view: videoView, onViewChange: setVideoView, onWatchingChange: setWatching, supportedLinkRequest }} />
+    <main className={exploring && !savedOnly ? "platform-main has-official-explore" : "platform-main"}>
+      {exploring && active && !savedOnly && <OfficialExplore site={source} tabs={tabs} runtime={runtime} privacy={shell.privacyMode}
+        onOpen={openOfficial} />}
+      {source === "youtube" ? <ReloadableView load={loadYouTube} viewProps={{ ...videoProps, officialLive: youtubeLive }} />
         : source === "x" ? <ReloadableView load={loadX} viewProps={{ ...common, view: xView, accountPortalTarget: xAccountTarget, supportedLinkRequest }} />
-        : source === "soop" ? <ReloadableView load={loadSoop} viewProps={{ ...common, previewWidth, view: videoView, onViewChange: setVideoView, onWatchingChange: setWatching, supportedLinkRequest }} />
+        : source === "soop" ? <ReloadableView load={loadSoop} viewProps={{ ...videoProps, officialLive: officialChannel }} />
         : source === "pinterest" ? <ReloadableView load={loadPinterest} viewProps={{ ...common, previewWidth: imagePreviewWidth, view: imageView, supportedLinkRequest }} />
         : <ReloadableView load={loadPixiv} viewProps={{ ...common, previewWidth: imagePreviewWidth, view: imageView, onViewChange: setImageView, supportedLinkRequest }} />}
     </main>

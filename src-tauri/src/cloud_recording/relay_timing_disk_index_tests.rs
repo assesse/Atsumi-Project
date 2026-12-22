@@ -55,6 +55,30 @@ impl Fixture {
 fn write_row(writer: &mut BufWriter<&mut File>, row: Value) { serde_json::to_writer(&mut *writer, &row).unwrap(); writer.write_all(b"\n").unwrap(); }
 
 #[test]
+fn native_gift_clock_index_keeps_measured_delay_and_prefers_original_dispatch() {
+    let owner=owner();
+    let id="01".repeat(32);let other=format!("{:064x}",1);let duplicate="02".repeat(32);
+    let gift=|id:&str,receipt:u64|json!({"nonce":Uuid::new_v4(),"messageIdSha256":id,"service":18,"receiptSequence":receipt,
+        "receivedNs":receipt*10_000_000+1_000_000,"nativeBeforeNs":receipt*10_000_000+2_000_000,
+        "nativeAfterNs":receipt*10_000_000+8_000_000,"liveVisible":true,
+        "sample":{"sourceTimeSeconds":1.,"currentTimeSeconds":1.,"timestampOffsetSeconds":0.,"performanceNowMs":12.,
+            "playbackRate":1.,"readyState":4,"paused":false,"seeking":false},"quality":"native-gift-player-read","archiveMapping":null});
+    let fixture=Fixture::new(owner.clone(),5,0,false,|writer|{
+        write_row(writer,row(&owner,0,"native_gift_observation",gift(&id,1)));
+        write_row(writer,row(&owner,1,"native_gift_observation",gift(&other,2)));
+        write_row(writer,row(&owner,2,"soop_event_clock",event(0,0,true,18)));
+        write_row(writer,row(&owner,3,"native_gift_observation",gift(&duplicate,3)));
+        write_row(writer,row(&owner,4,"native_gift_observation",gift(&duplicate,4)));
+    });
+    let cancel=AtomicBool::new(false);
+    let idx=fixture.build(&cancel,MAX_PAGES).unwrap();
+    let found=idx.events(&[Some(&id),Some(&other),Some(&duplicate)],&cancel).unwrap();
+    assert_eq!(found[0],EventPosition::GiftRead{ticks90k:90_000,service:18,receipt_sequence:1,read_delay_ns:7_000_000});
+    assert_eq!(found[1],EventPosition::Source{ticks90k:0,service:18,observation_sequence:0});
+    assert_eq!(found[2],EventPosition::Unknown("ambiguous_event_source_clock"));
+}
+
+#[test]
 fn all_65537_event_identities_survive_and_late_other_service_duplicate_is_ambiguous() {
     let owner = owner();
     let fixture = Fixture::new(owner.clone(), 65_538, 0, false, |writer| {
@@ -216,7 +240,12 @@ fn sqlite_memory_and_query_work_are_bounded_and_interrupt_is_not_fake_user_cance
         assert_eq!(db.query_row(&format!("PRAGMA {pragma}"),[],|r|r.get::<_,i64>(0)).unwrap(),expected);
     }
     let mut plan=db.prepare(&format!("EXPLAIN QUERY PLAN {ACK_QUERY}")).unwrap();
-    let details=plan.query_map([&0u64.to_be_bytes()[..]],|r|r.get::<_,String>(3)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    let mut details = Vec::new();
+    let mut rows = plan.query([&0u64.to_be_bytes()[..]]).unwrap();
+    while let Some(row) = rows.next().unwrap() {
+        details.push(row.get::<_, String>(3).unwrap());
+    }
+    drop(rows);
     assert_eq!(details.iter().filter(|s|s.contains("SEARCH acks USING PRIMARY KEY")).count(),2);
     assert!(!details.iter().any(|s|s.contains("SCAN acks")||s.contains("USE TEMP B-TREE")));drop(plan);
     // This deliberately unbounded SQL exists only in this test. Production

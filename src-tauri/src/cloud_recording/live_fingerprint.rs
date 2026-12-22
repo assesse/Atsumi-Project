@@ -3,7 +3,7 @@
 #[path = "live_fingerprint_decode.rs"]
 mod decode;
 #[path = "live_fingerprint_process.rs"]
-mod process;
+pub(crate) mod process;
 use crate::streaming::{browser::encoded::fmp4::relay::ts::{TsSegment, TsTiming}, browser_merge::MediaTools};
 use serde::{Deserialize, Serialize};
 use std::{fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::{self, SyncSender, TrySendError}}, thread::{self, JoinHandle}, time::Duration};
@@ -13,6 +13,8 @@ pub(crate) const FILE_NAME: &str = "relay-frame-reference.json";
 const MAX_FILE: usize = 256 * 1024;
 const QUEUE: usize = 1;
 const MAX_WINDOWS: usize = 16;
+pub(super) const MAX_RETAINED_WINDOWS: usize = 5;
+const OPENING_WINDOWS: usize = 3;
 pub(crate) const WIDTH: usize = 32;
 pub(crate) const HEIGHT: usize = 18;
 
@@ -39,6 +41,15 @@ pub(crate) struct ReferenceSet {
     pub windows: Vec<ReferenceWindow>, pub acknowledged_segments: u64, pub sampled_segments: u64,
     pub queue_dropped: u64, pub decode_failures: u64, pub static_windows: u64,
     pub cancelled: bool, pub incomplete: bool, pub remote_anchor: String,
+}
+impl ReferenceSet {
+    pub(super) fn supported_window_count(&self) -> bool {
+        match self.version {
+            1 => self.windows.len() <= 3,
+            2 => self.windows.len() <= MAX_RETAINED_WINDOWS,
+            _ => false,
+        }
+    }
 }
 pub(super) struct Segment { stream: Uuid, ordinal: u64, bytes: Arc<[u8]>, timing: TsTiming }
 struct Schedule { elapsed: u64, next: u64, stream: Option<Uuid>, ordinal: u64 }
@@ -101,6 +112,9 @@ impl FingerprintWorker {
                 }
             }
             result.windows = choose(&result.windows);
+            if result.windows.len() > 3 {
+                result.version = 2;
+            }
             result.acknowledged_segments = worker.acks.load(Ordering::Acquire);
             result.queue_dropped = worker.dropped.load(Ordering::Acquire);
             result.cancelled |= worker.cancel.load(Ordering::Acquire);
@@ -194,7 +208,7 @@ fn persist(root:&Path,result:&ReferenceSet)->Result<(),String> {
         Err(error) => Err(error),
     }
 }
-fn dynamic(window:&ReferenceWindow)->bool {
+pub(super) fn dynamic(window:&ReferenceWindow)->bool {
     if window.frames.len()<8 { return false; }
     let mut distinct=Vec::new(); let mut transitions=0;
     for frame in &window.frames { if !distinct.contains(&frame.feature.gradient) { distinct.push(frame.feature.gradient); } }
@@ -205,17 +219,24 @@ fn retain(windows:&mut Vec<ReferenceWindow>,window:ReferenceWindow) {
     if windows.iter().any(|old| old.frames.iter().map(|f|&f.feature).eq(window.frames.iter().map(|f|&f.feature))) { return; }
     windows.push(window);
     if windows.len()>MAX_WINDOWS {
-        // Preserve beginning and current tail. Remove the most redundant
-        // interior temporal point; this is bounded, not a growing frame log.
-        let index=(1..windows.len()-1).min_by_key(|&i|windows[i+1].center()-windows[i-1].center()).unwrap();
+        // Passive replay needs two independent scenes while the viewer is still
+        // near the beginning. Protect the opening candidates and newest scene.
+        let index=(OPENING_WINDOWS..windows.len()-1).min_by_key(|&i|windows[i+1].center()-windows[i-1].center()).unwrap();
         windows.remove(index);
     }
 }
-fn choose(windows:&[ReferenceWindow])->Vec<ReferenceWindow> {
-    if windows.len()<=3 { return windows.to_vec(); }
-    let first=&windows[0]; let last=&windows[windows.len()-1]; let midpoint=first.center()+(last.center()-first.center())/2;
-    let middle=windows[1..windows.len()-1].iter().min_by_key(|w|w.center().abs_diff(midpoint)).unwrap();
-    vec![first.clone(),middle.clone(),last.clone()]
+fn choose(windows: &[ReferenceWindow]) -> Vec<ReferenceWindow> {
+    if windows.len() <= MAX_RETAINED_WINDOWS {
+        return windows.to_vec();
+    }
+    let first = windows[0].center();
+    let last = windows.len() - 1;
+    let midpoint = first + (windows[last].center() - first) / 2;
+    let middle = (1..last).min_by_key(|&i| windows[i].center().abs_diff(midpoint)).unwrap();
+    windows.iter().enumerate()
+        .filter(|(i, _)| *i < OPENING_WINDOWS || *i == middle || *i == last)
+        .map(|(_, window)| window.clone())
+        .collect()
 }
 pub(crate) fn feature(pixels:&[u8])->Result<FrameFeature,String> {
     if pixels.len()!=WIDTH*HEIGHT { return Err("frame_reference_pixels".into()); }

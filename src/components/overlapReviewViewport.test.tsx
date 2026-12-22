@@ -25,7 +25,14 @@ describe("comparison wheel routing", () => {
     inner.scrollTop=20;routeOverlapWheel(wheel({deltaY:-100}),inner);
     expect(inner.scrollTop).toBe(0);expect(outer.scrollTop).toBe(200);
   });
-  it("scrolls the dialog when every comparison row already fits", () => {
+  it("uses a normal wheel along a single horizontal strip, including line and page units", () => {
+    const {inner,outer}=scrollFixture(200);outer.scrollTop=300;
+    routeOverlapWheel(wheel({deltaY:120}),inner);
+    routeOverlapWheel(wheel({deltaY:1,deltaMode:2}),inner);
+    routeOverlapWheel(wheel({deltaY:-2,deltaMode:1}),inner);
+    expect(inner.scrollLeft).toBe(488);expect(outer.scrollTop).toBe(300);
+  });
+  it("allows the dialog to scroll past the strip boundary", () => {
     const {inner,outer}=scrollFixture(200);outer.scrollTop=300;
     routeOverlapWheel(wheel({deltaY:-120}),inner);
     expect(inner.scrollTop).toBe(0);expect(outer.scrollTop).toBe(180);

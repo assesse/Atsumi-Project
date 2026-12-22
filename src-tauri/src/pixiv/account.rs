@@ -20,6 +20,8 @@ const VERIFY_FAILED: &str = "Pixiv 로그인 상태를 확인하지 못했습니
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_name: Option<String>,
     pub authenticated: Option<bool>,
     pub open: bool,
     pub busy: bool,
@@ -28,6 +30,7 @@ pub struct AccountSnapshot {
 }
 #[derive(Default)]
 struct Observed {
+    account_name: Option<String>,
     cookie: Option<HeaderValue>,
     authenticated: Option<bool>,
     checked: Option<Instant>,
@@ -88,6 +91,9 @@ impl PixivAccount {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         AccountSnapshot {
             authenticated: state.authenticated,
+            account_name: if state.authenticated == Some(true) && !state.logging_out && state.error.is_none() {
+                state.account_name.clone()
+            } else { None },
             open: app.get_webview_window(WINDOW).is_some(),
             busy: state.logging_out,
             revision: self.authority.revision(),
@@ -182,8 +188,12 @@ impl PixivAccount {
             .unwrap_or_else(|e| e.into_inner())
             .operation;
         // cookies_for_url deadlocks in a Windows UI callback. This worker is the only reader.
+        let cached = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.cookie.clone().map(|cookie| (cookie, state.account_name.clone()))
+        };
         let observation =
-            tauri::async_runtime::spawn_blocking(move || -> Result<Option<HeaderValue>, String> {
+            tauri::async_runtime::spawn_blocking(move || -> Result<(Option<HeaderValue>, Option<String>), String> {
                 let cookies = holder
                     .cookies_for_url(Url::parse("https://www.pixiv.net/").unwrap())
                     .map_err(|_| VERIFY_FAILED)?;
@@ -198,15 +208,17 @@ impl PixivAccount {
                     return Err(VERIFY_FAILED.into());
                 }
                 let Some(cookie) = candidates.first() else {
-                    return Ok(None);
+                    return Ok((None, None));
                 };
                 if !cookie_scope(cookie.domain(), cookie.path()) {
                     return Err(VERIFY_FAILED.into());
                 }
                 let header = session_header(cookie.value()).ok_or(VERIFY_FAILED)?;
-                match verify_session(&header)? {
-                    SessionProof::Authenticated => Ok(Some(header)),
-                    SessionProof::SignedOut => Ok(None),
+                let previous = cached.filter(|(cookie, _)| cookie == &header);
+                let (proof, name) = verify_session(&header, previous)?;
+                match proof {
+                    SessionProof::Authenticated => Ok((Some(header), name)),
+                    SessionProof::SignedOut => Ok((None, None)),
                 }
             })
             .await
@@ -217,7 +229,8 @@ impl PixivAccount {
             return Err(super::session::STALE.into());
         }
         state.checked = Some(Instant::now());
-        apply_observation(&mut state, &self.authority, observation);
+        state.account_name = observation.as_ref().ok().and_then(|(_, name)| name.clone());
+        apply_observation(&mut state, &self.authority, observation.map(|(header, _)| header));
         drop(state);
         // Cookie commit can lag behind the first PageLoadEvent. A later verified poll
         // may close an official landing, but never an authentication/security document.
@@ -446,7 +459,37 @@ fn session_proof(status: u16, value: &Value) -> Result<SessionProof, String> {
     }
     Err(VERIFY_FAILED.into())
 }
-fn verify_session(header: &HeaderValue) -> Result<SessionProof, String> {
+// Only the signed-in viewer in pixiv's own global metadata. Artwork and
+// recommendation authors must never become the account label.
+fn viewer_label(data: &Value) -> Option<String> {
+    if let Some(name) = data["name"].as_str().map(str::trim).filter(|name|
+        !name.is_empty() && name.chars().count() <= 80 && !name.contains('@')
+            && !name.chars().any(|c| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))) {
+        return Some(name.to_owned());
+    }
+    let id = data["id"].as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| data["id"].as_u64())?;
+    (id > 0 && id < 1_000_000_000_000).then(|| format!("ID {id}"))
+}
+fn viewer_from_home(html: &str) -> Option<String> {
+    let meta = html.split("</head>").next()?.split("<meta ").skip(1)
+        .filter_map(|part| part.split_once('>').map(|(tag, _)| tag))
+        .find(|tag| tag.contains("id=\"meta-global-data\"") || tag.contains("id='meta-global-data'"))?;
+    let content = meta.split_once("content=")?.1;
+    let quote = content.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let json = content[1..].split_once(quote)?.0.replace("&quot;", "\"")
+        .replace("&#39;", "'").replace("&#039;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    let root: Value = serde_json::from_str(&json).ok()?;
+    viewer_label(&root["userData"])
+}
+fn read_viewer(client: &Client, header: &HeaderValue) -> Option<String> {
+    let response = client.get("https://www.pixiv.net/")
+        .header("Cookie", header.clone()).timeout(Duration::from_secs(3)).send().ok()?;
+    if response.status().as_u16() != 200 { return None; }
+    let mut bytes = Vec::new();
+    response.take(512 * 1024).read_to_end(&mut bytes).ok()?;
+    viewer_from_home(&String::from_utf8_lossy(&bytes))
+}
+fn verify_session(header: &HeaderValue, previous: Option<(HeaderValue, Option<String>)>) -> Result<(SessionProof, Option<String>), String> {
     let client = Client::builder()
         .user_agent("Mozilla/5.0 Atsumi/PixivPublicReader")
         .redirect(Policy::none())
@@ -474,7 +517,17 @@ fn verify_session(header: &HeaderValue) -> Result<SessionProof, String> {
         return Err(VERIFY_FAILED.into());
     }
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| VERIFY_FAILED)?;
-    session_proof(status, &value)
+    let proof = session_proof(status, &value)?;
+    let name = if matches!(proof, SessionProof::Authenticated) {
+        viewer_label(&value["body"]["userData"]).or_else(|| match previous {
+            Some((_, name)) => name,
+            None => read_viewer(&client, header),
+        }).or_else(|| {
+            let id = response.headers().get("x-userid")?.to_str().ok()?;
+            viewer_label(&serde_json::json!({ "id": id }))
+        })
+    } else { None };
+    Ok((proof, name))
 }
 #[tauri::command]
 pub async fn pixiv_account_status(
@@ -503,6 +556,15 @@ pub async fn pixiv_account_logout(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explore_viewer_name_is_only_from_global_user_data() {
+        let home = r#"<head><meta id="meta-global-data" content='{"userData":{"name":"  이름  ","id":"121"},"token":"secret"}'></head>"#;
+        assert_eq!(viewer_from_home(home).as_deref(), Some("이름"));
+        let encoded = r#"<meta id='meta-global-data' content="{&quot;userData&quot;:{&quot;id&quot;:&quot;72&quot;}}">"#;
+        assert_eq!(viewer_from_home(encoded).as_deref(), Some("ID 72"));
+        assert!(viewer_from_home(r#"<meta id="meta-preload-data" content='{"userData":{"name":"author"}}'>"#).is_none());
+        assert!(viewer_label(&serde_json::json!({"name":"hidden@example.test"})).is_none());
+    }
     #[test]
     fn anonymous_account_proof_is_distinct_from_unknown_or_authenticated() {
         let guest = serde_json::json!({"error":true,"message":"fixture","body":[]});
@@ -651,6 +713,7 @@ mod tests {
             &serde_json::json!({"error":false,"body":{"following":0,"mypixivCount":0}})
         ));
         let snapshot = AccountSnapshot {
+            account_name: None,
             authenticated: None,
             open: true,
             busy: false,

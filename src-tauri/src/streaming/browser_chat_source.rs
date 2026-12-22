@@ -4,6 +4,8 @@ use super::*;
 use crate::cloud_recording::replay::CloudReplayAuthorization;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[path = "browser_chat_retired_timeline.rs"]
+mod retired;
 
 const MAX_CHAT: u64 = 512 * 1024 * 1024;
 
@@ -125,6 +127,8 @@ struct Proof {
     timeline_sha256: String,
     journal_sha256: String,
     segments: Vec<ProofSegment>,
+    #[serde(default)]
+    derivatives: Vec<cleanup::DerivativeProof>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -165,10 +169,22 @@ impl BrowserCaptureStore {
             let _ = guard.held[i].bytes(cancel)?;
             parts::load(&record)?
         } else { vec![] };
+        let completed_merge = record.merge.as_ref().filter(|merge| merge.status == BrowserMergeStatus::Complete
+            && merge.source_cleanup.is_some()
+            && valid_merge(Some(merge), record.segment_count, &record.mime_type));
+        let mut retired_inputs = false;
         let mut needed_ends = HashSet::new();
         for input in &auth.original_inputs {
-            needed_ends.insert(if let Some(i) = input.part_index { all_parts.get(i as usize).ok_or_else(unavailable)?.end } else { record.segment_count });
+            if let Some(i) = input.part_index {
+                let part = all_parts.get(i as usize).ok_or_else(unavailable)?;
+                if completed_merge.is_some() && (!root.join(&part.proof_file).try_exists().map_err(|_| unavailable())?
+                    || !root.join(&part.timeline_file).try_exists().map_err(|_| unavailable())?) {
+                    retired_inputs = true;
+                }
+                needed_ends.insert(part.end);
+            } else { needed_ends.insert(record.segment_count); }
         }
+        if retired_inputs { needed_ends.insert(record.segment_count); }
         let mut segments = Vec::new();
         let journal_end = *needed_ends.iter().max().ok_or_else(unavailable)?;
         for line in journal.split_inclusive(|b| *b == b'\n') {
@@ -187,6 +203,10 @@ impl BrowserCaptureStore {
         }
         if segments.len() as u64 != journal_end { return Err(unavailable()); }
         let resolver = archive::offload::Resolver::new(&record)?;
+        let consolidated = if retired_inputs {
+            Some(retired::FinalTimeline::open(&mut guard, &resolver, &record, completed_merge.ok_or_else(unavailable)?,
+                &segments, journal_hashes.get(&record.segment_count).ok_or_else(unavailable)?, cancel)?)
+        } else { None };
         let mut timeline = Vec::new();
         let start = auth.original_inputs[0].media_offset_seconds;
         let mut end = start;
@@ -208,20 +228,24 @@ impl BrowserCaptureStore {
                 (0, record.segment_count, proof.proof_file.clone(), proof.proof_sha256.clone(), merge.timeline_file.clone().ok_or_else(unavailable)?, None)
             };
             if ordinal == 0 { first_segment = first; }
-            let pi = guard.hold(&resolver.resolve(&proof_name)?, 64 * 1024 * 1024)?;
-            let proof_bytes = guard.held[pi].bytes(cancel)?;
-            if digest(&proof_bytes) != proof_hash { return Err(unavailable()); }
-            let proof: Proof = serde_json::from_slice(&proof_bytes).map_err(|_| unavailable())?;
-            if proof.version != 1 || proof.recording_id != record.id || proof.media_sha256 != input.sha256
-                || Some(&proof.journal_sha256) != journal_hashes.get(&stop) || proof.segments.len() as u64 != stop - first { return Err(unavailable()); }
-            for (s, p) in segments[first as usize..stop as usize].iter().zip(&proof.segments) {
-                if s.index != p.index || s.bytes != p.bytes || !cleanup::valid_hash(&p.sha256) { return Err(unavailable()); }
-            }
-            let path = resolver.resolve(&timeline_name)?;
-            let ti = guard.hold(&path, MAX_JOURNAL)?;
-            let bytes = guard.held[ti].bytes(cancel)?;
-            if digest(&bytes) != proof.timeline_sha256 { return Err(unavailable()); }
-            let rows = if let Some(p) = part { parts::timeline_rows(path.parent().ok_or_else(unavailable)?, p, p.offset, p.duration)? } else { bytes };
+            let rows = if let Some(final_timeline) = &consolidated {
+                final_timeline.part_rows(part.ok_or_else(unavailable)?, &input.sha256, &segments, cancel)?
+            } else {
+                let pi = guard.hold(&resolver.resolve(&proof_name)?, 64 * 1024 * 1024)?;
+                let proof_bytes = guard.held[pi].bytes(cancel)?;
+                if digest(&proof_bytes) != proof_hash { return Err(unavailable()); }
+                let proof: Proof = serde_json::from_slice(&proof_bytes).map_err(|_| unavailable())?;
+                if proof.version != 1 || proof.recording_id != record.id || proof.media_sha256 != input.sha256
+                    || Some(&proof.journal_sha256) != journal_hashes.get(&stop) || proof.segments.len() as u64 != stop - first { return Err(unavailable()); }
+                for (s, p) in segments[first as usize..stop as usize].iter().zip(&proof.segments) {
+                    if s.index != p.index || s.bytes != p.bytes || !cleanup::valid_hash(&p.sha256) { return Err(unavailable()); }
+                }
+                let path = resolver.resolve(&timeline_name)?;
+                let ti = guard.hold(&path, MAX_JOURNAL)?;
+                let bytes = guard.held[ti].bytes(cancel)?;
+                if digest(&bytes) != proof.timeline_sha256 { return Err(unavailable()); }
+                if let Some(p) = part { parts::timeline_rows_from(bytes.as_slice(), p, p.offset, p.duration)? } else { bytes }
+            };
             if timeline.len() as u64 + rows.len() as u64 > MAX_JOURNAL { return Err(unavailable()); }
             timeline.extend(rows);
             end += input.duration_seconds;

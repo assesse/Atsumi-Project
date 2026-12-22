@@ -4,13 +4,6 @@
 .mado-toolbar select{background:var(--surface-soft);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px}
 .mado-toolbar button,.mado-settings button{padding:6px 10px;font-size:var(--font-size-min)}
 .mado-settings{flex:none;display:grid;gap:8px;background:var(--surface);border:1px solid var(--line);padding:12px;border-radius:10px}
-.mado-layout-options{position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));flex:none;width:184px;padding:3px;border:1px solid var(--line);border-radius:8px;background:var(--workspace)}
-.mado-layout-options::before{content:"";position:absolute;z-index:-1;left:3px;top:3px;bottom:3px;width:calc(50% - 3px);border-radius:5px;background:var(--surface-soft);box-shadow:0 1px 4px #0003;transform:translateX(0);transition:transform 200ms cubic-bezier(.2,.8,.2,1)}
-.mado-layout-options[data-mode=chats]::before{transform:translateX(100%)}
-.connection-setup .mado-layout-options>button{min-height:32px;padding:6px 10px;border:0;border-radius:5px;background:transparent;color:var(--muted);font-size:var(--font-size-min);white-space:nowrap;transition:color 160ms ease}
-.connection-setup .mado-layout-options>button[aria-pressed=true],.connection-setup .mado-layout-options>button:hover:not(:disabled){background:transparent;color:var(--text)}
-.connection-setup .mado-layout-options>button:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
-@media(prefers-reduced-motion:reduce){.mado-layout-options::before,.connection-setup .mado-layout-options>button{transition:none}}
 .mado-broadcast-select{display:flex;align-items:center;gap:12px;min-width:0;margin-top:12px;color:var(--text-soft);font-size:var(--font-size-min)}
 .mado-broadcast-select>span:first-child{flex:none}
 .mado-broadcast-select-control{position:relative;flex:1;min-width:0}
@@ -85,7 +78,6 @@
 .mado-content-surfaces.chat-hidden .live-channel-pair-content>.mado-lead-inner{grid-column:1!important;grid-row:1!important}
 @keyframes live-sheet-rise{from{opacity:0;transform:translateY(40px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce){.mado-connection-panel>.connection-setup{animation:none}}
-.streaming-watch-modes{display:flex;gap:5px;margin-bottom:8px}.streaming-watch-modes button{padding:5px 12px;font-size:var(--font-size-min)}.streaming-watch-modes [aria-pressed=true]{color:var(--primary);border-color:var(--primary)}
 /* Hidden native chats stay mounted/connected. Only their viewport is parked;
    changing the selected tab never reconfigures receivers or recording workers. */
 @container mado-workspace (max-width:1100px){.mado-chat-tabs{display:flex}.mado-chat-wall{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}.mado-chat-cell[data-chat-selected=false]{display:none}}

@@ -174,7 +174,7 @@ fn slices(window: &RemoteWindow) -> Vec<RemoteWindow> {
     if starts.last() != Some(&(count-width)) { starts.push(count-width); }
     starts.into_iter().map(|start| { let mut part=window.clone(); part.frames=window.frames[start..start+width].to_vec(); part })
         .filter(|part| validate_clock(part.frames.iter().map(|f|f.media_pts90k)).is_ok()
-            && dynamic(part.frames.iter().map(|f|&f.feature))).collect()
+            && has_motion(part.frames.iter().map(|f|&f.feature), false)).collect()
 }
 fn candidate(reference: &VerifiedLiveReferences, binding: &AlignmentBinding, observed: &RemoteWindow,
     wanted: Option<usize>) -> Result<(usize, WindowMatch, RemoteWindow)> {

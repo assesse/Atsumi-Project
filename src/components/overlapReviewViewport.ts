@@ -66,17 +66,24 @@ const consumeVertical = (element: HTMLElement, delta: number): number => {
   return delta - (element.scrollTop - before);
 };
 
-/** Keep wheel axes explicit, and pass unused vertical distance to the dialog. */
+/** Use the free axis when the rows fit. Leave zoom and outer scrolling intact. */
 export function routeOverlapWheel(event: WheelInput, viewport: HTMLElement): boolean {
   if (event.ctrlKey || event.metaKey) return false;
-  const delta = event.shiftKey ? event.deltaX || event.deltaY : event.deltaY || event.deltaX;
+  const fits = viewport.scrollHeight <= viewport.clientHeight + 1;
+  const horizontal = event.shiftKey || (fits && viewport.scrollWidth > viewport.clientWidth);
+  const delta = horizontal ? event.deltaX || event.deltaY : event.deltaY || event.deltaX;
   if (!delta) return false;
   const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2
-    ? event.shiftKey ? viewport.clientWidth : viewport.clientHeight : 1;
+    ? horizontal ? viewport.clientWidth : viewport.clientHeight : 1;
   event.preventDefault();
   event.stopPropagation();
-  if (event.shiftKey) {
-    viewport.scrollLeft = Math.max(0, Math.min(Math.max(0, viewport.scrollWidth - viewport.clientWidth), viewport.scrollLeft + delta * unit));
+  if (horizontal) {
+    const before = viewport.scrollLeft;
+    viewport.scrollLeft = Math.max(0, Math.min(viewport.scrollWidth - viewport.clientWidth, before + delta * unit));
+    if (!event.shiftKey && !event.deltaX && viewport.scrollLeft === before) {
+      const outer = viewport.closest<HTMLElement>(".review-scroll");
+      if (outer && outer !== viewport) consumeVertical(outer, delta * unit);
+    }
   } else {
     const remaining = consumeVertical(viewport, delta * unit);
     const outer = viewport.closest<HTMLElement>(".review-scroll");

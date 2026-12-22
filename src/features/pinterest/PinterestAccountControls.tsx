@@ -4,7 +4,7 @@ import "./PinterestAccountControls.css";
 
 const empty: PinterestAccountSnapshot = { status: "unknown", busy: false, open: false, generation: 0 };
 
-/** Account proof stays native; this view receives no cookie, name or token. */
+/** Only the optional verified profile label accompanies status. Credentials stay native. */
 export function PinterestAccountControls({ api, active, enabled, onSnapshot }: {
   api: PinterestAccountApi;
   active: boolean;
@@ -62,7 +62,7 @@ export function PinterestAccountControls({ api, active, enabled, onSnapshot }: {
   const busy = pending || snapshot.busy;
   const label = busy ? "확인 중" : snapshot.status === "signedIn" ? "로그인됨" : snapshot.status === "signedOut" ? "로그아웃됨" : "확인 필요";
   return <div className="pinterest-account" aria-label="Pinterest 계정">
-    <span role="status" className={snapshot.status === "signedIn" && !busy ? "is-connected" : undefined}>{busy ? <span className="spinner" /> : null}{label}</span>
+    <span role="status" className={snapshot.status === "signedIn" && !busy ? "is-connected" : undefined}>{busy ? <span className="spinner" /> : null}{enabled && !busy && !error && !snapshot.error && snapshot.status === "signedIn" && snapshot.accountName ? <bdi className="explore-account-label">{snapshot.accountName}</bdi> : null}{label}</span>
     <button type="button" className="secondary-button" disabled={!enabled || busy || snapshot.status === "signedIn"} onClick={() => void open("login")}>로그인</button>
     <button type="button" className="secondary-button" disabled={!enabled || busy || snapshot.status !== "signedIn"} onClick={() => void open("logout")}>로그아웃</button>
     {error ? <span className="pinterest-account-error" role="alert">{error}</span> : null}

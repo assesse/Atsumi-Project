@@ -74,6 +74,7 @@ describe("minimal download queue",()=>{
    expect(host.querySelector('.queue-summary-heading')).toHaveTextContent("확인 중…");
    await act(async()=>root.render(<QueueSummary snapshot={{...snapshot(),counts:{}}}/>));
    expect(host.querySelector('.queue-summary-heading')).toHaveTextContent("작업 없음");
+   expect(host.querySelector('.queue-progress-track, .queue-summary-legend')).toBeNull();
    expect(host.querySelector('.queue-summary')).not.toHaveClass("is-running","is-finished");
    await act(async()=>root.render(<QueueSummary snapshot={{...snapshot(),counts:{completed:999999,hashing:1}}}/>));
    expect(parseFloat(host.querySelector<HTMLElement>('.queue-progress-track .tone-active')!.style.width)).toBeCloseTo(0.0001,8);
@@ -225,6 +226,7 @@ describe("minimal download queue",()=>{
     expect(tooltip()).toHaveStyle({ width: "160px" });
     expect(tooltip()?.querySelector("strong")).toHaveTextContent("앨범 1");
     expect(document.querySelectorAll(".gallery-thumbnail")).toHaveLength(1);
+    expect(tooltip()?.querySelector(".gallery-thumbnail")).toHaveAttribute("data-thumbnail-kind", "source-page");
     const rowHeight = row.style.height;
     await render(360);
     expect(tooltip()).toHaveStyle({ width: "360px" });

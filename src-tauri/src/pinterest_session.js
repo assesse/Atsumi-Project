@@ -58,7 +58,6 @@
     } catch { diagnostics.initialShape = "invalid_json"; }
   } else if (initialText) diagnostics.initialShape = "over_limit";
   const authenticated = typeof initial?.session?.isAuthenticated === "boolean" ? initial.session.isAuthenticated : null;
-  if (request.kind === "status") return result("ready", { authenticated });
   const accountOwners = () => {
     // Recommended UserResource/users/pinners are NOT evidence of ownership.
     const username = initial?.session?.user?.username;
@@ -76,6 +75,10 @@
     }
     return owners;
   };
+  if (request.kind === "status") {
+    const owners = authenticated === true ? accountOwners() : new Set();
+    return result("ready", owners.size === 1 ? { authenticated, accountName: [...owners][0] } : { authenticated });
+  }
   if (request.kind === "owner") {
     const owners = accountOwners();
     const ownerPath = authenticated === true && owners.size === 1 ? `/${[...owners][0]}/` : null;

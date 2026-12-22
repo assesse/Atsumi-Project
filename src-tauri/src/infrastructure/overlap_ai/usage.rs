@@ -16,6 +16,22 @@ pub(super) struct Usage {
     output: u64,
 }
 
+// Same buckets, fallback and rates as the manual analysis slider. Sum in
+// millionths of a dollar before applying the strict greater-than threshold.
+pub(super) fn estimate(model: &Preset, usage: &[Usage], size: u32, reading: bool) -> f64 {
+    if size == 0 {
+        return 0.0;
+    }
+    let (input, output) = if let Some(u) = usage.iter().find(|u| u.images == size && u.calls > 0) {
+        (u.input as f64 / u.calls as f64, u.output as f64 / u.calls as f64)
+    } else if reading {
+        (300.0 + (model.reading_image_tokens as f64 + 15.0) * size as f64, 55.0)
+    } else {
+        (450.0 + (model.image_tokens as f64 + 15.0) * size as f64, 5.0 + 40.0 * size as f64)
+    };
+    input * model.input_rate + output * model.output_rate
+}
+
 pub(super) fn split(provider: Provider, response: &Value) -> Option<(u64, u64)> {
     let u = &response["usage"];
     let count = |name: &str| u[name].as_u64();

@@ -69,6 +69,13 @@ dialog.settings-dialog { width: min(616px, calc(100vw - 32px)); }
   .settings-dialog .range-wrap input[type=range]::-webkit-slider-thumb { appearance: auto; margin: 0; }
 }
 .settings-dialog .settings-select-control select { padding-right: 28px; }
+.settings-dialog .ai-key { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.settings-dialog .ai-key input[type=password] { flex: 1 1 90px; min-width: 0; }
+.settings-dialog .ai-key .mini-command { flex: none; min-height: 32px; padding-inline: 8px; }
+.settings-dialog .ai-budget label { display: flex; align-items: center; gap: 8px; justify-self: end; }
+.settings-dialog .ai-budget input[type=number] { width: 116px; text-align: right; }
+.settings-dialog .ai-model { scroll-margin-block: 24px; }
+.settings-dialog .ai-model:focus { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 5px; }
 .settings-dialog .search-rule-fields { gap: 12px; }
 .settings-dialog .search-rule-fields label { grid-template-rows: auto minmax(34px, auto) 1fr; }
 .settings-dialog .search-rule-fields textarea { min-height: 104px; }

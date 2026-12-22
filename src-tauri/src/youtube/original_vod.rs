@@ -375,6 +375,7 @@ impl WatchHost {
         let builder = WebviewBuilder::new(&session.label, WebviewUrl::External("about:blank".parse().unwrap()))
             .data_directory(profile(app)?).focused(false).browser_extensions_enabled(false)
             .initialization_script(platform_native_geometry::pointer_script(url.as_str(), &nonce))
+            .initialization_script(include_str!("ad_filter.js"))
             .initialization_script(include_str!("original_vod_page.js"))
             .additional_browser_args(crate::browser_identity::BROWSER_ARGS)
             .on_navigation(move |next| {

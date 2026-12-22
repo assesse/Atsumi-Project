@@ -1,6 +1,31 @@
+import type { DownloadOverlapReview } from "../api/contracts";
+import type { ComparisonTarget } from "../downloadOverlap/comparisonPrefetch";
+import type { DownloadOverlapReviewCache } from "./downloadOverlapReviewCache";
 import type { ManualOverlapItem } from "./manualOverlapSequence";
 
 export type ManualReviewSession = { items: ManualOverlapItem[]; index: number };
+
+/** Follow the list as opened, even when completed jobs cause the drawer to repaginate. */
+export function nextDirectComparison(
+  following: readonly ComparisonTarget[], submitted: readonly string[], work: SerializedReviewWork,
+  versions: ReadonlyMap<string, number> | undefined, reconcile: ReadonlySet<string>, cache: DownloadOverlapReviewCache,
+) {
+  const skip = new Set(submitted);
+  const index = following.findIndex(({ reviewId, incomingGalleryId, focus, candidateId }) => {
+    if (skip.has(reviewId) || reconcile.has(reviewId) || (versions && !versions.has(reviewId))) return false;
+    const review = cache.peek(reviewId, versions?.get(reviewId));
+    if (!review) return !work.conflicts([reviewId], []);
+    const candidate = focus?.candidateId ?? candidateId;
+    const pending = review.candidates.filter(c => !c.decision);
+    return review.state === "pending" && review.incoming.galleryId === incomingGalleryId
+      && pending.some(c => !candidate || c.candidateId === candidate)
+      && !work.conflictsWithReview(review);
+  });
+  if (index < 0) return;
+  const target = following[index]!;
+  skip.add(target.reviewId);
+  return { target, following: following.slice(index + 1).filter(item => !skip.has(item.reviewId)) };
+}
 
 /** Submitted work is unavailable for another action, but is not completed yet. */
 export function nextManualReviewIndex(session: ManualReviewSession, unavailable: ReadonlySet<string>): number {
@@ -32,6 +57,13 @@ export class SerializedReviewWork {
 
   conflicts(ids: readonly string[], entries: readonly string[]) {
     return ids.some(id => this.pending.has(id)) || entries.some(id => this.entries.has(id));
+  }
+
+  conflictsWithReview(review: DownloadOverlapReview) {
+    return this.conflicts([review.reviewId], [
+      review.incoming.entryId,
+      ...review.candidates.filter(c => !c.decision).map(c => c.existing.entryId),
+    ]);
   }
 
   enqueue<T>(ids: readonly string[], run: () => Promise<T>, entries: readonly string[] = []): Promise<T> {

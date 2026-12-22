@@ -47,22 +47,25 @@ impl Vault {
         if !self.path.exists() {
             return Ok(Catalog::default());
         }
-        regular_file(&self.path)?;
-        let mut bytes = Vec::new();
-        File::open(&self.path)
-            .map_err(|_| CloudError::storage())?
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| CloudError::storage())?;
-        if bytes.is_empty() || bytes.len() as u64 > LIMIT {
-            return Err(CloudError::storage());
-        }
-        let plain = platform::crypt(&bytes, false).map_err(|_| CloudError::storage())?;
+        let plain = Self::read_encrypted(&self.path, LIMIT)?;
         let catalog: Catalog = serde_json::from_slice(&plain).map_err(|_| CloudError::storage())?;
         if !catalog.valid() {
             return Err(CloudError::storage());
         }
         Ok(catalog)
+    }
+    fn read_encrypted(path: &Path, limit: u64) -> Result<Vec<u8>, CloudError> {
+        regular_file(path)?;
+        let mut bytes = Vec::new();
+        File::open(path)
+            .map_err(|_| CloudError::storage())?
+            .take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| CloudError::storage())?;
+        if bytes.is_empty() || bytes.len() as u64 > limit {
+            return Err(CloudError::storage());
+        }
+        platform::crypt(&bytes, false).map_err(|_| CloudError::storage())
     }
     pub(crate) fn save(&self, catalog: &Catalog) -> Result<(), CloudError> {
         #[cfg(test)]
@@ -76,13 +79,24 @@ impl Vault {
             return Err(CloudError::storage());
         }
         let plain = serde_json::to_vec(catalog).map_err(|_| CloudError::storage())?;
-        if plain.len() as u64 > LIMIT / 2 {
+        Self::write_encrypted(&self.path, &plain, LIMIT)
+    }
+    // The optional replay cache is separate from credentials, recording files and receipts.
+    pub(super) fn read_replay_alignment(&self, selection: uuid::Uuid) -> Option<super::live_alignment::SavedAlignment> {
+        let path = self.path.with_file_name(format!("replay-{selection}.bin"));
+        serde_json::from_slice(&Self::read_encrypted(&path, 8192).ok()?).ok()
+    }
+    pub(super) fn write_replay_alignment(&self, selection: uuid::Uuid, alignment: &super::live_alignment::SavedAlignment) -> Result<(), CloudError> {
+        let path = self.path.with_file_name(format!("replay-{selection}.bin"));
+        let bytes = serde_json::to_vec(alignment).map_err(|_| CloudError::storage())?;
+        Self::write_encrypted(&path, &bytes, 8192)
+    }
+    fn write_encrypted(path: &Path, plain: &[u8], limit: u64) -> Result<(), CloudError> {
+        if plain.len() as u64 > limit / 2 {
             return Err(CloudError::storage());
         }
-        let encrypted = platform::crypt(&plain, true).map_err(|_| CloudError::storage())?;
-        let temporary = self
-            .path
-            .with_extension(format!("{}.pending", uuid::Uuid::new_v4().simple()));
+        let encrypted = platform::crypt(plain, true).map_err(|_| CloudError::storage())?;
+        let temporary = path.with_extension(format!("{}.pending", uuid::Uuid::new_v4().simple()));
         let result = (|| {
             let mut file = OpenOptions::new()
                 .write(true)
@@ -93,10 +107,10 @@ impl Vault {
                 .and_then(|_| file.sync_all())
                 .map_err(|_| CloudError::storage())?;
             drop(file);
-            if self.path.exists() {
-                regular_file(&self.path)?;
+            if path.exists() {
+                regular_file(path)?;
             }
-            platform::replace(&temporary, &self.path).map_err(|_| CloudError::storage())
+            platform::replace(&temporary, path).map_err(|_| CloudError::storage())
         })();
         // Only this uniquely named encrypted pending file is owned by this call.
         if result.is_err() {

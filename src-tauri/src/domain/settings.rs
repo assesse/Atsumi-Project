@@ -162,6 +162,34 @@ impl AutoFindHistoryMode {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum DownloadCheckMode {
+    DownloadOnly,
+    #[default]
+    Local,
+    LocalAi,
+}
+
+impl DownloadCheckMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DownloadOnly => "download_only",
+            Self::Local => "local",
+            Self::LocalAi => "local_ai",
+        }
+    }
+
+    pub fn from_database(value: &str) -> Option<Self> {
+        match value {
+            "download_only" => Some(Self::DownloadOnly),
+            "local" => Some(Self::Local),
+            "local_ai" => Some(Self::LocalAi),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DownloadOverlapAutoMode {
     #[default]
     Off,
@@ -307,6 +335,8 @@ pub struct SettingsSnapshot {
     pub download_adaptive_max_requests: u32,
     pub request_start_interval_ms: u64,
     pub auto_find_history_mode: AutoFindHistoryMode,
+    #[serde(default)]
+    pub download_check_mode: DownloadCheckMode,
     pub download_overlap_auto_mode: DownloadOverlapAutoMode,
     pub auto_find_grouping: GalleryGroupingMode,
     pub downloads_grouping: GalleryGroupingMode,
@@ -341,6 +371,7 @@ impl Default for SettingsSnapshot {
             download_adaptive_max_requests: DEFAULT_DOWNLOAD_ADAPTIVE_MAX_REQUESTS,
             request_start_interval_ms: DEFAULT_REQUEST_START_INTERVAL_MS,
             auto_find_history_mode: AutoFindHistoryMode::default(),
+            download_check_mode: DownloadCheckMode::default(),
             download_overlap_auto_mode: DownloadOverlapAutoMode::default(),
             auto_find_grouping: GalleryGroupingMode::default(),
             downloads_grouping: GalleryGroupingMode::default(),
@@ -376,6 +407,7 @@ pub struct SettingsPatch {
     pub download_adaptive_max_requests: Option<u32>,
     pub request_start_interval_ms: Option<u64>,
     pub auto_find_history_mode: Option<AutoFindHistoryMode>,
+    pub download_check_mode: Option<DownloadCheckMode>,
     pub download_overlap_auto_mode: Option<DownloadOverlapAutoMode>,
     pub auto_find_grouping: Option<GalleryGroupingMode>,
     pub downloads_grouping: Option<GalleryGroupingMode>,
@@ -485,6 +517,9 @@ impl SettingsSnapshot {
                 }
                 value => value,
             };
+        }
+        if let Some(value) = patch.download_check_mode {
+            next.download_check_mode = value;
         }
         if let Some(value) = patch.download_overlap_auto_mode {
             next.download_overlap_auto_mode = value;

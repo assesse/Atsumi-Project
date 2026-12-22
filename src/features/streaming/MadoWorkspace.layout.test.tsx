@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyMultiview, type MultiviewApi, type MultiviewSnapshot } from "../../api/multiview";
 import { MadoWorkspace } from "./MadoWorkspace";
+import inkCss from "../../atsumi-ink.css?raw";
 import appCss from "../../styles.css?raw";
 import workspaceCss from "./StreamingWorkspace.css?raw";
 import madoCss from "./MadoWorkspace.css?raw";
@@ -56,7 +57,7 @@ async function measure(frames: Frame[], width: number, height: number): Promise<
   const directory = fs.mkdtempSync(path.join(tmpdir(), "atsumi-mado-layout-"));
   try {
     const fixture = path.join(directory, "fixture.html");
-    fs.writeFileSync(fixture, `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"><style>${appCss}\n${workspaceCss}\n${officialCss}\n${madoCss}\n${edgeCss}\nhtml,body,#fixture-root{margin:0;width:100%;height:100%;overflow:hidden}.app-shell{height:100%;grid-template-columns:200px minmax(0,1fr)}</style></head><body><div id="fixture-root"></div><script>
+    fs.writeFileSync(fixture, `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"><style>${appCss}\n${inkCss}\n${workspaceCss}\n${officialCss}\n${madoCss}\n${edgeCss}\nhtml,body,#fixture-root{margin:0;width:100%;height:100%;overflow:hidden}.app-shell{height:100%;grid-template-columns:200px minmax(0,1fr)}</style></head><body><div id="fixture-root"></div><script>
       const frames=${JSON.stringify(frames).replaceAll("</script", "<\\/script")},results=[],root=document.getElementById('fixture-root');
       const box=e=>{const r=e.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom}};
       for(const frame of frames){
@@ -86,7 +87,7 @@ async function measure(frames: Frame[], width: number, height: number): Promise<
 describe.skipIf(!edge)("Mado real layout", () => {
   it.each([[960, 640], [1440, 900], [1920, 1080], [1920, 1000], [1536, 780], [1280, 640]])("keeps all video/chat panes reachable and unclipped at %ix%i", async (width, height) => {
     const frames = await snapshots(), results = await measure(frames, width, height);
-    const controls = await auditLayouts(frames.map((frame, index) => ({ name: `mado-${frame.mode}-${index}`, html: `<div id="root"><div class="app-shell streaming-shell${frame.mode === 'immersive' ? ' is-live-immersive' : ''}">${frame.mode === 'immersive' ? '' : '<aside></aside>'}<main class="streaming-workspace is-official-view">${frame.html}</main></div></div>` })), [appCss, workspaceCss, officialCss, madoCss, edgeCss].join("\n"), width, height, "mado");
+    const controls = await auditLayouts(frames.map((frame, index) => ({ name: `mado-${frame.mode}-${index}`, html: `<div id="root"><div class="app-shell streaming-shell${frame.mode === 'immersive' ? ' is-live-immersive' : ''}">${frame.mode === 'immersive' ? '' : '<aside></aside>'}<main class="streaming-workspace is-official-view">${frame.html}</main></div></div>` })), [appCss, inkCss, workspaceCss, officialCss, madoCss, edgeCss].join("\n"), width, height, "mado");
     expect(controls.flatMap(result => result.issues.map(issue => `${result.name}: ${issue}`))).toEqual([]);
     for (const [index, result] of results.entries()) {
       const frame = frames[index]!;

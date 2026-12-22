@@ -40,7 +40,8 @@ export const DOWNLOAD_OVERLAP_AUTO_HELP = [
   "일반 판본: 포함률 95% 이상 · 페이지 차이 5장 이하 · 신뢰도 90% 이상.",
   "정보성·연속 일치 기준도 충족해야 합니다. 3장 이하 작품은 정확한 SHA-256 일치가 필요합니다.",
   "포함 판본을 우선합니다. 거의 동일하면 제목 표식(무검열 > 미표시 > 검열) → 페이지 수 → 기존본 순으로 보존합니다.",
-  "작은 무검열판이 완전히 포함되면 해당 페이지를 큰 판본에 자동 병합합니다. 양쪽 고유 페이지가 있으면 직접 검토합니다.",
+  "작은 무검열판이 완전히 포함되면 해당 페이지를 큰 판본에 자동 병합합니다.",
+  "한쪽만 고유하면 그 판본을 보존합니다. AI 확신도는 모든 차이에서 95% 이상이어야 합니다. 양쪽 고유·판정 충돌은 직접 검토합니다.",
   "자동 모드는 횟수 제한 없이 재검증 후 적용합니다. 완료본은 격리, 신규·대기본은 취소·제외 처리합니다. 영구 삭제하지 않습니다.",
 ].join("\n");
 
@@ -95,7 +96,8 @@ const preferenceRank = (preference: EditionPreference): number =>
   preference === "uncensored" ? 1 : preference === "censored" ? -1 : 0;
 
 export function automaticUncensoredMerge(review: DownloadOverlapReview, candidate: DownloadOverlapCandidate): DownloadOverlapMergeRequest | null {
-  if (review.state !== "pending" || candidate.decision || candidate.existing.galleryId === review.incoming.galleryId) return null;
+  if (review.state !== "pending" || candidate.decision || candidate.existing.galleryId === review.incoming.galleryId
+    || review.candidates.some(c => !c.decision && (c.colorPending || c.colorIncoming !== undefined))) return null;
   const side = review.incoming.pageCount < candidate.existing.pageCount ? "incoming" : "existing";
   const small = side === "incoming" ? review.incoming : candidate.existing;
   const large = side === "incoming" ? candidate.existing : review.incoming;
@@ -119,6 +121,7 @@ export const strictCandidateEvaluation = (
   review: DownloadOverlapReview,
   candidate: DownloadOverlapCandidate,
 ): CandidateEvaluation | null => {
+  if (review.candidates.some(c => !c.decision && (c.colorPending || c.colorIncoming !== undefined))) return null;
   const choice = candidate.editionChoice;
   const trusted = candidate.trustedMatch === true && (choice
     ? choice.matchedBodyPages > 0
@@ -218,7 +221,7 @@ export const strictCandidateEvaluation = (
 
   let winner: StrictWinner;
   let loserCoverage: number;
-  let preferenceReason: "containment" | "complete_containment" | "uncensored" | "page_count" | "stable_existing" | "latest" | "readability";
+  let preferenceReason: "containment" | "complete_containment" | "uncensored" | "page_count" | "stable_existing" | "latest" | "readability" | "ai_containment" | "exact_containment";
   let decisionPath: CandidateEvaluation["decisionPath"] = "balanced";
 
   if (trusted) {
@@ -282,6 +285,10 @@ export const strictCandidateEvaluation = (
         confidence: candidate.confidence,
         matchedPages: trusted ? (choice?.matchedBodyPages ?? incomingPageCount) : candidate.matchedPages,
         ...(trusted && choice && { existingExtras: choice.existingExtras, incomingExtras: choice.incomingExtras }),
+        ...(choice?.reason === "ai_containment" && candidate.aiFinding?.pages.length && {
+          minAiConfidence: Math.min(...candidate.aiFinding.pages.map(p => p.confidence)),
+          uniquePages: candidate.aiFinding.pages.filter(p => p.category === "exclusive").map(p => p.number),
+        }),
         ...(trusted && { orderedMatches: candidate.matchedPages, aiMatches: candidate.personalScene ? 0 : candidate.aiPairs?.length ?? 0,
           ...(candidate.personalScene && { personalMatches: 1 }) }),
         exactPages: candidate.exactPages,

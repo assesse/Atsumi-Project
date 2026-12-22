@@ -1,10 +1,9 @@
+import { LiveArchiveList } from '../cloudRecording/ArchivePlayback';
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createAutoRecordingApi, type AutoRecordingApi, type AutoRecordingSnapshot } from "../../api/autoRecording";
 import type { ApiError, ApiResult } from "../../api/contracts";
 import { RecordingLoadStatus } from "./RecordingLoadStatus";
 import { normalizeChannelDraft, normalizeMultiviewChannel } from "../../api/multiview";
-import { CloudAutomaticAccount, CloudAutomaticChoice, useCloudAutomatic } from '../cloudRecording/CloudAutoUploadControls';
-import { CloudLiveControls } from '../cloudRecording/CloudLiveControls';
 import "./AutoRecordingPanel.css";
 
 const statuses: Record<string, string> = {
@@ -18,7 +17,6 @@ export function AutoRecordingPanel({ runtime, privacy = false, api: suppliedApi,
   embedded?: boolean; onChange?: (snapshot: AutoRecordingSnapshot) => void;
   archiveChannels?: { id: string; name: string }[];
 }) {
-  const automatic = useCloudAutomatic('chzzk:channel-manager', runtime === 'tauri', privacy);
   const api = useMemo(() => suppliedApi ?? createAutoRecordingApi(runtime), [runtime, suppliedApi]);
   const [snapshot, setSnapshot] = useState<AutoRecordingSnapshot>({ channels: [], captureChat: true, error: null });
   const [input, setInput] = useState("");
@@ -60,11 +58,6 @@ export function AutoRecordingPanel({ runtime, privacy = false, api: suppliedApi,
     finally { busy.current = false; if (mounted.current) setPending(false); }
   };
   const disabled = pending || runtime !== "tauri";
-  const cloudChannels = [...archiveChannels];
-  for (const rule of automatic.snapshot?.automatic?.rules ?? []) {
-    const target = rule.target;
-    if (rule.enabled && target.kind === 'channel' && target.provider === 'chzzk' && !cloudChannels.some(channel => channel.id === target.channelId)) cloudChannels.push({ id: target.channelId, name: target.channelId });
-  }
   return <section className="auto-record-panel" aria-label="자동 녹화">
     <header><div><h2>자동 녹화</h2><p>방송이 시작되면 녹화합니다.</p></div>
       <span className="auto-record-help" tabIndex={0} aria-label="자동 녹화 도움말" title="앱 실행 중(트레이 포함) 약 30초마다 확인합니다. 등록 시 이미 방송 중이면 녹화를 시작합니다. 최대 4개 동시 녹화, 초과 채널은 대기합니다. 직접 중지한 회차는 다시 녹화하지 않습니다. 그리드·브라우저 확장 없이 직접 재생하며, 제공되는 화질을 녹화합니다. 로그인·권한 확인이 필요한 방송은 라이브에서 먼저 확인하세요.">?</span></header>
@@ -77,8 +70,7 @@ export function AutoRecordingPanel({ runtime, privacy = false, api: suppliedApi,
       <button type="submit" disabled={disabled || !input.trim() || snapshot.channels.length >= 32}>등록</button>
     </form>
     <RecordingLoadStatus error={pollError} hasSnapshot={hasSnapshot} subject="자동 녹화 목록" />
-    <CloudAutomaticAccount model={automatic} privacy={privacy} />
-    <CloudLiveControls provider="chzzk" channels={cloudChannels} active={runtime === 'tauri'} privacy={privacy} />
+    <LiveArchiveList provider="chzzk" channels={archiveChannels} active={runtime === 'tauri'} privacy={privacy} />
     {error || snapshot.error ? <p className="auto-record-error" role="alert">{error || snapshot.error}</p> : null}
     <div className="auto-record-channels">
       {snapshot.channels.map((channel, index) => {
@@ -86,8 +78,7 @@ export function AutoRecordingPanel({ runtime, privacy = false, api: suppliedApi,
         const name = privacy ? `채널 ${index + 1}` : channel.channelName || channel.channelId;
         return <article key={channel.channelId} className={`auto-record-channel is-${channel.status}`} aria-label={name}>
           <div className="auto-record-identity"><strong>{name}</strong>
-            <span className="auto-record-status" title={channel.checkedAt ? `최근 확인 ${new Date(channel.checkedAt).toLocaleTimeString("ko-KR")}` : "방송 상태 확인 중"}>{statuses[channel.status] ?? "확인 중"}</span>
-            <CloudAutomaticChoice model={automatic} target={{ kind: 'channel', provider: 'chzzk', channelId: channel.channelId }} name={name} privacy={privacy} />
+            <span className="auto-record-status" title={channel.checkedAt ? `최근 확인 ${new Date(channel.checkedAt).toLocaleTimeString("ko-KR")}` : "방송 상태 확인 중"}>{statuses[channel.status] ?? "확인 중"}{channel.status === "skipped" && channel.enabled && !privacy && <button type="button" disabled={disabled} className="auto-resume" onClick={() => void mutate(() => api.update(channel.channelId, { action: "resume" }))}>재개</button>}</span>
             {["starting", "reconnecting"].includes(channel.status) ? <span className="auto-record-not-started">아직 저장이 시작되지 않았습니다</span> : null}
             {channel.message ? <span className="auto-record-problem" title={channel.message}>ⓘ <span>{channel.message}</span></span> : null}
             {channel.lastFailure ? <div className="auto-record-last-failure" aria-label="최근 저장 미시작 기록">
@@ -102,10 +93,6 @@ export function AutoRecordingPanel({ runtime, privacy = false, api: suppliedApi,
           </div>
         </article>;
       })}
-      {cloudChannels.filter(channel => !snapshot.channels.some(row => row.channelId === channel.id)).map((channel, index) => <article className="auto-record-channel" key={`archive-${channel.id}`}>
-        <div className="auto-record-identity"><strong>{privacy ? `즐겨찾기 채널 ${index + 1}` : channel.name}</strong><span className="auto-record-status">예약 꺼짐</span>
-          <CloudAutomaticChoice model={automatic} target={{ kind: 'channel', provider: 'chzzk', channelId: channel.id }} name={channel.name} privacy={privacy} /></div>
-      </article>)}
       {hasSnapshot && !snapshot.channels.length ? <div className="auto-record-empty">자동으로 녹화할 채널을 등록해 주세요.</div> : null}
     </div>
   </section>;

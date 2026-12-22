@@ -2148,6 +2148,7 @@ mod tests {
     use crate::domain::{ArtifactSha256, DuplicateGalleryRef, GalleryId, SourcePageNumber};
     fn page(number: u32, scene: u64) -> DuplicatePageHash {
         DuplicatePageHash {
+            color_score: None,
             entry_id: "entry-1".into(),
             gallery_id: GalleryId::new(1).unwrap(),
             source_page_number: SourcePageNumber::new(number).unwrap(),

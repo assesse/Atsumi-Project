@@ -1,3 +1,4 @@
+import { RoseSwitch } from '../../components/RoseSwitch';
 import { LoadMoreButton } from "../../components/ListNavigation";
 import { NoSearchMatches, WorkspaceSearchField, WorkspaceSearchAction } from "../../components/WorkspaceSearch";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
@@ -237,10 +238,9 @@ export function SoopDiscovery({ api, active, privacyMode, legacyFavoritesView = 
         </WorkspaceSearchField>
         {!savedOnly && <WorkspaceSearchAction type="submit" disabled={privacyMode} />}
       </form>
-      <div className="workspace-segments soop-browse-scope" role="group" aria-label="탐색 범위">
-        <button type="button" aria-pressed={!savedOnly} onClick={() => setSavedOnly(false)}>전체 탐색</button>
-        <button type="button" aria-pressed={savedOnly} onClick={() => setSavedOnly(true)}>즐겨찾기</button>
-      </div>
+      <RoseSwitch<"search" | "saved"> className="workspace-segments soop-browse-scope" label="탐색 범위"
+        value={savedOnly ? "saved" : "search"} onChange={next => setSavedOnly(next === "saved")}
+        options={[{ value: "search", label: "전체 탐색" }, { value: "saved", label: "즐겨찾기" }]} />
       <div className="soop-search-tabs" role="tablist" hidden={savedOnly}><div className={showHome ? "is-current" : ""}><button type="button" role="tab" aria-selected={showHome} onClick={() => switchTab("")}>홈</button></div>{tabs.map(tab => <div key={tab.id} className={tab.id === selectedTab ? "is-current" : ""}><button type="button" role="tab" aria-selected={tab.id === selectedTab} onClick={() => switchTab(tab.id)}><span>{privacyMode ? "탐색" : tab.title}</span>{tab.loading ? <span className="soop-spinner" aria-label="불러오는 중" /> : null}</button><button type="button" aria-label="탐색 닫기" onClick={() => closeTab(tab.id)}>×</button></div>)}</div>
     {showHome && !privacyMode ? <><div className="soop-home-status"><span>{homeLoading ? <span className="soop-spinner" aria-label="메인 불러오는 중" /> : null}</span><button type="button" aria-label="메인 새로고침" disabled={homeLoading} onClick={() => { homeAttempted.current = false; setHomeRetry(value => value + 1); }}>↻</button></div>{homeError ? <p role="alert">{homeError}</p> : home?.notice ? <p className="soop-feed-notice">{home.notice}</p> : null}</> : null}
     {operationError && !privacyMode ? <p role="alert">{operationError}</p> : null}

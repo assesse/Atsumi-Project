@@ -22,6 +22,18 @@ export function overlapEvidenceKey(review: DownloadOverlapReview, candidate: Dow
     candidate.matchedPages, candidate.existingUniquePages, candidate.incomingUniquePages, candidate.pagePairs]);
 }
 
+/** Scope history to the selected recorded edge. Neither the current inventory nor
+ * a later keeper choice can add rows or turn a recorded pair into a live decision. */
+export function recordedPair(review: DownloadOverlapReview, candidate: DownloadOverlapCandidate): OverlapReviewGroup {
+  const edition: GroupEdition = {
+    key: review.reviewId + ":" + candidate.candidateId, review, candidate,
+    excluded: candidate.existing, keeperIsIncoming: true, action: "remove_existing_continue",
+    keeperCompatible: true, canDecide: false, canBatchExclude: false,
+    status: "uncertain", evidence: overlapEvidenceKey(review, candidate),
+  };
+  return { keeper: review.incoming, editions: [edition], relations: [edition], confirmed: false };
+}
+
 export function buildOverlapReviewGroup(
   review: DownloadOverlapReview, containment?: DownloadOverlapContainmentGroup,
   related: readonly DownloadOverlapReview[] = [],
@@ -89,6 +101,16 @@ export type GroupAlignmentRow = { key: string; scene?: boolean; keeperAi?: boole
 export type GroupDirectRelation = { key: string; review: DownloadOverlapReview; candidate: DownloadOverlapCandidate; evidence: string };
 export type GroupSupplement = Record<string, DownloadOverlapDisplayMatches | undefined>;
 
+
+/** A partial column stays in 추가됨 even when two of its editions match. */
+export function comparisonColumnKind(row: GroupAlignmentRow, editions: readonly GroupEdition[]) {
+  if (!row.keeperPage || editions.some(item => !row.pages[item.key]?.page)) return "unique";
+  // Color is a visual difference even where the grayscale hash was a match.
+  if (editions.some(e => e.candidate.colorPages?.some(([a,b]) =>
+    (e.keeperIsIncoming ? b : a) === row.keeperPage && (e.keeperIsIncoming ? a : b) === row.pages[e.key]?.page))) return "unique";
+  if (row.keeperAi || editions.some(item => row.pages[item.key]?.ai)) return "ai";
+  return "matched";
+}
 
 export function visibleGroupRelations(group: OverlapReviewGroup, editions: readonly GroupEdition[]): GroupDirectRelation[] {
   const ids=new Set([group.keeper.entryId,...editions.filter(e=>e.keeperCompatible).map(e=>e.excluded.entryId)]);

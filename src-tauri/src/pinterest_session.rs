@@ -25,6 +25,8 @@ const MAX_RESULT: usize = 512 * 1024;
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_name: Option<String>,
     pub status: &'static str,
     pub busy: bool,
     pub open: bool,
@@ -35,6 +37,7 @@ impl Default for AccountSnapshot {
     fn default() -> Self {
         Self {
             status: "unknown",
+            account_name: None,
             busy: false,
             open: false,
             generation: 0,
@@ -400,6 +403,9 @@ impl PinterestSession {
         if !value.open {
             value.busy = false;
         }
+        if value.status != "signedIn" || value.busy || value.error.is_some() {
+            value.account_name = None;
+        }
         value.generation = self.generation();
         value
     }
@@ -432,6 +438,7 @@ impl PinterestSession {
         let mut account = self.account.lock().unwrap_or_else(|p| p.into_inner());
         if status != account.status {
             account.generation = self.invalidate_locked();
+            account.account_name = None;
             account.status = status;
         }
         if status == "unknown" {
@@ -801,7 +808,16 @@ impl PinterestSession {
                 return Err(error);
             }
         };
-        let (status, _) = self.proof(generation, value["authenticated"].as_bool())?;
+        let (status, verified) = self.proof(generation, value["authenticated"].as_bool())?;
+        if status == "signedIn" {
+            let _epoch = self.epoch.lock().unwrap_or_else(|p| p.into_inner());
+            if self.generation() != verified { return Err(STALE.into()); }
+            let mut account = self.account.lock().unwrap_or_else(|p| p.into_inner());
+            account.account_name = value["accountName"].as_str()
+                .filter(|name| !name.is_empty() && name.len() <= 100
+                    && name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
+                .map(|name| format!("@{name}"));
+        }
         if status == "unknown" {
             return Ok(false);
         }

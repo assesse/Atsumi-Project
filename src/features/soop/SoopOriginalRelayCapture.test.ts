@@ -20,7 +20,7 @@ const fragment = (marker = 1) => concat(box('moof', 12, marker), box('mdat', 24,
 const flush = async () => { for (let i = 0; i < 60; i++) await Promise.resolve(); };
 
 // These boxes exercise the page observer/IPC, not the native codec admission.
-function fixture(splitTracks = false) {
+function fixture(splitTracks = false, byteArray: Uint8ArrayConstructor = Uint8Array) {
   class Events {
     listeners = new Map<string, Set<() => void>>();
     addEventListener(name: string, fn: () => void) { const set = this.listeners.get(name) ?? new Set(); set.add(fn); this.listeners.set(name, set); }
@@ -60,7 +60,7 @@ function fixture(splitTracks = false) {
     if (m.type.startsWith('relay_')) return window.__atsumiSoopOriginal!.relayReply(m.id, result, replyEpoch);
     window.__atsumiSoopOriginal!.reply(m.id, result); return true;
   }
-  const context = { window, document, location, crypto: { randomUUID: () => crypto.randomUUID() }, Uint8Array, ArrayBuffer, DataView,
+  const context = { window, document, location, crypto: { randomUUID: () => crypto.randomUUID() }, Uint8Array: byteArray, ArrayBuffer, DataView,
     btoa, setTimeout, clearTimeout, setInterval, clearInterval, Date, queueMicrotask, performance: { now: () => 250.5 } };
   runInNewContext(capture, context); runInNewContext(page, context);
   const source = new MediaSource(); video.currentSrc = video.src = Url.createObjectURL(source);
@@ -78,6 +78,22 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
 describe('SOOP independent relay consumer', () => {
+  it('passes exactly the accepted byte view to the native encoder and keeps standard padded base64', async () => {
+    const encode = vi.fn((bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)));
+    class NativeBytes extends Uint8Array { toBase64() { return encode(this); } }
+    const f = fixture(false, NativeBytes);
+    await f.adapter.relayStart(relayId, 1);
+    const bytes = concat(box('moof', 13, 251), box('mdat', 25, 255));
+    const backing = new Uint8Array(bytes.length + 8);
+    backing.set(bytes, 5);
+    f.buffers[0]!.appendBuffer(backing.subarray(5, 5 + bytes.length));
+    await flush();
+    const expected = btoa(String.fromCharCode(...bytes));
+    expect(expected).toMatch(/=$/);
+    expect(f.ofType('relay_append').map(m => m.data)).toEqual([expected]);
+    expect(encode.mock.calls.some(([view]) => view.length === bytes.length)).toBe(true);
+    await f.adapter.relayStop(relayId, 1);
+  });
   it('observes the admitted relay source clock with recording off without changing playback', async () => {
     const f=fixture();await f.adapter.relayStart(relayId,1);f.buffers[0]!.timestampOffset=2;
     expect(f.adapter.relayClockProbe(recordId,relayId,1)).toBe(true);

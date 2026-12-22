@@ -107,6 +107,7 @@ struct Queue {
     event_clock_items: usize,
     event_clock_bytes: usize,
     next: u64,
+    source_closed: bool,
     finish: bool,
     sealed: bool,
     interrupted: bool,
@@ -116,6 +117,7 @@ struct Queue {
 struct Core {
     id: String,
     started: Instant,
+    gift_clocks: Mutex<timing::GiftProbes>,
     assets: Arc<ArchiveAssets>,
     state: Mutex<Queue>,
     wake: Condvar,
@@ -130,7 +132,7 @@ pub(super) struct Sink(Arc<Core>);
 impl Sink {
     pub(super) fn display(&self, bytes:&[u8], received:Instant)->bool {
         let mut q=self.0.state.lock().unwrap_or_else(|p|p.into_inner());
-        if q.finish||bytes.len()>super::soop_display::MAX_CONTROL_BYTES{return false;}
+        if q.finish||q.source_closed||bytes.len()>super::soop_display::MAX_CONTROL_BYTES{return false;}
         if q.control_items>=64 {
             // Preserve ordinary chat capacity. The last queued control becomes
             // explicit Unknown instead of ending the whole public chat sink.
@@ -167,7 +169,7 @@ impl Sink {
     }
     pub(super) fn raw(&self, bytes: &[u8], received: Instant) -> Option<Receipt> {
         let mut q = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
-        if q.finish {
+        if q.finish || q.source_closed {
             return None;
         }
         let Some(next) = q.next.checked_add(1) else {
@@ -197,10 +199,16 @@ impl Sink {
     }
     pub(super) fn partial(&self, reason: Reason) {
         let mut q = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
-        if q.sealed {
+        if q.sealed || q.source_closed {
             return;
         }
         q.partial.get_or_insert(reason);
+    }
+    pub(super) fn close_source(&self) {
+        self.0.state.lock().unwrap_or_else(|p|p.into_inner()).source_closed = true;
+    }
+    pub(super) fn source_closed(&self) -> bool {
+        self.0.state.lock().unwrap_or_else(|p|p.into_inner()).source_closed
     }
     pub(super) fn finish(&self, interrupted: bool) {
         let mut q = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -314,6 +322,7 @@ impl RelayChatLease {
         let core = Arc::new(Core {
             id: id.clone(),
             started: Instant::now(),
+            gift_clocks: Mutex::default(),
             assets,
             state: Mutex::new(Queue {
                 records: VecDeque::new(),
@@ -325,6 +334,7 @@ impl RelayChatLease {
                 timing_bytes: 0,
                 event_clock_items: 0, event_clock_bytes: 0,
                 next: 1,
+                source_closed: false,
                 finish: false,
                 sealed: false,
                 interrupted: false,
@@ -371,6 +381,9 @@ impl RelayChatLease {
     }
     pub(crate) fn native_owner(&self) -> &crate::streaming::relay_status::NativeSidecarOwner { &self.native_owner }
     pub(crate) fn timing(&self) -> timing::RelayTimingSink { self.timing.clone() }
+    pub(crate) fn close_source_events(&self) {
+        if let Some(sink) = &self.sink { self.chat.close_relay_events(sink.id()); }
+    }
     pub(crate) fn begin_finish(&mut self, interrupted: bool) {
         if let Some(sink) = &self.sink {
             self.chat.finish_relay_sink(sink.id(), interrupted);
@@ -614,6 +627,7 @@ mod tests {
             timing_bytes: 0,
                 event_clock_items: 0, event_clock_bytes: 0,
             next: 1,
+            source_closed: false,
             finish: false,
             sealed: false,
             interrupted: false,
@@ -627,7 +641,7 @@ mod tests {
         let root=tempfile::tempdir().unwrap();
         // The real queue is deliberately held without its writer consuming it.
         // An in-flight control still owns its credit after it leaves the deque.
-        let sink=Sink(Arc::new(Core{id:uuid::Uuid::new_v4().to_string(),started:Instant::now(),assets:ArchiveAssets::new(root.path()).unwrap(),
+        let sink=Sink(Arc::new(Core{id:uuid::Uuid::new_v4().to_string(),started:Instant::now(),gift_clocks:Mutex::default(),assets:ArchiveAssets::new(root.path()).unwrap(),
             state:Mutex::new(queue()),wake:Condvar::new(),handle:Mutex::new(None),joined:AtomicBool::new(false),timing_incomplete:AtomicBool::new(false),fail_write:AtomicBool::new(false)}));
         let control=Control{format:FORMAT.into(),receiver_id:uuid::Uuid::new_v4().to_string(),document_epoch:1,sequence:1,received_at_ms:1_700_000_000_000,observed_at_ms:Some(1_700_000_000_000),initial:false,
             values:Values{show_emoticons:Some(true),..Default::default()},basis:Evidence{show_emoticons:Some(Basis::Dom),..Default::default()},palette:None,palette_incomplete:false,surface:None,surface_incomplete:false};
@@ -643,6 +657,27 @@ mod tests {
         assert!(!q.finish);assert!(q.failure.is_none());assert_eq!(q.items,QUEUE_ITEMS);assert_eq!(q.control_items,64);assert!(q.control_bytes<=64*2048);
         let last=q.records.iter().rev().find(|r|r.display_control).unwrap();let value:serde_json::Value=serde_json::from_slice(&last.bytes).unwrap();
         let unknown=Control::parse(&value).unwrap();assert_eq!(unknown.values,Values::default());assert!(unknown.palette.is_none());assert!(!unknown.palette_incomplete);assert!(held.display_control);
+    }
+    #[test]
+    fn closing_the_picture_seals_new_chat_without_closing_transport_timing() {
+        let (mut lease, _root) = test_fixture();
+        let sink = lease.sink.as_ref().unwrap().clone();
+        assert!(sink.raw(b"{}",Instant::now()).is_some());
+        lease.close_source_events();
+        assert!(sink.raw(b"{}",Instant::now()).is_none());
+        assert!(!sink.display(b"{}",Instant::now()));
+        assert!(!sink.0.state.lock().unwrap().finish);
+        lease.begin_finish(false);
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(summary) = lease.poll_join().unwrap() {
+                assert_eq!(summary.raw_rows,1);
+                assert!(!summary.interrupted);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
     }
     #[test]
     fn dequeued_payload_keeps_credit_until_writer_finishes() {

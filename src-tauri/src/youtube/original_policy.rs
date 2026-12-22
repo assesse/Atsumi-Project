@@ -135,6 +135,11 @@ pub(super) fn ack_expired(since:Instant,now:Instant,stopping:bool)->bool{now.sat
 pub(super) fn sequence_newer(last:u64,incoming:u64)->bool{incoming>last&&incoming<=9_007_199_254_740_991}
 #[derive(Default)]pub(super) struct AccountObservation{pub value:Option<bool>,pub revision:u64}
 impl AccountObservation{
+    pub fn observe_explore(&mut self, revision: u64, value: bool) -> Option<u64> {
+        if revision != self.revision { return None; }
+        if self.value != Some(value) { self.confirm(value); }
+        Some(self.revision)
+    }
     pub fn confirm(&mut self,value:bool){self.revision=self.revision.saturating_add(1);self.value=Some(value);}
     pub fn observe(&mut self,revision:u64,value:bool){if revision==self.revision{self.value=Some(value);}}
 }
@@ -150,6 +155,17 @@ pub(super) fn validate_envelope(source:&str,label:&str,expected:&str,video:&str,
 }
 #[cfg(test)]mod tests {
     use super::*;
+    #[test]
+    fn explore_revision_guards_newer_youtube_signin_and_logout() {
+        let mut state = AccountObservation::default();
+        let revision = state.observe_explore(0, true).unwrap();
+        assert_eq!(state.observe_explore(revision, true), Some(revision));
+        assert_eq!(state.observe_explore(0, false), None);
+        assert_eq!(state.value, Some(true));
+        state.confirm(false);
+        assert_eq!(state.observe_explore(revision, true), None);
+        assert_eq!(state.value, Some(false));
+    }
     #[test]fn exact_documents_and_case_sensitive_video_identity(){
         let id="AbCdEf123_-";let url=player_url(id,id).unwrap();assert!(matches_player(&url,id,id));assert!(!matches_player(&url,"abcdef123_-","abcdef123_-"));
         assert!(matches_document(&chat_url(id).unwrap(),id,true));

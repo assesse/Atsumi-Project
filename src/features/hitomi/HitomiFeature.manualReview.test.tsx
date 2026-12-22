@@ -32,14 +32,14 @@ async function mountReviews() {
   const decision=vi.spyOn(backend,'downloadOverlapDecisionApply').mockImplementation(req=>gates[req.reviewId==='first'?0:1]!.promise);
   const resolve = vi.fn((_request: ThumbnailRequest): ThumbnailAsset | Promise<ThumbnailAsset> =>
     ({ kind: "missing" as const, reason: "fixture" }));
-  const thumbnails=new ThumbnailClient({ resolve });
+  const thumbnails=new ThumbnailClient({ resolve, restoreReviewImage: (_key, image) => ({ ...image, kind: "image", url: "blob:second" }) });
   const container=document.createElement('div');document.body.append(container);const root=createRoot(container);
   disposers.push(async()=>{await act(async()=>root.unmount());thumbnails.dispose();container.remove();});
   await act(async()=>root.render(<ThumbnailProvider client={thumbnails}><AppShell api={backend}><HitomiFeature active>{bridge=><>{bridge.workspace}<button onClick={bridge.onActivity}>fixture activity</button></>}</HitomiFeature></AppShell></ThumbnailProvider>));
   const flush=async()=>act(async()=>{await new Promise(r=>setTimeout(r,30));});
   const button=(text:string)=>[...container.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent?.trim().endsWith(text));
   const click=async(text:string)=>{expect(button(text),text+" buttons="+[...container.querySelectorAll("button")].map(b=>b.textContent).join(" | ")).toBeDefined();await act(async()=>button(text)!.click());};
-  await flush();await click('fixture activity');await click('자동분류 검토');
+  await flush();await click('fixture activity');await click('판본 분석');
   const finish=(index:number)=>{
     const completed={...reviews[index]!,state:'resolved' as const,revision:5,candidates:reviews[index]!.candidates.map(c=>({...c,decision:'keep_both' as const}))};
     reviews[index]=completed;
@@ -57,7 +57,7 @@ it("waits for the current comparison and hands off its one prepared successor wi
     const k = request.key;
     if (k.kind !== "overlap-review-page") return { kind: "missing", reason: "fixture" };
     return k.reviewId === "first" ? first.promise
-      : { kind: "image", url: "blob:second", width: 100, height: 150 };
+      : { kind: "image", url: "blob:second", width: 100, height: 150, blob: new Blob(["fixture"]) };
   });
   const second = () => resolve.mock.calls.filter(([r]) => r.key.kind === "overlap-review-page" && r.key.reviewId === "second");
   await click("검토 필요 목록");
@@ -75,6 +75,8 @@ it("waits for the current comparison and hands off its one prepared successor wi
   await act(async () => modal.querySelector<HTMLButtonElement>('[aria-label="다음 검토"]')!.click());
   await flush(); await flush();
   expect(modal).toHaveTextContent("Second current review");
+  expect(modal.querySelectorAll('.overlap-group-grid-cell img[src="blob:second"]')).toHaveLength(2);
+    await click("동일함");
   expect(modal.querySelectorAll('.overlap-group-grid-cell img[src="blob:second"]')).toHaveLength(10);
   expect(backend.downloadOverlapDisplayMatches).toHaveBeenCalledTimes(2);
   expect(second()).toHaveLength(10);
@@ -87,12 +89,12 @@ it.each([{firstFails:true,background:false},{firstFails:false,background:false},
   await click('검토 필요 목록');await flush();
   const dialog=container.querySelector<HTMLDialogElement>('dialog.download-overlap-dialog')!;
   expect(dialog).not.toBeNull();expect(dialog.textContent).toContain('New edition');
-  await click('1개 적용');await flush();
+  await click('1개 적용하기');await flush();
   expect(decision).toHaveBeenCalledTimes(1);
   expect(container.querySelector('dialog.download-overlap-dialog')).toBe(dialog);
   expect(dialog.textContent).toContain('Second current review');expect(dialog.open).toBe(true);
-  expect(button('1개 적용')).toBeEnabled();expect(dialog.textContent).toContain('적용 중 1개');
-  await click('1개 적용');await flush();
+  expect(button('1개 적용하기')).toBeEnabled();expect(dialog.textContent).toContain('적용 중 1개');
+  await click('1개 적용하기');await flush();
   expect(decision).toHaveBeenCalledTimes(1);expect(dialog.textContent).toContain('적용 중 2개');
   if(background){
     await act(async()=>dialog.querySelector<HTMLButtonElement>('button[aria-label="닫기"]')!.click());
@@ -110,7 +112,7 @@ it.each([{firstFails:true,background:false},{firstFails:false,background:false},
     }
     expect(dialog.textContent).toContain('New edition');expect(dialog.textContent).toContain('Synthetic verification failure');
     expect(container.querySelector('dialog.download-overlap-dialog')).toBe(dialog);expect(dialog.open).toBe(true);
-    expect(button('1개 적용')).toBeEnabled();
+    expect(button('1개 적용하기')).toBeEnabled();
   }else{
     for(let attempt=0;dialog.isConnected && dialog.open && attempt<50;attempt++)await flush();
     expect(container.querySelector("dialog.download-overlap-dialog[open]")).toBeNull();expect(container.textContent).toContain('수동 검토를 마쳤습니다.');
@@ -118,15 +120,35 @@ it.each([{firstFails:true,background:false},{firstFails:false,background:false},
 
 },20000);
 
-it.each(['complete', 'failure', 'queue'] as const)('keeps AI comparisons and the scrolled activity list independent of standalone work (%s)', async scenario => {
-  const { container, reviews, decision, gates, click, flush, finish } = await mountReviews();
+it.each(['complete', 'failure', 'queue', 'proposal', 'color'] as const)('auto-advances AI comparisons while keeping the scrolled activity list and pending choices independent (%s)', async scenario => {
+  const { container, reviews, decision, gates, click, button, flush, finish } = await mountReviews();
+  const withAdvice = scenario === 'proposal' || scenario === 'color';
+  if (withAdvice) {
+    const second = reviews[1]!.candidates[0]!;
+    second.existing.galleryId = galleryId(101);
+    second.existing.title = 'Second (decensored)';
+    second.colorPending = true;
+    vi.mocked(backend.downloadOverlapReviewGet).mockImplementation(async (id, snapshot, inspect) => {
+      const data = structuredClone(reviews.find(r => r.reviewId === id)!);
+      if (id === 'second' && snapshot && inspect) {
+        const c = data.candidates[0]!;
+        c.colorPending = false;
+        if (scenario === 'color') c.colorIncoming = false;
+      }
+      return { ok: true, data };
+    });
+  }
   const runtime = backend.runtime;
   Object.defineProperty(backend, 'runtime', { value: 'tauri', configurable: true });
   disposers.push(async () => { Object.defineProperty(backend, 'runtime', { value: runtime, configurable: true, writable: true }); });
   const preview = vi.spyOn(overlapAi, 'preview').mockImplementation(async () => {
     const rows = reviews.filter(r => r.state === 'pending').map(r => ({
       reviewId:r.reviewId, revision:r.revision, candidateId:r.candidates[0]!.candidateId, a:r.candidates[0]!.existing.galleryId,
-      b:r.incoming.galleryId, aUnique:0,bUnique:2,matched:4,category:'extra' as const,ai:false,model:null,reason:'fixture',tokens:null,pages:[],
+      b:r.incoming.galleryId, aUnique:0,bUnique:2,matched:4,category:withAdvice ? 'exclusive' as const : 'extra' as const,ai:withAdvice,model:null,reason:'fixture',tokens:null,
+      pages:withAdvice ? [
+        {side:'B' as const,number:5,category:'exclusive' as const,peer:null,confidence:96,reason:'고유 장면'},
+        {side:'B' as const,number:6,category:'extra' as const,peer:null,confidence:97,reason:'후기'},
+      ] : [],
     }));
     return {
       rows,reviewIds:rows.map(row=>row.reviewId),counts:{extra:rows.length},filtered:rows.length,
@@ -138,7 +160,7 @@ it.each(['complete', 'failure', 'queue'] as const)('keeps AI comparisons and the
   // Rerender the feature with the desktop entry point enabled.
   await click('fixture activity');
   await click('fixture activity');
-  await click('AI 분류');
+  expect(button('검토 대기')).toHaveAttribute('aria-pressed', 'true');
   const settlePreview = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 190)); });
   await settlePreview();
   const panel = container.querySelector<HTMLElement>('.activity-panel-content')!;
@@ -162,24 +184,46 @@ it.each(['complete', 'failure', 'queue'] as const)('keeps AI comparisons and the
   expectDrawer();
   expect(preview).toHaveBeenCalledTimes(1);
   await compare(0);
+  if (withAdvice) {
+    expect(dialog().querySelector('[aria-label="#100 남길 범위"]')).toHaveAttribute('data-mode','remove');
+    expect(dialog()).toHaveTextContent('추천 해제');
+  }
   if (scenario === 'failure') {
     const remove = [...dialog().querySelectorAll<HTMLButtonElement>('[aria-label="#200 남길 범위"] button')].find(b => b.textContent==='제거')!;
     await act(async () => remove.click());
   }
-  await click('1개 적용');
+  await click('1개 적용하기');
   await flush();
   expect(decision).toHaveBeenCalledTimes(1);
   expectDrawer();
   expect(panel.querySelector('.ai-results article')).toHaveTextContent('적용 중');
-  expect(dialog()).toBeNull();
-  await compare(0);
-  expect(dialog().querySelector('.overlap-group-actions .primary-button')).toBeDisabled();
-  await close();
-  await compare(1);
+  expect(window.confirm).not.toHaveBeenCalled();
+  expect(dialog()).toHaveTextContent("Second current review");
+  if (withAdvice) {
+    // The first approval is still waiting on gates[0]. Reopening must not be needed.
+    if (scenario === 'proposal') {
+      expect(dialog()).toHaveTextContent('추천 해제');
+      expect(dialog().querySelector('[aria-label="#201 남길 범위"]')).toHaveAttribute('data-mode','partial');
+      expect(dialog().querySelectorAll('[data-merge-state="source"]')).toHaveLength(1);
+      await click('추천 해제');
+    } else {
+      expect(dialog()).toHaveTextContent('채색 차이');
+      expect(dialog()).not.toHaveTextContent('추천 해제');
+      expect(dialog().querySelector('[data-mode="remove"], [data-mode="partial"]')).toBeNull();
+    }
+    expect(backend.downloadOverlapReviewGet).toHaveBeenCalledWith('second', true, true);
+  }
+  if (scenario === 'complete') {
+    await close();
+    await compare(0);
+    expect(dialog().querySelector('.overlap-group-actions .primary-button')).toBeDisabled();
+    await close();
+    await compare(1);
+  }
   expect(backend.downloadOverlapReviewGet).toHaveBeenCalledWith("second", true);
   expect(dialog().querySelector('.overlap-group-actions .primary-button')).toBeEnabled();
   if (scenario === 'queue') {
-    await click('1개 적용');
+    await click('1개 적용하기');
     await flush();
     expect(decision).toHaveBeenCalledTimes(1);
     expect(container.querySelector('.overlap-batch-status')).toHaveTextContent('대기 1건');
@@ -198,7 +242,11 @@ it.each(['complete', 'failure', 'queue'] as const)('keeps AI comparisons and the
   } else {
     expect(dialog()).toHaveTextContent('Second current review');
     expect(dialog()).not.toHaveTextContent('Synthetic verification failure');
-    expect(dialog().querySelector('.download-overlap-page-filter')).toHaveAttribute('aria-pressed','false');
+    if (scenario === 'proposal') {
+      expect(dialog()).toHaveTextContent('추천 복원');
+      expect(dialog().querySelector('[aria-label="#201 남길 범위"]')).toHaveAttribute('data-mode','keep');
+    }
+    expect(dialog().querySelector('.download-overlap-page-filter')).toHaveAttribute('aria-pressed','true');
     await close();
     if (scenario === 'failure') {
       expect(container.querySelector('.overlap-batch-status')).toHaveTextContent('Synthetic verification failure');

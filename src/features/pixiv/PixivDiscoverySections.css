@@ -1,7 +1,38 @@
-.pixiv-home-categories{display:flex;gap:6px;align-items:center;margin:0 0 18px;border-bottom:1px solid var(--border,#47414e);min-width:0}
-.pixiv-home-categories>button{height:38px;border:0;border-radius:0;background:transparent;min-width:70px;padding:10px 14px;border-bottom:2px solid transparent}
-.pixiv-home-categories>button[aria-current=page]{border-bottom-color:var(--accent,#df91ac);color:var(--accent,#df91ac);font-weight:600}
-.pixiv-home-categories>.pixiv-home-refresh{margin-left:auto;min-width:38px;width:38px;padding:0;border:0;display:grid;place-items:center}
+.pixiv-home-categories {
+  display: flex;
+  gap: var(--tool-gap);
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  margin-bottom: 18px;
+}
+.pixiv-workspace .pixiv-home-categories > button {
+  display: inline-grid;
+  place-items: center;
+  height: var(--tool-height);
+  min-width: 54px;
+  padding: 0 var(--tool-inset);
+  color: var(--text-soft);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--tool-radius);
+  font: inherit;
+  font-size: var(--tool-size);
+  font-weight: 500;
+}
+.pixiv-workspace .pixiv-home-categories > button:enabled:hover { background: var(--surface-hover); }
+.pixiv-workspace .pixiv-home-categories > button[aria-current=page] {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary-strong);
+  font-weight: 700;
+}
+.pixiv-workspace .pixiv-home-categories > .pixiv-home-refresh {
+  margin-left: auto;
+  min-width: var(--tool-height);
+  width: var(--tool-height);
+  padding: 0;
+}
 .pixiv-discovery-sections{min-width:0}
 .pixiv-discovery-section{margin:0 0 32px;min-width:0}
 .pixiv-discovery-section>header{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;margin:0 0 14px}
@@ -27,4 +58,4 @@
 .pixiv-search-panel .pixiv-discovery-tags>div{display:block}
 .pixiv-search-panel .pixiv-discovery-tags>div>span{display:block;margin-bottom:8px;color:inherit;font-weight:600}
 .pixiv-search-panel .pixiv-panel-empty{margin:0;font-size:14px;color:var(--text-muted,#b9b0c3)}
-@media(max-width:600px){.pixiv-discovery-section{margin-bottom:24px}.pixiv-home-categories>button{min-width:56px;padding:10px}.pixiv-search-panel{padding:12px}}
+@media(max-width:600px){.pixiv-discovery-section{margin-bottom:24px}.pixiv-search-panel{padding:12px}}

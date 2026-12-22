@@ -87,6 +87,115 @@ fn matched_scenes(f: &Finding, label: Option<&str>, a: u32, b: u32) -> Vec<(u32,
     }
 }
 
+// Count all pending edges touching either gallery, including the reverse direction.
+// A third edition could still depend on the proposed loser.
+fn isolated(db: &Connection, c: &DownloadOverlapCandidate, b: &DownloadOverlapGalleryRef) -> bool {
+    db.query_row("SELECT EXISTS(SELECT 1 FROM download_entries WHERE entry_id=?1 AND gallery_id=?2 AND state='completed')
+        AND NOT EXISTS(SELECT 1 FROM download_overlap_candidates x
+        JOIN download_overlap_reviews r USING(review_id)
+        WHERE r.state='pending' AND x.decision IS NULL AND x.candidate_id<>?4
+        AND (x.existing_gallery_id IN (?2,?3) OR r.incoming_gallery_id IN (?2,?3)))",
+        rusqlite::params![c.existing.entry_id,c.existing.gallery_id.get(),b.gallery_id.get(),c.candidate_id],
+        |r|r.get(0)).unwrap_or(false)
+}
+
+// Counts alone are insufficient: a repeated or displaced page must not stand
+// in for a missing page. Check actual indexed file digests, never decode here.
+fn exact_containment(
+    db: &Connection,
+    c: &DownloadOverlapCandidate,
+    b: &DownloadOverlapGalleryRef,
+) -> bool {
+    let a = &c.existing;
+    let small = a.page_count.min(b.page_count);
+    if small == 0
+        || a.page_count == b.page_count
+        || c.exact_pages != small
+        || c.matched_pages != small
+        || c.page_pairs.len() != small as usize
+        || c.existing_unique_pages != a.page_count - small
+        || c.incoming_unique_pages != b.page_count - small
+        || !(0.85..=1.).contains(&c.confidence)
+        || overlap_edition_preference(&a.title) != overlap_edition_preference(&b.title)
+        || !isolated(db, c, b)
+    {
+        return false;
+    }
+    let Ok(mut stmt)=db.prepare_cached("SELECT EXISTS(SELECT 1 FROM download_pages a JOIN download_pages b ON a.sha256=b.sha256
+        WHERE a.entry_id=?1 AND b.entry_id=?2 AND a.source_page_number=?3 AND b.source_page_number=?4
+        AND a.state='present' AND b.state='present' AND a.excluded=0 AND b.excluded=0 AND length(a.sha256)=64)") else {return false;};
+    let (mut x, mut y) = (0, 0);
+    for p in &c.page_pairs {
+        if !p.exact_sha256
+            || p.existing_source_page <= x
+            || p.incoming_source_page <= y
+            || p.existing_source_page > a.page_count
+            || p.incoming_source_page > b.page_count
+        {
+            return false;
+        }
+        (x, y) = (p.existing_source_page, p.incoming_source_page);
+        if !stmt
+            .query_row(rusqlite::params![a.entry_id, b.entry_id, x, y], |r| {
+                r.get::<_, bool>(0)
+            })
+            .unwrap_or(false)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn exclusive_keeper(
+    db: &Connection,
+    c: &DownloadOverlapCandidate,
+    b: &DownloadOverlapGalleryRef,
+    f: &Finding,
+) -> Option<bool> {
+    if !f.ai
+        || f.category != Category::Exclusive
+        || c.matched_pages < 4
+        || !(0.85..=1.).contains(&c.confidence)
+        || c.page_pairs
+            .iter()
+            .filter(|p| !p.low_information || p.exact_sha256)
+            .count()
+            * 4
+            < c.matched_pages as usize * 3
+        || !isolated(db, c, b)
+    {
+        return None;
+    }
+    let mut winner = None;
+    for p in &f.pages {
+        if !(95..=100).contains(&p.confidence) {
+            return None;
+        }
+        match p.category {
+            Category::Exclusive if p.peer.is_none() => {
+                let incoming = p.side == 'B';
+                if winner
+                    .replace(incoming)
+                    .is_some_and(|previous| previous != incoming)
+                {
+                    return None;
+                }
+            }
+            Category::Extra if p.peer.is_none() => {}
+            Category::Same if p.peer.is_some() => {}
+            _ => return None,
+        }
+    }
+    let incoming = winner?;
+    let a_rank = overlap_edition_preference(&c.existing.title);
+    let b_rank = overlap_edition_preference(&b.title);
+    if (incoming && a_rank > b_rank) || (!incoming && b_rank > a_rank) {
+        return None;
+    }
+    Some(incoming)
+}
+
 fn published(db: &Connection, gallery: i64) -> Option<i64> {
     db.query_row(
         "SELECT published_rank FROM galleries WHERE gallery_id=?1",
@@ -130,6 +239,19 @@ fn prefer(
     }
 }
 
+/// Upper bound only. Actual reading eligibility also requires body coverage
+/// and a current, successful AI finding in enrich().
+pub(super) fn reading_tie(c: &DownloadOverlapCandidate, b: &DownloadOverlapGalleryRef) -> bool {
+    let a = &c.existing;
+    a.page_count == b.page_count
+        && a.language.is_some()
+        && a.language == b.language
+        && a.gallery_id != b.gallery_id
+        && a.entry_id != b.entry_id
+        && overlap_artists_intersect(&a.artists, &b.artists)
+        && overlap_edition_preference(&a.title) == overlap_edition_preference(&b.title)
+}
+
 pub(crate) fn enrich(db: &Connection, review: &mut DownloadOverlapReview) {
     if review.profile_version != DUPLICATE_HASH_PROFILE_VERSION
         || review.policy_version != DOWNLOAD_OVERLAP_POLICY_VERSION
@@ -138,6 +260,7 @@ pub(crate) fn enrich(db: &Connection, review: &mut DownloadOverlapReview) {
     {
         return;
     }
+    let only_pair = review.candidates.len() == 1;
     for candidate in &mut review.candidates {
         let pending =
             review.state == DownloadOverlapReviewState::Pending && candidate.decision.is_none();
@@ -146,24 +269,27 @@ pub(crate) fn enrich(db: &Connection, review: &mut DownloadOverlapReview) {
         let revision = if pending {
             review.revision
         } else {
-            // History badges must refer to the pre-decision evidence key.
-            let Some(revision) = review
+            // Manual decisions have no feature JSON. Use the authoritative revision
+            // of this pair, never the latest result for a shared gallery.
+            let Some(decision) = review
                 .decisions
                 .iter()
-                .find(|d| d.candidate_id.as_ref() == Some(&candidate.candidate_id))
-                .and_then(|d| d.feature_snapshot_json.as_deref())
-                .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
-                .and_then(|value| value.get("reviewRevision")?.as_u64())
+                .filter(|d| {
+                    d.candidate_id.as_ref() == Some(&candidate.candidate_id)
+                        || (d.candidate_id.is_none() && only_pair)
+                })
+                .max_by_key(|d| d.review_revision)
             else {
                 continue;
             };
-            revision
+            decision.review_revision
         };
         let finding = if candidate.existing_unique_pages > 0 || candidate.incoming_unique_pages > 0
         {
             saved_finding(
                 db,
                 &Pair {
+                    color_incoming: None,
                     review: review.review_id.clone(),
                     candidate: candidate.candidate_id.clone(),
                     revision,
@@ -193,12 +319,15 @@ pub(crate) fn enrich(db: &Connection, review: &mut DownloadOverlapReview) {
                 candidate.incoming_unique_pages,
             );
             candidate.personal_scene = label.is_some() && !candidate.ai_pairs.is_empty();
-            if pending && f.ai && label.is_none() {
+            if f.ai && label.is_none() {
                 candidate.ai_finding = Some(Box::new(f.clone()));
+            } else if f.ai {
+                candidate.personal_category = label.and_then(|value| {
+                    serde_json::from_value(serde_json::Value::String(value.into())).ok()
+                });
             }
         }
         if !pending
-            || (a.page_count != b.page_count && result.is_none())
             || a.language.is_none()
             || a.language != b.language
             || !overlap_artists_intersect(&a.artists, &b.artists)
@@ -207,14 +336,45 @@ pub(crate) fn enrich(db: &Connection, review: &mut DownloadOverlapReview) {
         {
             continue;
         }
-        if let Some(body) = body_coverage(db, candidate, b, review.profile_version, result, label) {
+        if result.is_none() && label.is_none() && exact_containment(db, candidate, b) {
+            let mut choice = prefer(db, a, b, None, candidate.matched_pages);
+            choice.reason = "exact_containment";
+            candidate.edition_choice = Some(choice);
+            candidate.trusted_match = true;
+            continue;
+        }
+        if a.page_count != b.page_count && result.is_none() {
+            continue;
+        }
+        let exclusive = result.filter(|f| label.is_none() && f.category == Category::Exclusive);
+        let keep = exclusive.and_then(|f| exclusive_keeper(db, candidate, b, f));
+        if exclusive.is_some() && keep.is_none() {
+            continue;
+        }
+        if let Some(body) = body_coverage(
+            db,
+            candidate,
+            b,
+            review.profile_version,
+            result,
+            label,
+            keep,
+        ) {
+            if let Some(incoming) = keep {
+                candidate.edition_choice = Some(DownloadOverlapEditionChoice {
+                    incoming,
+                    reason: "ai_containment",
+                    matched_body_pages: body,
+                    existing_extras: a.page_count - body,
+                    incoming_extras: b.page_count - body,
+                });
+                candidate.trusted_match = true;
+                continue;
+            }
             let mut reading = None;
             // Only comparisons originally sent for manual review can request a
             // second paid opinion. Identical files have no typography to compare.
-            if let Some(f) = result.filter(|f| {
-                f.ai && a.page_count == b.page_count
-                    && overlap_edition_preference(&a.title) == overlap_edition_preference(&b.title)
-            }) {
+            if let Some(f) = result.filter(|f| f.ai && reading_tie(candidate, b)) {
                 let sample = super::readability::samples(candidate);
                 if !sample.is_empty() {
                     match &f.readability {
@@ -222,12 +382,17 @@ pub(crate) fn enrich(db: &Connection, review: &mut DownloadOverlapReview) {
                             candidate.readability_sample = sample;
                             continue;
                         }
-                        Some(r) if r.samples == sample && (85..=100).contains(&r.confidence) => {
-                            reading = match r.choice {
-                                super::readability::Choice::Existing => Some(false),
-                                super::readability::Choice::Incoming => Some(true),
-                                super::readability::Choice::Tie => None,
-                                super::readability::Choice::Unsure => continue,
+                        Some(r) if r.samples == sample && r.needs_scores() => {
+                            candidate.readability_sample = sample;
+                            continue;
+                        }
+                        Some(r) if r.samples == sample => {
+                            use super::readability::Choice;
+                            reading = match r.verified_choice() {
+                                Some(Choice::Existing) => Some(false),
+                                Some(Choice::Incoming) => Some(true),
+                                Some(Choice::Tie) => None,
+                                Some(Choice::Unsure) | None => continue,
                             };
                         }
                         Some(_) => continue,
@@ -249,6 +414,7 @@ fn body_coverage(
     profile: u32,
     finding: Option<&Finding>,
     label: Option<&str>,
+    exclusive: Option<bool>,
 ) -> Option<u32> {
     let n = c.existing.page_count;
     let m = incoming.page_count;
@@ -305,6 +471,7 @@ fn body_coverage(
     let mut body = left.len() as u32;
     if let Some(f) = finding.filter(|f| f.ai) {
         if label.is_none()
+            && exclusive.is_none()
             && !matches!(
                 f.category,
                 Category::Same | Category::Variant | Category::Extra
@@ -337,6 +504,7 @@ fn body_coverage(
             }
             match p.category {
                 Category::Extra if p.peer.is_none() => {}
+                Category::Exclusive if p.peer.is_none() && exclusive == Some(p.side == 'B') => {}
                 Category::Same | Category::Variant
                     if c.ai_pairs.iter().any(|&(x, y)| {
                         let (local, peer) = if p.side == 'A' { (x, y) } else { (y, x) };

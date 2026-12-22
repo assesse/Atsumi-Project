@@ -1,3 +1,4 @@
+import { RoseSwitch } from "../../components/RoseSwitch";
 import { type ReactNode, type Ref } from "react";
 import type { OfficialBrowserSnapshot } from "../../api/officialBrowser";
 import type { LiveChannelsApi } from "../../api/liveChannels";
@@ -55,10 +56,13 @@ function ConnectionSetupForm(props: Props) {
   const options = props.mode === "mado" ? typeof props.options === "function" ? props.options(channelNames) : props.options : null;
   return <div className="official-browser-setup-card connection-setup" data-tour="chzzk-connection" data-native-dialog-surface="true">
     <div className="connection-setup-heading">
-      {props.unified ? <strong>방송 보기</strong> : <div className="streaming-watch-modes" role="group" aria-label="시청 모드">
-        <button type="button" aria-pressed={props.mode === "general"} disabled={props.modeDisabled} onClick={() => props.onMode("general")}>일반모드</button>
-        <button type="button" data-tour="chzzk-mado-mode" aria-pressed={props.mode === "mado"} disabled={props.modeDisabled} onClick={() => props.onMode("mado")}>마도모드</button>
-      </div>}
+      {props.unified ? <strong>방송 보기</strong> : <RoseSwitch<ConnectionMode>
+        className="streaming-watch-modes" label="시청 모드" value={props.mode}
+        onChange={props.onMode} onReselect={props.onMode}
+        options={[
+          { value: "general", label: "일반모드", disabled: props.modeDisabled },
+          { value: "mado", label: "마도모드", disabled: props.modeDisabled, tour: "chzzk-mado-mode" },
+        ]} />}
       <ConnectionHelp>
       <p>주소 입력 후 시청 시작 · +로 최대 4개</p>
       <p>그리드 없이 직접 재생</p>

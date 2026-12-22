@@ -34,6 +34,7 @@ impl RelayTimingSink {
     pub(crate) fn event_clock(&self,input:EventClock,now:Instant)->bool {
         let mut s=self.state.lock().unwrap_or_else(|p|p.into_inner());
         if s.ended||!input.valid(&s.binding){return false;}
+        if self.core.state.lock().unwrap_or_else(|p|p.into_inner()).source_closed { return false; }
         let Some(received)=self.ns(now) else {self.incomplete();return false;};
         if s.events.sequence.is_some_and(|last|input.sequence<=last)
             ||s.events.performance.is_some_and(|last|input.sample.performance_now_ms<last)
@@ -56,7 +57,7 @@ impl RelayTimingSink {
         let Ok(bytes)=serde_json::to_vec(&json!({"version":1,"sequence":s.sequence,"kind":"soop_event_clock","binding":s.binding,"data":data}))
             else {self.incomplete();return false;};
         let mut q=self.core.state.lock().unwrap_or_else(|p|p.into_inner());
-        if q.finish||q.sealed{return false;}
+        if q.finish||q.sealed||q.source_closed{return false;}
         if bytes.len()>EVENT_ROW_BYTES||q.event_clock_items>=EVENT_ITEMS||q.event_clock_bytes+bytes.len()>EVENT_BYTES {
             self.incomplete();return false;
         }

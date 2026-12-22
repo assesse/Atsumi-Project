@@ -169,6 +169,7 @@ export function DropdownSelect<T extends string>({
           ref={menu}
           id={listboxId}
           className="atsumi-dropdown-menu"
+          data-variant={variant}
           role="listbox"
           aria-label={ariaLabel}
           style={{

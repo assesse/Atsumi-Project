@@ -9,6 +9,9 @@ use uuid::Uuid;
 #[path="relay_chat_event_clock.rs"]
 mod event_clock;
 pub(crate) use event_clock::EventClock;
+#[path="relay_chat_gift_clock.rs"]
+mod gift_clock;
+pub(super) use gift_clock::GiftProbes;
 
 const ITEMS:usize=8;
 const BYTES:usize=32*1024;

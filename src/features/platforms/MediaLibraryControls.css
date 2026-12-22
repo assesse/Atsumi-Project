@@ -1,17 +1,19 @@
 /* Compact header tools. Keep the actual job list out of the layout flow. */
 .library-toolbar .library-tools, .library-tools, .library-work-heading {
-  display:flex; align-items:center; flex-wrap:wrap; gap:7px; margin-left:auto; justify-content:flex-end
+  display:flex; align-items:center; flex-wrap:wrap; gap:var(--tool-gap); margin-left:auto; justify-content:flex-end
 }
 .library-tools button.library-icon, .library-work-heading button.library-icon,
 .recording-library .recording-library-selection button.library-icon, .platform-media-library .media-selection button.library-icon {
   display:inline-grid;place-items:center;position:relative;padding:0;box-sizing:border-box;
-  width:34px;min-width:34px;height:34px;min-height:34px;flex:0 0 34px;line-height:1;
-  background:var(--surface-soft);color:var(--text);border:1px solid var(--line);border-radius:9px;cursor:pointer
+  width:var(--tool-height);min-width:var(--tool-height);height:var(--tool-height);min-height:var(--tool-height);flex:none;line-height:1;
+  background:var(--surface);color:var(--text-soft);border:1px solid var(--line);border-radius:var(--tool-radius);cursor:pointer
 }
-button.library-icon svg {display:block;pointer-events:none}
+.library-work-heading button.library-icon {width:32px;min-width:32px;height:32px;min-height:32px}
+button.library-icon svg {display:block;width:18px;height:18px;pointer-events:none}
 button.library-icon:disabled {opacity:.45;cursor:default}
-.library-tools button.library-icon:is(:hover:not(:disabled),[aria-expanded=true]),
-.library-icon[data-icon=delete]:not(:disabled) {color:var(--primary);background:var(--primary-soft)}
+.library-tools button.library-icon:enabled:hover {color:var(--text);background:var(--surface-hover);border-color:var(--line-strong)}
+.library-tools button.library-icon[aria-expanded=true] {color:var(--primary-strong);background:var(--primary-soft);border-color:var(--primary)}
+.library-tools button.library-icon[data-icon=delete]:enabled {color:var(--danger);background:var(--danger-bg)}
 button.library-icon .library-icon-count {
   display:grid;place-items:center;position:absolute;top:-5px;right:-5px;min-width:16px;height:16px;
   padding:0 3px;box-sizing:border-box;font-size:11px;font-weight:700;line-height:1;border-radius:20px;
@@ -27,18 +29,14 @@ button.library-icon .library-icon-count {
 }
 .library-work-heading{width:100%;justify-content:space-between}
 .library-work-panel .library-work-empty {margin:4px 0 12px;color:var(--muted);text-align:center;font-size:13px}
-.library-tools .shot-sort.ink-switch {margin:0;gap:0;width:clamp(245px,24vw,295px);height:36px;max-width:100%}
-.library-tools .shot-sort.ink-switch[role=group] > button[aria-pressed] {
-  margin:0;min-width:0;min-height:0;padding:0 4px;line-height:1.2;height:auto;white-space:nowrap;font-size:13px
-}
+.library-tools .shot-sort.rose-switch {margin:0;--segment-width:92px}
 .library-tick{width:28px;align-self:stretch;display:grid;place-items:center;cursor:pointer}
 .library-tick input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--primary);cursor:pointer}
 .library-tick input:disabled{cursor:default;opacity:.35}
 
 .library-work[data-tool=search] .library-work-panel {width:min(310px,calc(100vw - 340px))}
 .library-work-panel .recording-library-toolbar {display:grid;grid-template-columns:minmax(0,1fr);margin:0}
-.library-work-panel .recording-library-filters.ink-switch {display:grid;gap:0}
-.library-work .recording-library-filters.ink-switch[role=group] > button[aria-pressed] {min-width:0;white-space:nowrap;padding:0 3px}
+.library-work-panel .recording-library-filters.rose-switch {width:100%;--segment-width:0px}
 .library-work-panel .workspace-search-field {width:100%;min-width:0}
 .library-work-panel:has(.library-work-empty) {width:min(350px,61vw)}
 .streaming-workspace:has(.screenshot-library),.platform-screenshot-library {scrollbar-gutter:stable}

@@ -12,6 +12,15 @@ async function click(node: Element) { await act(async () => node.dispatchEvent(n
 describe('platform replay chat', () => {
   beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
   afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.useRealTimers(); });
+  it('refreshes a cloud event on the first observed clock past its deadline and only once for that deadline', async () => {
+    const api: ReplayChatApi = { page: vi.fn().mockResolvedValue(sample({nextAtMs: 2251})), asset: vi.fn() };
+    const show = (currentTime: number) => render(api, { currentTime, followIndexedEvents: true });
+    await show(2); await show(2.25); expect(api.page).toHaveBeenCalledTimes(1);
+    await show(2.26); expect(api.page).toHaveBeenCalledTimes(2);
+    await show(2.6); await show(2.7); expect(api.page).toHaveBeenCalledTimes(2);
+    await render(api, { currentTime: 2.85, followIndexedEvents: true, privacyMode: true });
+    expect(api.page).toHaveBeenCalledTimes(2);
+  });
   it('does not read or expose any saved chat in privacy mode or while inactive', async () => {
     const api = { page: vi.fn().mockResolvedValue(sample()) }; await render(api, { privacyMode: true }); expect(api.page).not.toHaveBeenCalled(); expect(host.textContent).toContain('프라이버시 모드'); expect(host.textContent).not.toContain(row.author);
     await render(api, { active: false }); expect(api.page).not.toHaveBeenCalled();

@@ -317,8 +317,8 @@ pub fn run(
 
 }
 #[cfg(windows)]
-pub(super) use native::run;
+pub(crate) use native::run;
 #[cfg(not(windows))]
-pub(super) struct Output { pub bytes: Vec<u8>, pub facts: serde_json::Value }
+pub(crate) struct Output { pub bytes: Vec<u8>, pub facts: serde_json::Value }
 #[cfg(not(windows))]
-pub(super) fn run(_: &std::path::Path, _: &std::path::Path, _: &[&str], _: Option<std::sync::Arc<[u8]>>, _: usize, _: &std::sync::atomic::AtomicBool) -> Result<Output,String> { Err("frame_reference_host".into()) }
+pub(crate) fn run(_: &std::path::Path, _: &std::path::Path, _: &[&str], _: Option<std::sync::Arc<[u8]>>, _: usize, _: &std::sync::atomic::AtomicBool) -> Result<Output,String> { Err("frame_reference_host".into()) }
